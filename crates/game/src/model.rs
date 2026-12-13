@@ -2,8 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::{Vec2, Vec3, finite};
-use crate::weapon::Weapon;
+use crate::geom::{Vec2, finite};
 
 /// A player in one room. Never reused within the room. Bots get one too.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -34,176 +33,12 @@ pub enum Role {
     Hider,
 }
 
-/// `Caught` and `Died` hiders spectate until the round ends.
+/// A frozen hider stands where it was caught until another hider reaches
+/// it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Status {
     Active,
-    Caught,
-    Died(Cause),
-    /// Caught in `Mode::Freeze`: stuck where it stands until another hider
-    /// reaches it.
     Frozen,
-    /// Caught in `Mode::Zombie`: already a seeker, standing still until
-    /// `until`.
-    Turning {
-        until: Tick,
-    },
-    /// Struck by a hider's shot: still in the round, but unable to move,
-    /// shoot, catch, eat, or thaw until `until`.
-    Down {
-        until: Tick,
-    },
-}
-
-impl Status {
-    /// Caught or dead for good: the player watches the rest of the round.
-    pub fn is_out(self) -> bool {
-        matches!(self, Status::Caught | Status::Died(_))
-    }
-
-    /// Still playing the round as its role: active, or down for a while.
-    /// A hider in play keeps the round going and can still be caught.
-    pub fn in_play(self) -> bool {
-        matches!(self, Status::Active | Status::Down { .. })
-    }
-
-    /// Lying on the ground in `mode`: down for a while, or dead. A combat
-    /// mode's catch is a kill; elsewhere the caught just leave.
-    pub fn fallen(self, mode: Mode) -> bool {
-        match self {
-            Status::Down { .. } | Status::Died(_) => true,
-            Status::Caught => mode.combat(),
-            Status::Active | Status::Frozen | Status::Turning { .. } => false,
-        }
-    }
-}
-
-/// What a catch does to a hider.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Mode {
-    /// The hider is out.
-    #[default]
-    Classic,
-    /// The hider freezes until a teammate thaws it.
-    Freeze,
-    /// The hider turns into a seeker.
-    Zombie,
-    /// Everyone against everyone, starting empty-handed. A hit knocks a
-    /// player out to come back elsewhere; most hits when time runs out
-    /// wins.
-    Arena,
-    /// Everyone against everyone, one life each, in a zone that closes on
-    /// a spot off the middle. The last one standing wins.
-    Royale,
-    /// Two sides at war: seekers against hiders, both armed, one life each.
-    /// The side still standing wins, or the larger one when time runs out.
-    Warfront,
-    /// A royale that starts on pedestals round a pile of weapons and food,
-    /// where hunger kills, the arena turns hazards on its players, and
-    /// pairs of allies share a district until only one district is left.
-    Hunger,
-}
-
-/// How a mode draws the line between allies and rivals.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Sides {
-    /// Seekers against hiders.
-    Roles,
-    /// Everyone against everyone.
-    Solo,
-    /// Everyone against everyone outside its own district.
-    Districts,
-}
-
-impl Mode {
-    pub const ALL: [Mode; 7] = [
-        Mode::Classic,
-        Mode::Freeze,
-        Mode::Zombie,
-        Mode::Arena,
-        Mode::Royale,
-        Mode::Warfront,
-        Mode::Hunger,
-    ];
-
-    /// Everyone fights with what they find: no catching by hand, no blind
-    /// seeker, and the zone and thirst spare no one.
-    pub fn combat(self) -> bool {
-        matches!(
-            self,
-            Mode::Arena | Mode::Royale | Mode::Warfront | Mode::Hunger
-        )
-    }
-
-    pub fn sides(self) -> Sides {
-        match self {
-            Mode::Classic | Mode::Freeze | Mode::Zombie | Mode::Warfront => Sides::Roles,
-            Mode::Arena | Mode::Royale => Sides::Solo,
-            Mode::Hunger => Sides::Districts,
-        }
-    }
-
-    /// One player wins, not a side.
-    pub fn free_for_all(self) -> bool {
-        self.sides() != Sides::Roles
-    }
-
-    /// The scene built for this mode, which a round with no scene chosen
-    /// plays on.
-    pub fn home_scene(self) -> Option<SceneKind> {
-        match self {
-            Mode::Arena => Some(SceneKind::Arena),
-            Mode::Royale => Some(SceneKind::Royale),
-            Mode::Warfront => Some(SceneKind::Warfront),
-            Mode::Hunger => Some(SceneKind::Cornucopia),
-            Mode::Classic | Mode::Freeze | Mode::Zombie => None,
-        }
-    }
-}
-
-/// What killed a hider who was not caught.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Cause {
-    Thirst,
-    /// Stayed in the danger zone too long.
-    Zone,
-    /// Ran out of food where hunger kills.
-    Hunger,
-    /// Stepped off its pedestal before the countdown ended.
-    Pedestal,
-    Fire,
-    Fog,
-    Flood,
-}
-
-/// A pair of allies in `Mode::Hunger`, numbered from 0.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct District(pub u8);
-
-/// A side of the world, as its hazards come from one.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Edge {
-    South,
-    North,
-    West,
-    East,
-}
-
-impl Edge {
-    pub const ALL: [Edge; 4] = [Edge::South, Edge::North, Edge::West, Edge::East];
-}
-
-/// Something the arena tells everyone in `Mode::Hunger`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Notice {
-    /// A wall of fire has started in from `from`.
-    Fire { from: Edge },
-    /// A bank of poison fog has started to spread.
-    Fog,
-    /// Every water has started to rise.
-    Flood,
-    /// Every player left shares one district, so its pact is over.
-    PactOver,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -237,12 +72,6 @@ pub struct Input {
     pub yaw: f32,
     /// Jump if standing. Holding it hops again on landing.
     pub jump: bool,
-    /// Eat the ripe food underfoot. Held, unlike `jump`: eating takes time.
-    pub eat: bool,
-    /// Shoot held. A single-shot weapon fires once each time this goes from
-    /// up to down, however long it is held; an automatic one keeps firing
-    /// while it stays down.
-    pub shoot: bool,
 }
 
 impl Input {
@@ -272,86 +101,7 @@ pub enum Phase {
     Results {
         until: Tick,
         winner: Role,
-        /// In a free-for-all, the one player who won, if anyone did.
-        champion: Option<PlayerId>,
     },
-}
-
-/// What a player looks like, and so which weapons it can hold. Drawn from
-/// the scene, the mode, its side, and its id by `rules::costume`; never
-/// sent.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Costume {
-    /// Plain clothes: holds any weapon.
-    Person,
-    /// Cap, vest, and boots: a rifle or a bow.
-    Hunter,
-    /// A forest animal: no hands, no weapon.
-    Beast(Beast),
-    /// A river warrior: a bow or daggers.
-    Warrior,
-    /// Bites, and holds nothing.
-    Crocodile,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Beast {
-    Deer,
-    Stag,
-    Fox,
-    Wolf,
-}
-
-impl Beast {
-    pub const ALL: [Beast; 4] = [Beast::Deer, Beast::Stag, Beast::Fox, Beast::Wolf];
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SceneKind {
-    Park,
-    City,
-    Kitchen,
-    /// Big tops, a great wheel, and climbing walls.
-    Carnival,
-    /// Dense woods under mountains.
-    Forest,
-    /// A wide jungle river: banks, stilt huts, a ruined temple. Twice as
-    /// long as it is wide.
-    River,
-    /// A walled deathmatch arena: walkways over alcoves, bastions, and an
-    /// atrium round a spire.
-    Arena,
-    /// An island ringed by sea: villages, farms, woods, and a lookout.
-    /// Big, like the river.
-    Royale,
-    /// A battlefield between two fortified camps, one at each end, where
-    /// a war's sides start.
-    Warfront,
-    /// A wild arena round a golden horn: a ring of pedestals on a bare
-    /// plaza, then woods, a lake, a stream, and open rocky ground. Big,
-    /// like the island.
-    Cornucopia,
-}
-
-impl SceneKind {
-    pub const ALL: [SceneKind; 10] = [
-        SceneKind::Park,
-        SceneKind::City,
-        SceneKind::Kitchen,
-        SceneKind::Carnival,
-        SceneKind::Forest,
-        SceneKind::River,
-        SceneKind::Arena,
-        SceneKind::Royale,
-        SceneKind::Warfront,
-        SceneKind::Cornucopia,
-    ];
-
-    /// A big world: more spawns, more bots, and more seekers. All but the
-    /// warfront, the smallest.
-    pub fn big(self) -> bool {
-        !matches!(self, SceneKind::Warfront)
-    }
 }
 
 /// How clever the room's bots play. Medium is the original brain; each
@@ -382,15 +132,11 @@ impl Difficulty {
 pub struct LobbyConfig {
     pub humans: u8,
     pub bots: u8,
-    /// `None` plays the mode's home scene, if it has one, else a random
-    /// scene each round.
-    pub scene: Option<SceneKind>,
     /// Overrides the room's seed at `Start`, so the rounds that follow are
     /// reproducible.
     pub seed: Option<u64>,
     pub hide_secs: u8,
     pub seek_secs: u16,
-    pub mode: Mode,
     /// Who the round's numbers favour, -100 (hiders) to 100 (seekers) in
     /// steps of 5. `rules::Tuning::new` turns it into speeds and reach.
     pub balance: i8,
@@ -398,24 +144,14 @@ pub struct LobbyConfig {
     pub bot_skill: Difficulty,
 }
 
-impl LobbyConfig {
-    /// The scene rounds are on: the one chosen, else the mode's home
-    /// scene. `None` draws one at random each round.
-    pub fn map(&self) -> Option<SceneKind> {
-        self.scene.or(self.mode.home_scene())
-    }
-}
-
 impl Default for LobbyConfig {
     fn default() -> LobbyConfig {
         LobbyConfig {
             humans: 1,
             bots: 3,
-            scene: None,
             seed: None,
             hide_secs: 15,
             seek_secs: 180,
-            mode: Mode::Classic,
             balance: 0,
             bot_skill: Difficulty::Medium,
         }
@@ -452,29 +188,6 @@ pub struct AvatarState {
     pub body: Body,
     pub role: Role,
     pub status: Status,
-    /// The weapon in hand, with a shot left. Everyone sees it.
-    pub armed: Option<Weapon>,
-    /// Its district while a pact holds, in `Mode::Hunger`.
-    pub district: Option<District>,
-}
-
-/// A shot in a snapshot: in flight, or where it landed this tick.
-#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Projectile {
-    /// Unique within the round, in firing order.
-    pub id: u32,
-    pub by: PlayerId,
-    pub weapon: Weapon,
-    /// Where it was fired: the shooter's eye.
-    pub from: Vec3,
-    /// Where its tip is now.
-    pub at: Vec3,
-    /// It flies level along this yaw.
-    #[serde(deserialize_with = "finite")]
-    pub yaw: f32,
-    /// It struck someone, a wall, or the end of its range this tick, and
-    /// is gone from the next snapshot.
-    pub landed: bool,
 }
 
 /// Why the room ignored a `Configure` or `Start`.

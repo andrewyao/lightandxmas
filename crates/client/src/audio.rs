@@ -19,7 +19,7 @@ pub struct Audio {
 impl Audio {
     pub fn new() -> Audio {
         Audio {
-            mixer: Mixer::new("lightseek"),
+            mixer: Mixer::new("lightxmas"),
             mood: None,
             heard: VecDeque::with_capacity(HEARD),
         }

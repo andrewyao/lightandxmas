@@ -1,4 +1,4 @@
-//! lightandseek's art, which it installs into lightrender before it draws:
+//! lightandxmas's art, which it installs into lightrender before it draws:
 //! the people, the animals, and the scenery models. Native builds embed
 //! them. The web client fetches them apart from the wasm, so its first page
 //! shows before they arrive, and `install`s them before it makes a `Gpu`.
@@ -22,9 +22,9 @@ pub struct Files<T> {
 
 /// Where the web client fetches each asset, relative to the page.
 pub const URLS: Files<&str> = Files {
-    figures: env!("LIGHTSEEK_URL_FIGURES"),
-    beasts: env!("LIGHTSEEK_URL_BEASTS"),
-    props: env!("LIGHTSEEK_URL_PROPS"),
+    figures: env!("LIGHTXMAS_URL_FIGURES"),
+    beasts: env!("LIGHTXMAS_URL_BEASTS"),
+    props: env!("LIGHTXMAS_URL_PROPS"),
 };
 
 /// The web client's downloads, in `ready`'s order.
@@ -41,7 +41,11 @@ pub fn fetch() {
 #[cfg(target_arch = "wasm32")]
 pub async fn ready() -> Result<Installed, lightrender::web::LoadError> {
     lightrender::web::ready(ORDER, |[figures, beasts, props]| {
-        install(Files { figures, beasts, props })
+        install(Files {
+            figures,
+            beasts,
+            props,
+        })
     })
     .await
 }
@@ -58,7 +62,7 @@ pub fn install(files: Files<&[u8]>) -> Result<Installed, BadAsset> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub const EMBEDDED: Files<&[u8]> = Files {
-    figures: include_bytes!(env!("LIGHTSEEK_FIGURES")),
+    figures: include_bytes!(env!("LIGHTXMAS_FIGURES")),
     beasts: include_bytes!("../assets/beasts.bin"),
     props: include_bytes!("../assets/props.bin"),
 };

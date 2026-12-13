@@ -1,5 +1,5 @@
-//! The HUD's minimap: who can hurt you nearby, and the walls and safe zone
-//! around you, turned with the camera.
+//! The HUD's minimap: who can catch you nearby, the teammates you could
+//! thaw, and the walls around you, turned with the camera.
 //!
 //! Most of it is in local metres: you stand at the origin, the camera looks
 //! up the screen (-y), and strafe-right is +x. Values are rounded to 0.1 m so
@@ -10,25 +10,12 @@
 use std::fmt::Write;
 
 use game::geom::{facing, right};
-use game::rules::rivals;
-use game::{Aabb2, AvatarView, Footprint, Mode, Phase, Role, SceneKind, Status, Vec2, ViewState};
+use game::{Aabb2, AvatarView, Footprint, Phase, Role, Vec2, ViewState};
 use serde::Serialize;
 
-/// How far the map reaches on `kind`, in metres: on a small map, close
-/// enough that walls and threats read clearly; on a big one, far enough to
-/// see danger coming.
-pub fn range(kind: SceneKind) -> f32 {
-    match kind {
-        SceneKind::Park
-        | SceneKind::City
-        | SceneKind::Kitchen
-        | SceneKind::Carnival
-        | SceneKind::Forest
-        | SceneKind::Arena => 30.0,
-        SceneKind::River | SceneKind::Warfront => 35.0,
-        SceneKind::Royale | SceneKind::Cornucopia => 45.0,
-    }
-}
+/// How far the map reaches, in metres: close enough that walls and
+/// threats read clearly.
+pub const RANGE: f32 = 30.0;
 
 /// The disc's radius in SVG units, whatever the range.
 const DISC: f32 = 35.0;
@@ -50,7 +37,6 @@ pub struct Minimap {
     pub frame: [f32; 6],
     /// The world's bounds, cut to a square just wider than the map.
     pub land: [[f32; 2]; 4],
-    pub safe: Safe,
     /// Degrees clockwise from screen-up to world north, the +Z axis.
     pub north: f32,
 }
@@ -65,10 +51,9 @@ pub struct Blip {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum BlipKind {
-    /// Someone who can catch or shoot you.
+    /// A seeker who can catch you.
     Threat,
-    /// Your own side, in a mode with sides: a frozen hider to thaw, a
-    /// teammate in the war.
+    /// Your own side: a hider to thaw or be thawed by, a fellow seeker.
     Ally,
 }
 
@@ -76,19 +61,6 @@ pub enum BlipKind {
 pub enum Wall {
     Rect([[f32; 2]; 4]),
     Disc { x: f32, y: f32, r: f32 },
-}
-
-/// Where the safe zone lies on the map.
-#[derive(Copy, Clone, Debug, PartialEq, Serialize)]
-pub enum Safe {
-    /// The whole map is safe.
-    Everywhere,
-    /// The zone's box within the world, cut like `Minimap::land`. Its edge
-    /// crosses the map.
-    Within([[f32; 2]; 4]),
-    /// The zone is beyond the map, this many degrees clockwise from
-    /// screen-up.
-    Beyond(f32),
 }
 
 /// The centre of the `CELL` you stand in.
@@ -106,25 +78,16 @@ fn bearing(p: [f32; 2]) -> f32 {
     p[0].atan2(-p[1]).to_degrees().rem_euclid(360.0).round() % 360.0
 }
 
-/// Out of the round: caught, or dead.
-pub fn out(status: Status) -> bool {
-    matches!(status, Status::Caught | Status::Died(_))
-}
-
-/// Whether `o` can hurt `me` now: a rival on its feet that hunts. A hider
-/// is never a threat outside the combat modes, and a seeker may not learn
-/// where the hiders are.
-pub fn threatens(mode: Mode, me: &AvatarView, o: &AvatarView) -> bool {
-    rivals(mode, me.allegiance(), o.allegiance())
-        && (mode.combat() || o.role == Role::Seeker)
-        && matches!(o.status, Status::Active | Status::Turning { .. })
+/// Whether `o` can catch `me`: a seeker, to a hider. A seeker may not
+/// learn where the hiders are.
+pub fn threatens(me: &AvatarView, o: &AvatarView) -> bool {
+    me.role == Role::Hider && o.role == Role::Seeker
 }
 
 /// The minimap for your avatar seen along the camera's `yaw`. None while
-/// spectating, once you are out, before a round, or while a seeker waits
-/// blind.
+/// spectating, before a round, or while a seeker waits blind.
 pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
-    let me = view.me.filter(|m| !out(m.status))?;
+    let me = view.me?;
     let world = view.world?;
     if view.blind() || !matches!(view.phase, Phase::Hiding { .. } | Phase::Seeking { .. }) {
         return None;
@@ -134,8 +97,7 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
         let d = p - me.body.pos;
         [round(d.dot(side)), round(-d.dot(ahead))]
     };
-    let mode = view.config.mode;
-    let reach = range(world.kind);
+    let reach = RANGE;
 
     let blips = view
         .others
@@ -145,12 +107,12 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
             if dist > reach {
                 return None;
             }
-            let kind = if threatens(mode, &me, o) {
+            let kind = if threatens(&me, o) {
                 BlipKind::Threat
-            } else if out(o.status) || rivals(mode, me.allegiance(), o.allegiance()) {
-                return None;
-            } else {
+            } else if o.role == me.role {
                 BlipKind::Ally
+            } else {
+                return None;
             };
             let [x, y] = local(o.body.pos);
             Some(Blip {
@@ -208,35 +170,12 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
         ]
     };
     let land = corners(world.bounds);
-    let safe = match view.zone {
-        Some(z)
-            if !z.is_whole()
-                && !z.covers(me.body.pos, reach)
-                && !(z.covers(world.bounds.min, 0.0) && z.covers(world.bounds.max, 0.0)) =>
-        {
-            let b = Aabb2::centered(z.center, z.half);
-            let shape = Footprint::Aabb(b);
-            if shape.distance(me.body.pos) > reach {
-                Safe::Beyond(bearing(local(shape.closest(me.body.pos))))
-            } else {
-                // Only the land can be in danger: past its edge is nothing.
-                let (lo, hi) = (world.bounds.min, world.bounds.max);
-                Safe::Within(corners(Aabb2 {
-                    min: b.min.clamp(lo, hi),
-                    max: b.max.clamp(lo, hi),
-                }))
-            }
-        }
-        _ => Safe::Everywhere,
-    };
-
     Some(Minimap {
         range: reach,
         blips,
         walls,
         frame,
         land,
-        safe,
         north: bearing([side.y, -ahead.y]),
     })
 }
@@ -257,40 +196,12 @@ fn points(c: &[[f32; 2]; 4], k: f32) -> String {
     pts.join(" ")
 }
 
-fn path(c: &[[f32; 2]; 4], k: f32) -> String {
-    let pts: Vec<String> = c
-        .iter()
-        .map(|&[x, y]| format!("{} {}", round(x * k), round(y * k)))
-        .collect();
-    format!("M{}Z", pts.join("L"))
-}
-
-/// The land and the danger outside the zone, inside the clip and under the
-/// walls.
+/// The land, inside the clip and under the walls.
 pub fn ground(map: &Minimap) -> String {
-    let k = scale(map);
-    let land = &map.land;
-    let mut s = format!(
+    format!(
         r#"<polygon points="{}" fill="rgba(255,255,255,0.07)"/>"#,
-        points(land, k)
-    );
-    let tint = r#"fill="rgba(226,72,59,0.3)" fill-rule="evenodd""#;
-    match map.safe {
-        Safe::Everywhere => {}
-        Safe::Within(c) => {
-            let _ = write!(
-                s,
-                r##"<path d="{}{}" {tint}/><polygon points="{}" fill="none" stroke="#ff5a4a" stroke-width="0.8" stroke-dasharray="2.4 1.6"/>"##,
-                path(land, k),
-                path(&c, k),
-                points(&c, k)
-            );
-        }
-        Safe::Beyond(_) => {
-            let _ = write!(s, r#"<path d="{}" {tint}/>"#, path(land, k));
-        }
-    }
-    s
+        points(&map.land, scale(map))
+    )
 }
 
 /// The walls in world metres, for a group transformed by `frame`.
@@ -355,22 +266,10 @@ pub fn people(map: &Minimap) -> String {
     s
 }
 
-/// The rim, you, north, and the way to a zone beyond the map, outside the
-/// clip.
+/// The rim, you, and north, outside the clip.
 pub fn rim(map: &Minimap) -> String {
     let r = DISC;
-    let mut s = String::new();
-    if let Safe::Beyond(deg) = map.safe {
-        let _ = write!(
-            s,
-            r##"<polygon class="toward" points="0,{} 2.6,{} -2.6,{}" fill="#ff5a4a" transform="rotate({deg})"/>"##,
-            -r + 0.6,
-            -r + 4.6,
-            -r + 4.6
-        );
-    }
-    let _ = write!(
-        s,
+    let mut s = format!(
         r##"<circle r="{}" fill="none" stroke="rgba(255,255,255,0.35)" stroke-width="0.5"/><polygon class="you" points="0,-3.2 2.3,2.6 0,1.3 -2.3,2.6" fill="#f3efe6"/>"##,
         r - 0.25
     );
@@ -388,10 +287,7 @@ pub const VIEW_BOX: &str = "-36 -36 72 72";
 
 #[cfg(test)]
 mod tests {
-    use game::{
-        AvatarView, Body, Control, Costume, District, LobbyConfig, Mode, PlayerId, SceneKind,
-        Solid, Tick, World, Zone,
-    };
+    use game::{AvatarView, Body, Control, LobbyConfig, PlayerId, Solid, Status, Tick, World};
 
     use super::*;
 
@@ -408,25 +304,14 @@ mod tests {
             role,
             status,
             control: Control::Human,
-            armed: None,
-            costume: Costume::Person,
-            district: None,
         }
     }
 
-    fn view<'a>(
-        world: &'a World,
-        mode: Mode,
-        me: AvatarView,
-        others: Vec<AvatarView>,
-    ) -> ViewState<'a> {
+    fn view(world: &World, me: AvatarView, others: Vec<AvatarView>) -> ViewState<'_> {
         ViewState {
             you: me.id,
             host: Some(me.id),
-            config: LobbyConfig {
-                mode,
-                ..LobbyConfig::default()
-            },
+            config: LobbyConfig::default(),
             roster: &[],
             phase: Phase::Seeking { until: Tick(100) },
             world: Some(world),
@@ -435,16 +320,6 @@ mod tests {
             others,
             hiders_left: 1,
             seconds_left: 10.0,
-            zone: None,
-            food: Vec::new(),
-            flasks: Vec::new(),
-            racks: Vec::new(),
-            arms: None,
-            flights: Vec::new(),
-            down_left: None,
-            vitals: None,
-            threat: None,
-            hazard: None,
             tuning: game::rules::Tuning::default(),
         }
     }
@@ -483,36 +358,26 @@ mod tests {
     }
 
     #[test]
-    fn out_of_the_round_there_is_no_map() {
-        let world = World::open(SceneKind::Park);
-        let seeker = || {
-            vec![avatar(
-                2,
-                Role::Seeker,
-                Status::Active,
-                at(facing(YAW), 5.0),
-            )]
-        };
-        for status in [Status::Caught, Status::Died(game::Cause::Zone)] {
-            let me = avatar(1, Role::Hider, status, ME);
-            assert_eq!(
-                build(&view(&world, Mode::Royale, me, seeker()), YAW),
-                None,
-                "{status:?}"
-            );
-        }
+    fn a_frozen_hider_still_has_its_map() {
+        let world = World::open();
+        let seeker = vec![avatar(
+            2,
+            Role::Seeker,
+            Status::Active,
+            at(facing(YAW), 5.0),
+        )];
         let frozen = avatar(1, Role::Hider, Status::Frozen, ME);
-        assert!(build(&view(&world, Mode::Freeze, frozen, seeker()), YAW).is_some());
+        assert!(build(&view(&world, frozen, seeker), YAW).is_some());
     }
 
     #[test]
     fn ahead_is_up_the_screen_and_right_is_plus_x() {
-        let world = World::open(SceneKind::Royale);
+        let world = World::open();
         let others = vec![
             avatar(2, Role::Seeker, Status::Active, at(facing(YAW), 10.0)),
             avatar(3, Role::Seeker, Status::Active, at(right(YAW), 20.0)),
         ];
-        let map = build(&view(&world, Mode::Classic, hider(), others), YAW).unwrap();
+        let map = build(&view(&world, hider(), others), YAW).unwrap();
         let [ahead, side] = [map.blips[0], map.blips[1]];
         assert!(near(ahead.x, 0.0) && near(ahead.y, -10.0), "{ahead:?}");
         assert!(near(side.x, 20.0) && near(side.y, 0.0), "{side:?}");
@@ -522,12 +387,8 @@ mod tests {
 
     #[test]
     fn north_turns_with_the_camera() {
-        let world = World::open(SceneKind::Park);
-        let north = |yaw: f32| {
-            build(&view(&world, Mode::Classic, hider(), vec![]), yaw)
-                .unwrap()
-                .north
-        };
+        let world = World::open();
+        let north = |yaw: f32| build(&view(&world, hider(), vec![]), yaw).unwrap().north;
         assert_eq!(north(0.0), 0.0, "facing +Z, north is straight up");
         assert_eq!(
             north(std::f32::consts::FRAC_PI_2),
@@ -538,110 +399,52 @@ mod tests {
 
     #[test]
     fn a_seeker_never_sees_hiders() {
-        let world = World::open(SceneKind::Park);
+        let world = World::open();
         let seeker = avatar(1, Role::Seeker, Status::Active, ME);
-        for mode in [Mode::Classic, Mode::Freeze, Mode::Zombie] {
-            let others = vec![
-                avatar(2, Role::Hider, Status::Active, at(facing(YAW), 5.0)),
-                avatar(3, Role::Hider, Status::Frozen, at(right(YAW), 5.0)),
-            ];
-            let map = build(&view(&world, mode, seeker, others), YAW).unwrap();
-            assert_eq!(map.blips, [], "{mode:?}");
-        }
+        let others = vec![
+            avatar(2, Role::Hider, Status::Active, at(facing(YAW), 5.0)),
+            avatar(3, Role::Hider, Status::Frozen, at(right(YAW), 5.0)),
+        ];
+        let map = build(&view(&world, seeker, others), YAW).unwrap();
+        assert_eq!(map.blips, []);
     }
 
     #[test]
-    fn far_downed_and_caught_threats_are_left_off() {
-        let world = World::open(SceneKind::Park);
+    fn far_threats_are_left_off() {
+        let world = World::open();
         let others = vec![
             avatar(
                 2,
                 Role::Seeker,
                 Status::Active,
-                at(facing(YAW), range(SceneKind::Park) + 1.0),
+                at(facing(YAW), RANGE + 1.0),
             ),
-            avatar(
-                3,
-                Role::Seeker,
-                Status::Down { until: Tick(9) },
-                at(facing(YAW), 5.0),
-            ),
-            avatar(4, Role::Seeker, Status::Caught, at(facing(YAW), 5.0)),
-            avatar(
-                5,
-                Role::Seeker,
-                Status::Turning { until: Tick(9) },
-                at(right(YAW), 5.0),
-            ),
+            avatar(3, Role::Seeker, Status::Active, at(right(YAW), 5.0)),
         ];
-        let map = build(&view(&world, Mode::Zombie, hider(), others), YAW).unwrap();
+        let map = build(&view(&world, hider(), others), YAW).unwrap();
         assert_eq!(map.blips.len(), 1, "{:?}", map.blips);
-        assert!(near(map.blips[0].x, 5.0), "the turning zombie is a threat");
+        assert!(near(map.blips[0].x, 5.0));
     }
 
     #[test]
-    fn sides_decide_threats_and_allies() {
-        let world = World::open(SceneKind::Park);
-        let others = || {
-            vec![
-                avatar(2, Role::Hider, Status::Frozen, at(facing(YAW), 5.0)),
-                avatar(3, Role::Seeker, Status::Active, at(right(YAW), 5.0)),
-            ]
-        };
-        let kinds = |mode| {
-            build(&view(&world, mode, hider(), others()), YAW)
-                .unwrap()
-                .blips
-                .iter()
-                .map(|b| b.kind)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(kinds(Mode::Freeze), [BlipKind::Ally, BlipKind::Threat]);
-        assert_eq!(kinds(Mode::Warfront), [BlipKind::Ally, BlipKind::Threat]);
-        assert_eq!(
-            kinds(Mode::Arena),
-            [BlipKind::Threat],
-            "frozen is not a threat, and nobody is an ally"
-        );
-    }
-
-    #[test]
-    fn a_district_ally_is_an_ally_and_every_other_tribute_a_threat() {
-        let world = World::open(SceneKind::Park);
-        let tribute = |id, district: Option<u8>, pos| AvatarView {
-            district: district.map(District),
-            ..avatar(id, Role::Hider, Status::Active, pos)
-        };
-        let kinds = |mine| {
-            let others = vec![
-                tribute(2, Some(0), at(facing(YAW), 5.0)),
-                tribute(3, Some(1), at(right(YAW), 5.0)),
-                tribute(4, None, at(right(YAW), -5.0)),
-            ];
-            build(
-                &view(&world, Mode::Hunger, tribute(1, mine, ME), others),
-                YAW,
-            )
+    fn hiders_are_allies_and_seekers_threats() {
+        let world = World::open();
+        let others = vec![
+            avatar(2, Role::Hider, Status::Frozen, at(facing(YAW), 5.0)),
+            avatar(3, Role::Seeker, Status::Active, at(right(YAW), 5.0)),
+        ];
+        let kinds: Vec<BlipKind> = build(&view(&world, hider(), others), YAW)
             .unwrap()
             .blips
             .iter()
             .map(|b| b.kind)
-            .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            kinds(Some(0)),
-            [BlipKind::Ally, BlipKind::Threat, BlipKind::Threat]
-        );
-        assert_eq!(
-            kinds(None),
-            [BlipKind::Threat; 3],
-            "a lone tribute has no ally"
-        );
+            .collect();
+        assert_eq!(kinds, [BlipKind::Ally, BlipKind::Threat]);
     }
 
     #[test]
-    fn walls_and_the_zone_edge_turn_into_local_metres() {
-        let mut world = World::open(SceneKind::Park);
+    fn walls_turn_into_local_metres() {
+        let mut world = World::open();
         let ahead = facing(YAW) * 8.0;
         world.solids = vec![
             Solid::ground(
@@ -653,69 +456,27 @@ mod tests {
             ),
             Solid::ground(
                 Footprint::Circle {
-                    center: at(facing(YAW), range(SceneKind::Park) + 2.0 * CELL),
+                    center: at(facing(YAW), RANGE + 2.0 * CELL),
                     radius: 1.0,
                 },
                 2.0,
             ),
         ];
-        let mut v = view(&world, Mode::Royale, hider(), vec![]);
-        let map = build(&v, YAW).unwrap();
+        let map = build(&view(&world, hider(), vec![]), YAW).unwrap();
         assert_eq!(map.walls.len(), 1, "the far pillar is off the map");
         let Wall::Disc { x, y, r } = map.walls[0] else {
             panic!("a disc");
         };
         let [x, y] = local(&map, [x, y]);
         assert!(near(x, 0.0) && near(y, -8.0) && r == 1.5, "{x} {y}");
-        assert_eq!(map.safe, Safe::Everywhere);
-
-        v.zone = Some(Zone::EVERYWHERE);
-        assert_eq!(build(&v, YAW).unwrap().safe, Safe::Everywhere);
-
-        for seed in 0..8 {
-            let arena = World::generate(SceneKind::Arena, seed);
-            let me = avatar(1, Role::Hider, Status::Active, arena.spawns[1]);
-            let mut w = view(&arena, Mode::Arena, me, vec![]);
-            w.zone = Some(game::rules::zone(&arena, 0.0));
-            assert_eq!(
-                build(&w, YAW).unwrap().safe,
-                Safe::Everywhere,
-                "a zone over the whole world leaves no danger, though the map shows past its edge"
-            );
-        }
-
-        v.zone = Some(Zone {
-            center: ME + Vec2::new(10.0, 0.0),
-            half: Vec2::new(5.0, 100.0),
-            ceiling: 10.0,
-        });
-        let Safe::Within(c) = build(&v, YAW).unwrap().safe else {
-            panic!("the edge crosses the map");
-        };
-        assert!(
-            c.iter().all(|p| p[0].abs() < 2.0 * range(SceneKind::Park)
-                && p[1].abs() < 2.0 * range(SceneKind::Park)),
-            "{c:?}"
-        );
-
-        v.zone = Some(Zone {
-            center: ME + facing(YAW) * 100.0,
-            half: Vec2::new(5.0, 5.0),
-            ceiling: 10.0,
-        });
-        assert_eq!(
-            build(&v, YAW).unwrap().safe,
-            Safe::Beyond(0.0),
-            "straight ahead"
-        );
     }
 
     #[test]
     fn walking_and_turning_move_the_walls_without_changing_them() {
-        let world = World::generate(SceneKind::City, 1);
+        let world = World::generate(1);
         let walls = |pos: Vec2, yaw: f32| {
             let me = avatar(1, Role::Hider, Status::Active, pos);
-            build(&view(&world, Mode::Classic, me, vec![]), yaw).unwrap()
+            build(&view(&world, me, vec![]), yaw).unwrap()
         };
         let start = walls(Vec2::ZERO, YAW);
         assert!(!start.walls.is_empty());
@@ -728,7 +489,7 @@ mod tests {
         }
 
         // Whatever cell you stand in, every wall in reach is drawn.
-        let reach = range(SceneKind::City);
+        let reach = RANGE;
         for step in 0..40 {
             let pos = Vec2::new(-20.0 + step as f32 * 1.1, 13.0 - step as f32 * 0.7);
             let map = walls(pos, YAW);
@@ -751,81 +512,34 @@ mod tests {
     }
 
     #[test]
-    fn the_danger_ends_at_the_world_edge() {
-        let world = World::open(SceneKind::Park);
-        let edge = world.bounds.min.x;
-        let me = avatar(1, Role::Hider, Status::Active, Vec2::new(edge + 3.0, 0.0));
-        let mut v = view(&world, Mode::Royale, me, vec![]);
-        // Overhanging the world's west edge by 20 m.
-        v.zone = Some(Zone {
-            center: Vec2::new(edge + 5.0, 0.0),
-            half: Vec2::new(25.0, 4.0),
-            ceiling: 10.0,
-        });
-        let map = build(&v, 0.0).unwrap();
-        let Safe::Within(c) = map.safe else {
-            panic!("the edge crosses the map: {:?}", map.safe);
-        };
-        // Facing +Z, strafe-right is -X, so the world's west edge is at
-        // local x = 3.
-        assert!(c.iter().all(|p| p[0] <= 3.05), "{c:?}");
-    }
-
-    #[test]
     fn the_backdrop_is_the_disc() {
         assert!(BACKDROP.contains(&format!(r#"r="{DISC}""#)));
     }
 
     #[test]
     fn no_map_for_spectators_or_a_blind_seeker() {
-        let world = World::open(SceneKind::Park);
-        let mut v = view(&world, Mode::Classic, hider(), vec![]);
+        let world = World::open();
+        let mut v = view(&world, hider(), vec![]);
         v.me = None;
         assert_eq!(build(&v, YAW), None);
-        let mut v = view(
-            &world,
-            Mode::Classic,
-            avatar(1, Role::Seeker, Status::Active, ME),
-            vec![],
-        );
+        let mut v = view(&world, avatar(1, Role::Seeker, Status::Active, ME), vec![]);
         v.phase = Phase::Hiding { until: Tick(9) };
         assert_eq!(build(&v, YAW), None);
     }
 
     #[test]
-    fn each_map_reaches_its_own_range_and_fills_the_disc() {
-        let threat = || {
-            vec![avatar(
-                2,
-                Role::Seeker,
-                Status::Active,
-                at(facing(YAW), 40.0),
-            )]
-        };
-        let small = World::open(SceneKind::Park);
-        let big = World::open(SceneKind::Royale);
-        let on_small = build(&view(&small, Mode::Classic, hider(), threat()), YAW).unwrap();
-        let on_big = build(&view(&big, Mode::Classic, hider(), threat()), YAW).unwrap();
-        assert!(range(SceneKind::Park) < 40.0 && 40.0 < range(SceneKind::Royale));
-        assert_eq!(on_small.blips, [], "40 m is off the small map");
-        assert_eq!(on_big.blips.len(), 1, "but on the big one");
-
-        for kind in [SceneKind::Arena, SceneKind::Warfront, SceneKind::Royale] {
-            let world = World::open(kind);
-            let edge = range(kind) - 0.5;
-            let others = vec![avatar(
-                2,
-                Role::Seeker,
-                Status::Active,
-                at(facing(YAW), edge),
-            )];
-            let map = build(&view(&world, Mode::Classic, hider(), others), YAW).unwrap();
-            let y = -(edge / range(kind) * DISC * 10.0).round() / 10.0;
-            assert!(
-                svg(&map).contains(&format!(r#"cx="0" cy="{y}""#)),
-                "{kind:?}: a threat at the map's reach sits by the rim at {y}"
-            );
-        }
+    fn a_threat_at_the_maps_reach_sits_by_the_rim() {
+        let world = World::open();
+        let edge = RANGE - 0.5;
+        let others = vec![avatar(
+            2,
+            Role::Seeker,
+            Status::Active,
+            at(facing(YAW), edge),
+        )];
+        let map = build(&view(&world, hider(), others), YAW).unwrap();
+        let y = -(edge / RANGE * DISC * 10.0).round() / 10.0;
+        assert!(svg(&map).contains(&format!(r#"cx="0" cy="{y}""#)), "{y}");
     }
 
     #[test]
@@ -862,7 +576,6 @@ mod tests {
                 },
             ],
             land: [[-36.0, -36.0], [36.0, -36.0], [36.0, 36.0], [-36.0, 36.0]],
-            safe: Safe::Within([[-10.0, -36.0], [36.0, -36.0], [36.0, 36.0], [-10.0, 36.0]]),
             north: 90.0,
         };
         let s = svg(&map);
@@ -874,7 +587,6 @@ mod tests {
         );
         assert_eq!(s.matches(r#"class="ally""#).count(), 1);
         assert_eq!(s.matches(r#"class="wall""#).count(), 2);
-        assert!(s.contains("stroke-dasharray"), "the zone edge is dashed");
         assert!(
             s.contains(r#"x="31" y="0""#),
             "N sits on the right rim: {s}"

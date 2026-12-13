@@ -7,7 +7,7 @@ use client::minimap;
 use client::rooms;
 use client::ui::{self, Camera, Count, Screen};
 use game::rooms::Listing;
-use game::{Difficulty, LobbyConfig, Mode, SceneKind};
+use game::{Difficulty, LobbyConfig};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
@@ -22,7 +22,7 @@ use crate::play::{self, Play, Shared, Ui};
 
 type Sv = StoredValue<Shared, LocalStorage>;
 
-const NAME_KEY: &str = "lightseek.name";
+const NAME_KEY: &str = "lightxmas.name";
 /// Spectator orbit radians per pixel of drag.
 const ORBIT_PER_PX: f32 = 0.006;
 /// A finger drag turns this many times as far as the same mouse travel.
@@ -88,20 +88,6 @@ fn on_key(sv: Sv, e: &KeyboardEvent, down: bool) {
     if e.code() == "Space" && !on_button(e) {
         e.prevent_default();
         sv.with_value(|sh| sh.borrow_mut().controls.jump(down));
-    }
-    if e.code() == "KeyE" {
-        sv.with_value(|sh| sh.borrow_mut().controls.eat(down));
-    }
-    if e.code() == "KeyF" {
-        sv.with_value(|sh| sh.borrow_mut().controls.shoot(down));
-    }
-}
-
-/// A left click shoots once the mouse is locked to look; the click that
-/// locks it does not.
-fn on_click_shoot(sv: Sv, e: &MouseEvent, down: bool) {
-    if e.button() == 0 && (!down || pointer_locked()) {
-        sv.with_value(|sh| sh.borrow_mut().controls.shoot(down));
     }
 }
 
@@ -177,18 +163,6 @@ fn on_touch(sv: Sv, e: &PointerEvent, finger: Finger) {
     if ui.stick.with_untracked(|k| *k != knob) {
         ui.stick.set(knob);
     }
-}
-
-/// The on-screen Eat button, pressed or let go.
-fn eat_button(sv: Sv, e: &PointerEvent, down: bool) {
-    e.prevent_default();
-    sv.with_value(|sh| sh.borrow_mut().controls.eat(down));
-}
-
-/// The on-screen Shoot button, pressed or let go.
-fn shoot_button(sv: Sv, e: &PointerEvent, down: bool) {
-    e.prevent_default();
-    sv.with_value(|sh| sh.borrow_mut().controls.shoot(down));
 }
 
 /// The on-screen Jump button, pressed or let go.
@@ -281,7 +255,7 @@ fn Home() -> impl IntoView {
     view! {
         <main class="app home">
             <section class="card lobby" data-testid="home">
-                <h1>"lightandseek"</h1>
+                <h1>"lightandxmas"</h1>
                 <label class="row">
                     <span class="label">"Your name"</span>
                     <input
@@ -468,8 +442,6 @@ fn RoomView(room: String) -> impl IntoView {
                 data-testid="stage"
                 on:click=lock
                 on:mousemove=move |e: MouseEvent| on_mouse(sv, &e)
-                on:mousedown=move |e: MouseEvent| on_click_shoot(sv, &e, true)
-                on:mouseup=move |e: MouseEvent| on_click_shoot(sv, &e, false)
                 on:pointerdown=move |e: PointerEvent| on_touch(sv, &e, Finger::Down)
                 on:pointermove=move |e: PointerEvent| on_touch(sv, &e, Finger::Move)
                 on:pointerup=move |e: PointerEvent| on_touch(sv, &e, Finger::Up)
@@ -548,45 +520,6 @@ fn Stepper(
     }
 }
 
-fn scene_name(scene: Option<SceneKind>) -> &'static str {
-    match scene {
-        None => "Random",
-        Some(SceneKind::Park) => "Park",
-        Some(SceneKind::City) => "City",
-        Some(SceneKind::Kitchen) => "Kitchen",
-        Some(SceneKind::Carnival) => "Carnival",
-        Some(SceneKind::Forest) => "Forest",
-        Some(SceneKind::River) => "River",
-        Some(SceneKind::Arena) => "Arena",
-        Some(SceneKind::Royale) => "Island",
-        Some(SceneKind::Warfront) => "Battlefield",
-        Some(SceneKind::Cornucopia) => "Cornucopia",
-    }
-}
-
-/// A scene button's label. With no scene chosen, a mode with a home scene
-/// plays there, and the button says so.
-fn scene_label(scene: Option<SceneKind>, mode: Mode) -> String {
-    match (scene, mode.home_scene()) {
-        (None, Some(home)) => format!("Auto: {}", scene_name(Some(home))),
-        _ => scene_name(scene).to_string(),
-    }
-}
-
-const SCENES: [Option<SceneKind>; 11] = [
-    None,
-    Some(SceneKind::Park),
-    Some(SceneKind::City),
-    Some(SceneKind::Kitchen),
-    Some(SceneKind::Carnival),
-    Some(SceneKind::Forest),
-    Some(SceneKind::River),
-    Some(SceneKind::Arena),
-    Some(SceneKind::Royale),
-    Some(SceneKind::Warfront),
-    Some(SceneKind::Cornucopia),
-];
-
 #[component]
 fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     let server = Signal::derive(move || ui.lobby.get().map(|l| l.config).unwrap_or_default());
@@ -635,48 +568,6 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         {move || ui::balance_label(config.get().balance)}
                     </output>
                 </label>
-                <div class="row">
-                    <span class="label">"Scene"</span>
-                    {SCENES
-                        .into_iter()
-                        .map(|s| {
-                            view! {
-                                <button
-                                    class:on=move || config.get().scene == s
-                                    data-testid=format!("scene-{}", scene_name(s).to_lowercase())
-                                    on:click=move |_| {
-                                        send.run(ui::fitted(LobbyConfig { scene: s, ..config.get() }))
-                                    }
-                                >
-                                    {move || scene_label(s, config.get().mode)}
-                                </button>
-                            }
-                        })
-                        .collect_view()}
-                </div>
-                <div class="row">
-                    <span class="label">"Mode"</span>
-                    {Mode::ALL
-                        .into_iter()
-                        .map(|m| {
-                            view! {
-                                <button
-                                    class:on=move || config.get().mode == m
-                                    data-testid=format!("mode-{}", ui::mode_name(m).to_lowercase())
-                                    title=ui::mode_note(m)
-                                    on:click=move |_| {
-                                        send.run(ui::fitted(LobbyConfig { mode: m, ..config.get() }))
-                                    }
-                                >
-                                    {ui::mode_name(m)}
-                                </button>
-                            }
-                        })
-                        .collect_view()}
-                </div>
-                <p class="note" data-testid="mode-note">
-                    {move || ui::mode_note(config.get().mode)}
-                </p>
                 <div class="row">
                     <span class="label">"Bots"</span>
                     {Difficulty::ALL
@@ -760,12 +651,10 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
         view! {
             <p class="readonly" data-testid="config">
                 {format!(
-                    "{} · {} humans, {} {} bots · {} · hide {} s, seek {} s · balance {} · seed {seed}",
-                    ui::mode_name(c.mode),
+                    "{} humans, {} {} bots · hide {} s, seek {} s · balance {} · seed {seed}",
                     c.humans,
                     c.bots,
                     ui::skill_name(c.bot_skill).to_lowercase(),
-                    scene_name(c.scene),
                     c.hide_secs,
                     c.seek_secs,
                     ui::balance_label(c.balance),
@@ -792,7 +681,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
 
     view! {
         <section class="card lobby" data-testid="lobby">
-            <h1>"lightandseek"</h1>
+            <h1>"lightandxmas"</h1>
             <p class="room">
                 {format!("Room #{room}")}
                 <span class="share">{format!("Share {share}")}</span>
@@ -935,86 +824,6 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 })}
                         </div>
                         {h
-                            .meters
-                            .map(|m| {
-                                let bar = |v: u8| format!("width: {v}%");
-                                view! {
-                                    <div class="meters" data-testid="meters">
-                                        <div class="meter food" class:low=m.hungry>
-                                            <span class="label">"Food"</span>
-                                            <span class="track">
-                                                <span class="fill" style=bar(m.food)></span>
-                                            </span>
-                                        </div>
-                                        <div class="meter water" class:low=m.thirsty>
-                                            <span class="label">"Water"</span>
-                                            <span class="track">
-                                                <span class="fill" style=bar(m.water)></span>
-                                            </span>
-                                        </div>
-                                    </div>
-                                }
-                            })}
-                        {h
-                            .potion
-                            .map(|p| {
-                                view! {
-                                    <div class="potion" data-testid="potion">
-                                        <strong>{format!("{} · {}", p.name, p.seconds)}</strong>
-                                        <span class="note">{p.note}</span>
-                                    </div>
-                                }
-                            })}
-                        {h
-                            .arms
-                            .map(|a| {
-                                view! {
-                                    <div class="weapon" data-testid="weapon">
-                                        {ui::quiver(a)}
-                                        <span class="mouse-only">" (F to shoot)"</span>
-                                    </div>
-                                }
-                            })}
-                        {h
-                            .snack
-                            .map(|k| {
-                                view! {
-                                    <div class="snack" data-testid="snack">
-                                        {if k.chew == 0 {
-                                            view! {
-                                                <p>
-                                                    <span class="mouse-only">"Hold E"</span>
-                                                    <span class="touch-only">"Hold Eat"</span>
-                                                    {format!(" to eat the {}", k.name)}
-                                                </p>
-                                            }
-                                                .into_any()
-                                        } else {
-                                            view! {
-                                                <p>{format!("Eating the {}", k.name)}</p>
-                                                <span class="track">
-                                                    <span
-                                                        class="fill"
-                                                        style=format!("width: {}%", k.chew)
-                                                    ></span>
-                                                </span>
-                                            }
-                                                .into_any()
-                                        }}
-                                    </div>
-                                }
-                            })}
-                        {h
-                            .danger
-                            .map(|d| {
-                                view! {
-                                    <div class="danger" data-testid="danger">
-                                        <p>{format!("{} · {}", d.title, d.seconds)}</p>
-                                        <p class="note">{d.note}</p>
-                                    </div>
-                                }
-                            })}
-                        {h
                             .watching
                             .clone()
                             .map(|name| {
@@ -1035,10 +844,10 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         <p class="hint mouse-only">
-                            "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · hold E to eat · F or click to shoot a bow · click to look with the mouse · Esc frees it · M for music"
+                            "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · click to look with the mouse · Esc frees it · M for music"
                         </p>
                         <p class="hint touch-only">
-                            "Left thumb to move · drag on the right to look · Jump to jump · hold Eat to eat · Shoot with a bow"
+                            "Left thumb to move · drag on the right to look · Jump to jump"
                         </p>
                         <TouchControls sv ui/>
                     }
@@ -1078,8 +887,8 @@ fn MinimapPanel(ui: Ui) -> impl IntoView {
     }
 }
 
-/// The stick under the left thumb while it is held, Jump and Eat buttons,
-/// and a Shoot button while you hold a bow. Shown only on touch screens.
+/// The stick under the left thumb while it is held, and a Jump button.
+/// Shown only on touch screens.
 #[component]
 fn TouchControls(sv: Sv, ui: Ui) -> impl IntoView {
     let px = |v: f64| format!("{v}px");
@@ -1115,37 +924,6 @@ fn TouchControls(sv: Sv, ui: Ui) -> impl IntoView {
         >
             "Jump"
         </button>
-        <button
-            class="eat touch-only"
-            data-testid="eat"
-            on:pointerdown=move |e: PointerEvent| eat_button(sv, &e, true)
-            on:pointerup=move |e: PointerEvent| eat_button(sv, &e, false)
-            on:pointercancel=move |e: PointerEvent| eat_button(sv, &e, false)
-            on:pointerleave=move |e: PointerEvent| eat_button(sv, &e, false)
-            on:contextmenu=move |e: MouseEvent| e.prevent_default()
-        >
-            "Eat"
-        </button>
-        {move || {
-            ui.hud
-                .get()
-                .and_then(|h| h.arms)
-                .map(|_| {
-                    view! {
-                        <button
-                            class="shoot touch-only"
-                            data-testid="shoot"
-                            on:pointerdown=move |e: PointerEvent| shoot_button(sv, &e, true)
-                            on:pointerup=move |e: PointerEvent| shoot_button(sv, &e, false)
-                            on:pointercancel=move |e: PointerEvent| shoot_button(sv, &e, false)
-                            on:pointerleave=move |e: PointerEvent| shoot_button(sv, &e, false)
-                            on:contextmenu=move |e: MouseEvent| e.prevent_default()
-                        >
-                            "Shoot"
-                        </button>
-                    }
-                })
-        }}
     }
 }
 

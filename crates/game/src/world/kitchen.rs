@@ -629,14 +629,14 @@ impl Kit<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Body, Input, SceneKind};
+    use crate::model::{Body, Input};
     use crate::physics::{GRAVITY, HEIGHT, RADIUS, blocks, step};
     use crate::world::World;
 
     const _: () = assert!(COUNTER >= 8.0 * HEIGHT, "counters tower over avatars");
 
     fn kitchens() -> impl Iterator<Item = World> {
-        (0..30).map(|seed| World::generate(SceneKind::Kitchen, seed))
+        (0..30).map(World::generate)
     }
 
     fn apex(d: &crate::world::Pad) -> f32 {
@@ -710,12 +710,7 @@ mod tests {
                 pos: p,
                 ..Body::default()
             };
-            let after = step(
-                body,
-                &Input::default(),
-                crate::physics::Stride::walk(0.0),
-                &w,
-            );
+            let after = step(body, &Input::default(), 0.0, &w);
             assert_eq!((after.pos, after.y), (p, 0.0), "an avatar fits at {p:?}");
         }
     }

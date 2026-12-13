@@ -1,4 +1,4 @@
-//! The plain-JSON state behind `window.__lightseek.state()`, for automated
+//! The plain-JSON state behind `window.__lightxmas.state()`, for automated
 //! browser checks. Positions are `game` ground coordinates: `x` is world X
 //! and `y` is world Z.
 
@@ -29,32 +29,6 @@ pub struct Probe {
     pub hiders_left: usize,
     pub seconds_left: f32,
     pub blind: bool,
-    /// Your meters, 0 to 1, while you are in play.
-    pub food: Option<f32>,
-    pub water: Option<f32>,
-    /// How far through eating the food underfoot, 0 to 1.
-    pub chew: Option<f32>,
-    /// You stand in the danger zone or the arena's hazard, the seconds you
-    /// have left there, and what would kill you.
-    pub danger: bool,
-    pub danger_left: Option<f32>,
-    pub threat: Option<String>,
-    /// The arena's hazard as it lies now, such as `Fog { center, radius }`.
-    pub hazard: Option<String>,
-    /// The safe zone's centre (x, z), half widths (x, z), and ceiling.
-    pub zone: Option<[f32; 5]>,
-    /// Ripe food as `[x, y]`, with the dish's name alongside.
-    pub ripe_food: Vec<[f32; 2]>,
-    pub ripe_dishes: Vec<&'static str>,
-    /// Full flasks as `[x, y]`, and the potion at work on you.
-    pub flasks: Vec<[f32; 2]>,
-    pub potion: Option<String>,
-    /// Stocked racks as `[x, y]`, with the weapon's kind alongside.
-    pub racks: Vec<[f32; 2]>,
-    pub rack_weapons: Vec<String>,
-    /// The weapon you hold and its shots left.
-    pub weapon: Option<String>,
-    pub ammo: u8,
     /// The minimap's blips in its local metres (you at the origin, the
     /// camera looking toward -y, +x to the right), while it shows.
     pub minimap: Option<Vec<Blip>>,
@@ -82,21 +56,14 @@ pub struct Avatar {
     pub yaw: f32,
     pub role: String,
     pub status: String,
-    /// The weapon in hand, as everyone sees it.
-    pub armed: Option<String>,
-    /// Its district, numbered from 0, while a pact holds.
-    pub district: Option<u8>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct World {
-    pub kind: String,
     pub solids: usize,
     pub props: usize,
     /// Each launch pad as `[x, y, height]`.
     pub pads: Vec<[f32; 3]>,
-    /// Each spring as `[x, y, radius]`.
-    pub springs: Vec<[f32; 3]>,
 }
 
 fn name(v: impl std::fmt::Debug) -> String {
@@ -127,22 +94,6 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
         hiders_left: 0,
         seconds_left: 0.0,
         blind: false,
-        food: None,
-        water: None,
-        chew: None,
-        danger: false,
-        threat: None,
-        hazard: None,
-        danger_left: None,
-        zone: None,
-        ripe_food: Vec::new(),
-        ripe_dishes: Vec::new(),
-        flasks: Vec::new(),
-        potion: None,
-        racks: Vec::new(),
-        rack_weapons: Vec::new(),
-        weapon: None,
-        ammo: 0,
         minimap: None,
         gpu: gpu.into(),
     };
@@ -187,12 +138,9 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
                 yaw: a.body.yaw,
                 role: name(a.role),
                 status: name(a.status),
-                armed: a.armed.map(name),
-                district: a.district.map(|d| d.0),
             })
             .collect();
     p.world = v.world.map(|w| World {
-        kind: name(w.kind),
         solids: w.solids.len(),
         props: w.props.len(),
         pads: w
@@ -200,40 +148,7 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
             .iter()
             .map(|d| [d.center.x, d.center.y, d.y])
             .collect(),
-        springs: w
-            .springs
-            .iter()
-            .map(|s| [s.center.x, s.center.y, s.radius])
-            .collect(),
     });
-    p.food = v.vitals.map(|v| v.food);
-    p.water = v.vitals.map(|v| v.water);
-    p.danger = v.threat.is_some();
-    p.danger_left = v
-        .vitals
-        .zip(v.threat)
-        .map(|(vitals, t)| vitals.danger_left(t.harm));
-    p.threat = v.threat.map(|t| name(t.cause));
-    p.hazard = v.hazard.map(name);
-    p.zone = v
-        .zone
-        .map(|z| [z.center.x, z.center.y, z.half.x, z.half.y, z.ceiling]);
-    p.chew = v.vitals.map(|v| v.chew);
-    p.ripe_food = v.food.iter().map(|f| [f.at.x, f.at.z]).collect();
-    p.ripe_dishes = v
-        .food
-        .iter()
-        .map(|f| crate::ui::dish_name(f.dish))
-        .collect();
-    p.flasks = v.flasks.iter().map(|f| [f.at.x, f.at.z]).collect();
-    p.racks = v.racks.iter().map(|r| [r.at.x, r.at.z]).collect();
-    p.rack_weapons = v.racks.iter().map(|r| name(r.weapon)).collect();
-    p.weapon = v.arms.map(|a| name(a.weapon));
-    p.ammo = v.arms.map_or(0, |a| a.ammo);
-    p.potion = v
-        .vitals
-        .and_then(|v| v.effect)
-        .map(|e| format!("{:?}", e.potion));
     p.hiders_left = v.hiders_left;
     p.seconds_left = v.seconds_left;
     p.blind = v.blind();
@@ -243,7 +158,7 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
 
 #[cfg(test)]
 mod tests {
-    use game::{Event, LobbyConfig, Replica, Room, SceneKind, Step};
+    use game::{Event, LobbyConfig, Replica, Room, Step};
 
     use super::*;
 
@@ -272,7 +187,6 @@ mod tests {
         let config = LobbyConfig {
             humans: 1,
             bots: 1,
-            scene: Some(SceneKind::City),
             balance: 25,
             ..LobbyConfig::default()
         };
@@ -294,42 +208,12 @@ mod tests {
         assert_eq!(json["phase"], "Hiding");
         assert_eq!(json["you"], rep.you().0);
         assert_eq!(json["roster"][0]["name"], "ann");
-        assert_eq!(json["world"]["kind"], "City");
         assert_eq!(json["world"]["solids"], room.world().unwrap().solids.len());
         let me = &json["avatars"][0];
         assert_eq!(me["me"], true);
         assert_eq!(json["role"], me["role"]);
         assert_eq!(json["status"], "Active");
         assert_eq!(json["balance"], 25);
-        let world = room.world().unwrap();
-        assert_eq!(
-            json["ripe_food"].as_array().unwrap().len(),
-            world.food.len()
-        );
-        assert_eq!(
-            json["world"]["springs"].as_array().unwrap().len(),
-            world.springs.len()
-        );
-        let whole = game::rules::zone(world, 0.0);
-        assert_eq!(json["zone"][2], whole.half.x);
-        assert_eq!(json["zone"][4], whole.ceiling);
-        assert_eq!(json["danger"], false);
-        assert!(json["food"].is_number(), "everyone in play has meters");
-        assert_eq!(
-            json["racks"].as_array().unwrap().len(),
-            game::rules::MAX_RACKS
-        );
-        let mut kinds: Vec<&str> = json["rack_weapons"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|k| k.as_str())
-            .collect();
-        kinds.sort_unstable();
-        kinds.dedup();
-        assert_eq!(kinds, ["Bow", "Daggers", "MachineGun", "Pistol", "Rifle"]);
-        assert_eq!(json["weapon"], serde_json::Value::Null);
-        assert_eq!(me["armed"], serde_json::Value::Null);
         assert_eq!(
             json["minimap"].is_array(),
             json["blind"] == false,

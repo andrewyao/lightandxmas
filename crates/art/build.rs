@@ -1,7 +1,7 @@
 //! Picks the figures asset: the elves baked locally into `assets/elves.bin`,
 //! which their licence keeps out of the repository, or else the committed
 //! public-domain `assets/figures.bin`. Native builds embed the assets; the
-//! web client fetches them from `LIGHTSEEK_URL_*`, each tagged with a hash of
+//! web client fetches them from `LIGHTXMAS_URL_*`, each tagged with a hash of
 //! its bytes so a browser never pairs a new wasm with a stale cached file.
 
 use std::path::Path;
@@ -16,7 +16,7 @@ fn main() {
         "figures.bin"
     };
     println!(
-        "cargo::rustc-env=LIGHTSEEK_FIGURES={}",
+        "cargo::rustc-env=LIGHTXMAS_FIGURES={}",
         dir.join(figures).display()
     );
     for (key, file) in [
@@ -28,7 +28,7 @@ fn main() {
         println!("cargo::rerun-if-changed={}", path.display());
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         println!(
-            "cargo::rustc-env=LIGHTSEEK_URL_{key}=assets/{file}?v={:016x}",
+            "cargo::rustc-env=LIGHTXMAS_URL_{key}=assets/{file}?v={:016x}",
             fnv1a(&bytes)
         );
     }

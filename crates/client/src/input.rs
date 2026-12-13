@@ -1,6 +1,6 @@
 //! What the player wants each tick: W/S and Up/Down make `mv`, the mouse
-//! and A/D or Left/Right turn `yaw`, Space jumps, F or a locked left click shoots, and a fixed 50 ms
-//! clock says how many ticks are due.
+//! and A/D or Left/Right turn `yaw`, Space jumps, and a fixed 50 ms clock
+//! says how many ticks are due.
 //!
 //! `mv.x` is forward and `mv.y` strafe-right, as `game::Input` reads them.
 
@@ -47,9 +47,6 @@ pub struct Script {
     pub mv: Vec2,
     pub yaw: f32,
     pub jump: bool,
-    pub eat: bool,
-    /// Held: one shot per press, or a stream from an automatic weapon.
-    pub shoot: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -60,13 +57,6 @@ pub struct Controls {
     jump_held: bool,
     /// A press not yet sent, so a tap shorter than a tick still jumps.
     jump_queued: bool,
-    eat_held: bool,
-    shoot_held: bool,
-    /// A press not yet sent, so a tap shorter than a tick still shoots.
-    shoot_queued: bool,
-    /// The last tick sent Shoot down, so with a single-shot weapon the next
-    /// must send it up for the room to see a fresh press.
-    shot: bool,
     /// A touch joystick's `mv`, while a finger holds it.
     stick: Option<Vec2>,
     /// When `spin` last ran.
@@ -84,20 +74,7 @@ impl Controls {
         self.held = [false; 4];
         self.jump_held = false;
         self.jump_queued = false;
-        self.eat_held = false;
-        self.shoot_held = false;
-        self.shoot_queued = false;
         self.stick = None;
-    }
-
-    /// The eat key or button went down or up.
-    pub fn eat(&mut self, down: bool) {
-        self.eat_held = down;
-    }
-
-    /// Whether this tick holds Eat.
-    pub fn eating(&self) -> bool {
-        self.script.map_or(self.eat_held, |s| s.eat)
     }
 
     /// The jump key or button went down or up.
@@ -115,33 +92,6 @@ impl Controls {
         let jump = self.jump_held || self.jump_queued;
         self.jump_queued = false;
         jump
-    }
-
-    /// The shoot key or button went down or up.
-    pub fn shoot(&mut self, down: bool) {
-        self.shoot_queued |= down && !self.shoot_held;
-        self.shoot_held = down;
-    }
-
-    /// Whether this tick sends Shoot down. With an `auto` weapon, while it
-    /// is held or was pressed since the last tick, since the room keeps
-    /// firing while it stays down. Otherwise once per press, however long it
-    /// is held, and never two ticks running, since the room fires only when
-    /// Shoot goes from up to down. Consumes the press.
-    pub fn take_shoot(&mut self, auto: bool) -> bool {
-        if let Some(s) = self.script {
-            return s.shoot;
-        }
-        let shoot = if auto {
-            self.shoot_held || self.shoot_queued
-        } else {
-            self.shoot_queued && !self.shot
-        };
-        if shoot {
-            self.shoot_queued = false;
-        }
-        self.shot = shoot;
-        shoot
     }
 
     /// Turns by the held A/D or Left/Right keys for the time since the last
@@ -365,49 +315,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tap_shoots_once_and_holding_does_not_repeat() {
-        let mut c = Controls::default();
-        c.shoot(true);
-        c.shoot(false);
-        assert!(c.take_shoot(false), "the tap is sent");
-        assert!(!c.take_shoot(false), "and only once");
-
-        c.shoot(true);
-        let sent: Vec<bool> = (0..5)
-            .map(|_| {
-                c.shoot(true);
-                c.take_shoot(false)
-            })
-            .collect();
-        assert_eq!(sent, [true, false, false, false, false], "held");
-        c.shoot(false);
-        c.shoot(true);
-        c.shoot(false);
-        assert!(c.take_shoot(false), "a fresh tap");
-        c.shoot(true);
-        c.shoot(false);
-        assert!(!c.take_shoot(false), "up for a tick between arrows");
-        assert!(c.take_shoot(false), "then the second tap");
-        c.shoot(true);
-        c.release_keys();
-        assert!(!c.take_shoot(false), "focus lost drops the press");
-    }
-
-    #[test]
-    fn an_automatic_weapon_sends_shoot_for_as_long_as_it_is_held() {
-        let mut c = Controls::default();
-        c.shoot(true);
-        let sent: Vec<bool> = (0..5).map(|_| c.take_shoot(true)).collect();
-        assert_eq!(sent, [true; 5], "held");
-        c.shoot(false);
-        assert!(!c.take_shoot(true), "let go");
-        c.shoot(true);
-        c.shoot(false);
-        assert!(c.take_shoot(true), "a tap shorter than a tick");
-        assert!(!c.take_shoot(true), "once");
-    }
-
-    #[test]
     fn a_script_overrides_the_keyboard_until_released() {
         let mut c = Controls::default();
         c.key(Dir::Forward, true);
@@ -416,8 +323,6 @@ mod tests {
             mv,
             yaw: 1.0,
             jump: false,
-            eat: false,
-            shoot: false,
         }));
         assert_eq!(c.intent(), (mv, 1.0));
         c.script(None);

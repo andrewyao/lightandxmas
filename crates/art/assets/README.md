@@ -52,7 +52,7 @@ released under CC0 1.0 (public domain), so it is committed.
 
 ## beasts.bin
 
-The animals hiders become in the forest: a deer, a stag, a fox, and a
+The animals: a deer, a stag, a fox, and a
 wolf, from Quaternius's Ultimate Animated Animal Pack
 (<https://quaternius.com/packs/ultimateanimatedanimals.html>), released
 under CC0 1.0 (public domain), so it is committed. Each animal keeps its

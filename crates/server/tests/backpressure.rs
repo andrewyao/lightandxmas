@@ -2,7 +2,7 @@ mod common;
 
 use axum::body::Bytes;
 use common::{Client, play};
-use game::{LobbyConfig, Phase, Replica, SceneKind};
+use game::{LobbyConfig, Phase, Replica};
 use server::room::{QUEUE, RoomName};
 
 #[tokio::test]
@@ -15,7 +15,6 @@ async fn a_socket_that_never_reads_is_dropped_while_the_room_plays_on() {
     let config = LobbyConfig {
         humans: 2,
         bots: 0,
-        scene: Some(SceneKind::Park),
         seed: Some(7),
         hide_secs: 60,
         seek_secs: 60,

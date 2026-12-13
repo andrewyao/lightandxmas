@@ -1,6 +1,6 @@
 use game::geom::{facing, yaw_toward};
 use game::rules::{Tuning, can_catch};
-use game::{Aabb2, Body, Footprint, SceneKind, Solid, Vec2, Vec3, World};
+use game::{Aabb2, Body, Footprint, Solid, Vec2, Vec3, World};
 
 #[test]
 fn ray_hit_reports_distance_to_the_first_solid_respecting_heights() {
@@ -51,7 +51,7 @@ fn ray_hit_reports_distance_to_the_first_solid_respecting_heights() {
 
 #[test]
 fn ray_hit_passes_under_a_floating_platform() {
-    let mut world = World::open(SceneKind::Kitchen);
+    let mut world = World::open();
     world.solids.push(Solid {
         shape: Footprint::Aabb(Aabb2::centered(Vec2::new(0.0, 3.0), Vec2::new(2.0, 1.0))),
         height: 4.0,
@@ -64,7 +64,7 @@ fn ray_hit_passes_under_a_floating_platform() {
 }
 
 fn wall(height: f32) -> World {
-    let mut world = World::open(SceneKind::City);
+    let mut world = World::open();
     world.solids.push(Solid {
         shape: Footprint::Aabb(Aabb2 {
             min: Vec2::new(-1.0, 0.6),
@@ -93,7 +93,7 @@ fn case(dist: f32, deg: f32, up: f32, world: &World) -> bool {
 
 #[test]
 fn catch_table() {
-    let open = World::open(SceneKind::Park);
+    let open = World::open();
     let cases = [
         ("1.9 u facing", 1.9, 0.0, 0.0, &open, true),
         ("2.1 u facing", 2.1, 0.0, 0.0, &open, false),
@@ -143,7 +143,7 @@ fn yaw_convention_matches_the_engine() {
 
 #[test]
 fn facing_survives_unwrapped_yaw() {
-    let open = World::open(SceneKind::Park);
+    let open = World::open();
     let hider = Vec2::new(1.0, 1.0);
     let toward = yaw_toward(hider);
     for turns in [-3.0, -1.0, 0.0, 2.0, 50.0] {

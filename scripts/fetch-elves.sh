@@ -15,7 +15,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CACHE="$ROOT/target/quaternius"
 OUT="$ROOT/crates/art/assets/elves.bin"
-UA="Mozilla/5.0 (lightandseek asset fetch)"
+UA="Mozilla/5.0 (lightandxmas asset fetch)"
 
 # itch.io slug, file name, sha256 of the zip the current elves.bin was baked from.
 PACKS=(

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use common::{Client, play};
 use game::geom::{facing, yaw_toward};
-use game::{Event, LobbyConfig, Phase, PlayerId, Replica, Role, SceneKind, Vec2};
+use game::{Event, LobbyConfig, Phase, PlayerId, Replica, Role, Vec2};
 
 const FORWARD: Vec2 = Vec2::new(1.0, 0.0);
 
@@ -12,7 +12,6 @@ fn config(humans: u8, bots: u8, hide_secs: u8, seek_secs: u16) -> LobbyConfig {
     LobbyConfig {
         humans,
         bots,
-        scene: Some(SceneKind::Park),
         seed: Some(7),
         hide_secs,
         seek_secs,
@@ -164,7 +163,6 @@ async fn a_seeker_that_reaches_and_faces_a_hider_catches_it() {
         assert!(c.events.contains(&caught), "{:?}", c.events);
         assert!(c.events.contains(&Event::RoundEnd {
             winner: Role::Seeker,
-            champion: None,
         }));
     }
     server.shutdown().await.unwrap();

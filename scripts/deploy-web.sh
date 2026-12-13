@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds the client into the andrewyao.app site repo's public/seek and deploys
-# the rooms Worker (crates/cloudflare) to andrewyao.app/seek/ws/* and
-# andrewyao.app/seek/rooms. The site serves public/ as static files once its
+# Builds the client into the andrewyao.app site repo's public/xmas and deploys
+# the rooms Worker (crates/cloudflare) to andrewyao.app/xmas/ws/* and
+# andrewyao.app/xmas/rooms. The site serves public/ as static files once its
 # repo is pushed. This does NOT commit or push there: review the diff in the
 # site repo and do that yourself.
 #
@@ -15,7 +15,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SITE_DIR="${ANDREWYAO_APP_DIR:-$ROOT/../andrewyao-app}"
-SEEK="$SITE_DIR/public/seek"
+XMAS="$SITE_DIR/public/xmas"
 export PATH="$ROOT/.tools/bin:$PATH"
 
 if [[ ! -f "$SITE_DIR/wrangler.toml" ]]; then
@@ -42,14 +42,14 @@ fi
 DIST="$(mktemp -d)"
 trap 'rm -rf "$DIST"' EXIT
 echo "==> Building the client"
-(cd "$ROOT/crates/client" && trunk build --release --public-url /seek/ --dist "$DIST")
+(cd "$ROOT/crates/client" && trunk build --release --public-url /xmas/ --dist "$DIST")
 
 echo "==> Deploying the rooms Worker"
 (cd "$ROOT/crates/cloudflare" && npx --yes wrangler@^4.168 deploy)
 
-echo "==> Copying the client into $SEEK"
-rm -rf "$SEEK"
-cp -R "$DIST" "$SEEK"
+echo "==> Copying the client into $XMAS"
+rm -rf "$XMAS"
+cp -R "$DIST" "$XMAS"
 
 echo "==> Done. Review the diff in $SITE_DIR and commit/push there yourself:"
 echo "    cd $SITE_DIR && git status"

@@ -1,13 +1,13 @@
 # CLAUDE.md
 
-lightandseek: a multiplayer hide-and-seek game in Rust. The browser client (wasm32, Leptos chrome, wgpu canvas on WebGPU or WebGL2) talks over a WebSocket to an axum room server.
+lightandxmas: a multiplayer Christmas freeze-tag game in Rust, played in a kitchen. The seeker freezes the hiders it catches; a hider thaws a frozen teammate by reaching it. The browser client (wasm32, Leptos chrome, wgpu canvas on WebGPU or WebGL2) talks over a WebSocket to an axum room server.
 
 ## Commands
 
 ```sh
 just check                  # every gate a commit must pass: test, clippy -D warnings, wasm check, trunk build
 cargo test -p game <name>   # one test by name substring
-just serve                  # release web build, then the server on :8080 (PORT, LIGHTSEEK_DIST override)
+just serve                  # release web build, then the server on :8080 (PORT, LIGHTXMAS_DIST override)
 ```
 
 Run `just check` before committing. `trunk` must be installed for the `web` gate.
@@ -24,10 +24,10 @@ Keep game logic in `game`, not in the shells. Logic shared by server, bots, and 
 ## Seeing a change
 
 ```sh
-cargo run -p client --example scenes -- [out-dir]   # park, city, kitchen to PNGs, top-down and seeker camera
+cargo run -p client --example scenes -- [out-dir]   # the kitchen to PNGs, top-down and seeker camera
 ```
 
-In the browser, `window.__lightseek.state()` returns the JSON in `client::probe`, and `input(fwd, strafe, yaw)` / `release()` steer without a keyboard (`crates/client/src/debug.rs`). Use them for automated browser checks.
+In the browser, `window.__lightxmas.state()` returns the JSON in `client::probe`, and `input(fwd, strafe, yaw)` / `release()` steer without a keyboard (`crates/client/src/debug.rs`). Use them for automated browser checks.
 
 ## Rust rules
 

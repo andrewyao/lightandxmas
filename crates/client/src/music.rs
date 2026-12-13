@@ -4,7 +4,7 @@
 
 use game::{Phase, ViewState};
 
-use crate::minimap::{out, threatens};
+use crate::minimap::threatens;
 pub use lightaudio::music::{BEATS_PER_BAR, Conductor, Due, Note, Voice, tones};
 use lightaudio::music::{IN, MAJOR, MINOR};
 
@@ -19,7 +19,7 @@ pub enum Mood {
 
 /// The seek turns tense with this many seconds left.
 pub const TENSE_SECS: f32 = 20.0;
-/// A rival this close turns the music tense.
+/// A seeker this close to a hider turns its music tense.
 pub const RIVAL_NEAR: f32 = 10.0;
 
 impl Mood {
@@ -31,13 +31,12 @@ impl Mood {
             Phase::Hiding { .. } => Mood::Hiding,
             Phase::Seeking { .. } => {
                 // Only while you play: a spectator's `at` is the one watched.
-                let rival_near = view.me.filter(|m| !out(m.status)).is_some_and(|me| {
-                    view.others.iter().any(|o| {
-                        threatens(view.config.mode, &me, o)
-                            && o.body.pos.distance(me.body.pos) < RIVAL_NEAR
-                    })
+                let rival_near = view.me.is_some_and(|me| {
+                    view.others
+                        .iter()
+                        .any(|o| threatens(&me, o) && o.body.pos.distance(me.body.pos) < RIVAL_NEAR)
                 });
-                if view.seconds_left <= TENSE_SECS || view.threat.is_some() || rival_near {
+                if view.seconds_left <= TENSE_SECS || rival_near {
                     Mood::Tense
                 } else {
                     Mood::Seeking
@@ -203,7 +202,7 @@ pub fn bar(mood: Mood, index: u32) -> Vec<Note> {
 
 #[cfg(test)]
 mod tests {
-    use game::{PlayerId, Role, Status, Tick};
+    use game::{Role, Tick};
 
     use super::*;
     use crate::sound::tests::{SEEKING as SEEK, avatar, view};
@@ -269,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn the_mood_follows_the_phase_the_clock_the_zone_and_rivals() {
+    fn the_mood_follows_the_phase_the_clock_and_rivals() {
         let me = avatar(1, Role::Hider, 0.0);
         let far = vec![avatar(2, Role::Seeker, 30.0)];
         let mood = |v: &ViewState<'_>| Mood::of(v);
@@ -278,62 +277,22 @@ mod tests {
         assert_eq!(mood(&view(hiding, Some(me), far.clone())), Mood::Hiding);
         let calm = view(SEEK, Some(me), far.clone());
         assert_eq!(mood(&calm), Mood::Seeking);
-        let mut late = view(SEEK, Some(me), far.clone());
+        let mut late = view(SEEK, Some(me), far);
         late.seconds_left = 10.0;
         assert_eq!(mood(&late), Mood::Tense);
-        let mut outside = view(SEEK, Some(me), far);
-        outside.threat = Some(game::Threat {
-            cause: game::Cause::Zone,
-            harm: 1,
-        });
-        assert_eq!(mood(&outside), Mood::Tense);
         let close = view(SEEK, Some(me), vec![avatar(2, Role::Seeker, 4.0)]);
         assert_eq!(mood(&close), Mood::Tense);
-        let mut ally = avatar(3, Role::Hider, 4.0);
+        let ally = avatar(3, Role::Hider, 4.0);
         let calm_ally = view(SEEK, Some(me), vec![ally]);
         assert_eq!(mood(&calm_ally), Mood::Seeking, "a teammate is no threat");
-        ally.role = Role::Seeker;
-        ally.status = Status::Caught;
-        assert_eq!(mood(&view(SEEK, Some(me), vec![ally])), Mood::Seeking);
+        let seeker = avatar(1, Role::Seeker, 0.0);
+        let near_hider = view(SEEK, Some(seeker), vec![ally]);
+        assert_eq!(mood(&near_hider), Mood::Seeking, "a hider is no threat");
         let results = Phase::Results {
             until: Tick(9),
             winner: Role::Hider,
-            champion: Some(PlayerId(1)),
         };
         assert_eq!(mood(&view(results, Some(me), Vec::new())), Mood::Results);
-    }
-
-    #[test]
-    fn only_a_live_threat_near_you_turns_it_tense() {
-        let seek = |me, others| {
-            let mut v = view(SEEK, Some(me), others);
-            v.config.mode = game::Mode::Zombie;
-            v
-        };
-        let mut out = avatar(1, Role::Hider, 0.0);
-        out.status = Status::Caught;
-        let watched = avatar(2, Role::Seeker, 0.0);
-        assert_eq!(
-            Mood::of(&seek(out, vec![watched])),
-            Mood::Seeking,
-            "watching the seeker after you are caught"
-        );
-
-        let me = avatar(1, Role::Hider, 0.0);
-        let mut turning = avatar(2, Role::Seeker, 4.0);
-        turning.status = Status::Turning { until: Tick(9) };
-        assert_eq!(
-            Mood::of(&seek(me, vec![turning])),
-            Mood::Tense,
-            "a zombie rising"
-        );
-        let mut down = avatar(2, Role::Seeker, 4.0);
-        down.status = Status::Down { until: Tick(9) };
-        assert_eq!(
-            Mood::of(&seek(me, vec![down])),
-            Mood::Seeking,
-            "a rival who cannot act"
-        );
     }
 
     #[test]

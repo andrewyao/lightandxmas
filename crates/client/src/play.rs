@@ -17,7 +17,7 @@ use client::music::Mood;
 use client::sound::{self, Ears};
 use client::touch::Touches;
 use client::ui::{self, Camera, Hud, Screen};
-use game::{Event, LobbyConfig, Mode, Phase};
+use game::{Event, LobbyConfig, Phase};
 use leptos::prelude::*;
 use web_sys::HtmlCanvasElement;
 
@@ -27,8 +27,6 @@ use crate::collab::{Got, Session, Socket};
 pub type Shared = Rc<RefCell<Play>>;
 
 const TOAST_MS: f64 = 3000.0;
-/// What the arena announces stays up longer: it says what to do.
-const NOTICE_MS: f64 = 6000.0;
 const MAX_DPR: f64 = 2.0;
 
 pub fn now_ms() -> f64 {
@@ -184,12 +182,10 @@ impl Play {
                 self.zoom = None;
             }
             Some(Event::Caught { hider, .. }) => {
-                let (roster, mode) = self.session.replica().map_or_else(Default::default, |r| {
-                    let v = r.view(now);
-                    (v.roster.to_vec(), v.config.mode)
-                });
+                let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
+                let roster = roster.unwrap_or_default();
                 self.toasts.push(Toast {
-                    text: ui::caught(&ui::name_of(&roster, hider), mode),
+                    text: ui::caught(&ui::name_of(&roster, hider)),
                     until_ms: now + TOAST_MS,
                 });
             }
@@ -201,46 +197,6 @@ impl Play {
                     until_ms: now + TOAST_MS,
                 });
             }
-            Some(Event::Died { hider, cause }) => {
-                let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
-                let name = ui::name_of(&roster.unwrap_or_default(), hider);
-                self.toasts.push(Toast {
-                    text: ui::death(&name, cause),
-                    until_ms: now + TOAST_MS,
-                });
-            }
-            Some(Event::Shot { by }) => self.gaits.draws.shot(by, now),
-            Some(Event::Downed { player, by }) => {
-                let (roster, mode) = self.session.replica().map_or_else(Default::default, |r| {
-                    let v = r.view(now);
-                    (v.roster.to_vec(), v.config.mode)
-                });
-                let (player, by) = (ui::name_of(&roster, player), ui::name_of(&roster, by));
-                self.toasts.push(Toast {
-                    text: if mode == Mode::Arena {
-                        ui::knocked_out(&player, &by)
-                    } else {
-                        ui::downed(&player, &by)
-                    },
-                    until_ms: now + TOAST_MS,
-                });
-            }
-            Some(Event::Wounded { player, by, left }) => {
-                let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
-                let roster = roster.unwrap_or_default();
-                self.toasts.push(Toast {
-                    text: ui::wounded(
-                        &ui::name_of(&roster, player),
-                        &ui::name_of(&roster, by),
-                        left,
-                    ),
-                    until_ms: now + TOAST_MS,
-                });
-            }
-            Some(Event::Notice(notice)) => self.toasts.push(Toast {
-                text: ui::notice(notice),
-                until_ms: now + NOTICE_MS,
-            }),
             Some(Event::Refused(why)) => self.ui.refused.set(Some(ui::refusal(why))),
             Some(Event::Roster) => self.ui.refused.set(None),
             Some(Event::RoundEnd { .. } | Event::Replaced) | None => {}
@@ -268,7 +224,7 @@ impl Play {
             return;
         };
         let view = r.view(now);
-        for cue in self.ears.hear(&view, now) {
+        for cue in self.ears.hear(&view) {
             self.audio.play(cue);
         }
         self.audio.music(Some(Mood::of(&view)));
@@ -287,17 +243,8 @@ impl Play {
                 self.align = false;
             }
             let (mv, yaw) = self.controls.intent();
-            let eat = self.controls.eating();
-            let view = r.view(now);
-            let auto = view.arms.is_some_and(|a| a.weapon.spec().auto.is_some());
-            let (jump, shoot) = (self.controls.take_jump(), self.controls.take_shoot(auto));
-            let archer = view
-                .me
-                .filter(|m| m.armed.is_some() && m.status == game::Status::Active);
-            if let Some(me) = archer.filter(|_| shoot) {
-                self.gaits.draws.press(me.id, now);
-            }
-            if let Some(f) = r.input(mv, yaw, jump, eat, shoot) {
+            let jump = self.controls.take_jump();
+            if let Some(f) = r.input(mv, yaw, jump) {
                 self.session.send(&f);
             }
         }
@@ -332,7 +279,7 @@ impl Play {
             return;
         }
         let avatars = draw::avatars(&view);
-        self.gaits.update(&avatars, view.config.mode, now);
+        self.gaits.update(&avatars, now);
         let mode = self.camera.resolve(&view);
         let cam = match mode {
             Camera::Follow => view.me.map(|me| lightrender::FollowCamera {
@@ -349,18 +296,7 @@ impl Play {
         self.zoom = Some(zoom);
         let own = view.me.filter(|_| mode == Camera::Follow).map(|me| me.id);
         let (camera, scene) = draw::shot(world, &avatars, &cam, zoom, own, aspect, &self.gaits);
-        let mut scene = scene
-            .with_supplies(view.zone, &view.food, &view.flasks, &view.racks)
-            .with_hazard(view.hazard, world)
-            .with_pedestals(world, view.config.mode, view.phase)
-            .with_reach(view.tuning.catch_dist)
-            .with_mode(view.config.mode)
-            .with_flights(&view.flights);
-        if let Some(arms) = view.arms
-            && let Some(me) = view.me.filter(|m| m.status == game::Status::Active)
-        {
-            scene = scene.with_aim(me.body, arms.weapon, view.tuning);
-        }
+        let scene = scene.with_reach(view.tuning.catch_dist);
         gpu.draw(&camera, &scene.draw());
     }
 
@@ -379,7 +315,7 @@ impl Play {
         }
     }
 
-    /// Tab: watch the next active player.
+    /// Tab: watch the next player.
     pub fn cycle_camera(&mut self) {
         if let Some(r) = self.session.replica() {
             self.camera = self.camera.cycle(&r.view(now_ms()));
@@ -468,9 +404,7 @@ pub fn sync(sh: &Shared) {
                 blocked: ui::start_blocked(view.config, view.roster).map(ui::refusal),
             };
             let winner = match view.phase {
-                Phase::Results {
-                    winner, champion, ..
-                } => Some(ui::winner(winner, view.config.mode, champion, view.roster)),
+                Phase::Results { winner, .. } => Some(ui::winner(winner).to_string()),
                 _ => None,
             };
             (

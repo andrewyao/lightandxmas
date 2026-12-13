@@ -13,7 +13,7 @@ use lightrooms::client::{Link, Resume};
 pub use lightrooms::client::{Socket, go_home, rooms_url, url};
 
 /// This game's keys in `sessionStorage`.
-const APP: &str = "lightseek";
+const APP: &str = "lightxmas";
 
 /// Leaves a line for the home page to show once.
 pub fn leave_notice(text: &str) {

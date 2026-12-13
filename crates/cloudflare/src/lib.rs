@@ -1,7 +1,7 @@
-//! lightandseek's rooms on Cloudflare. The Worker is routed at
-//! `andrewyao.app/seek/ws/*`, in front of the static site that serves the
-//! client, and `/seek/ws/{room}` reaches the room of that name, one Durable
-//! Object per room. `/seek/rooms` is the room list, from the one `Directory`
+//! lightandxmas's rooms on Cloudflare. The Worker is routed at
+//! `andrewyao.app/xmas/ws/*`, in front of the static site that serves the
+//! client, and `/xmas/ws/{room}` reaches the room of that name, one Durable
+//! Object per room. `/xmas/rooms` is the room list, from the one `Directory`
 //! object every room reports to.
 
 use lightrooms::worker::{DirectoryObject, RoomObject};
@@ -11,7 +11,7 @@ use worker::{
 
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    lightrooms::worker::route(req, &env, "/seek").await
+    lightrooms::worker::route(req, &env, "/xmas").await
 }
 
 #[durable_object(fetch)]

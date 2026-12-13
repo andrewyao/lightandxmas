@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-    <title>lightandseek</title>
+    <title>lightandxmas</title>
     <link data-trunk rel="rust" data-bin="client" data-wasm-opt="0" />
     <link data-trunk rel="copy-dir" href="../art/assets" />
     <style>
@@ -43,18 +43,6 @@
       .blind p { margin: 4px; }
       .blind .note { font-size: 14px; font-weight: 400; }
       .hud { z-index: 1; }
-      .meters { position: absolute; top: 56px; left: 12px; display: flex; flex-direction: column; gap: 6px; background: rgba(14, 18, 24, 0.78); padding: 8px 12px; border-radius: 10px; z-index: 1; }
-      .meter { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-      .meter .label { width: 40px; }
-      .meter .track { width: 120px; height: 8px; background: rgba(255, 255, 255, 0.15); border-radius: 4px; overflow: hidden; }
-      .meter .fill { display: block; height: 100%; transition: width 0.2s linear; }
-      .meter.food .fill { background: #f39c2e; }
-      .meter.water .fill { background: #3fa3e8; }
-      .meter.low .label { color: #ff6b5e; font-weight: 700; }
-      .danger { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, rgba(220, 20, 20, 0.12) 40%, rgba(220, 20, 20, 0.55) 100%); display: flex; flex-direction: column; align-items: center; justify-content: flex-end; padding-bottom: 18vh; font-size: 30px; font-weight: 700; color: #fff; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7); animation: danger-pulse 1s ease-in-out infinite alternate; }
-      .danger p { margin: 4px; }
-      .danger .note { font-size: 15px; font-weight: 400; }
-      @keyframes danger-pulse { from { background-color: rgba(220, 20, 20, 0.12); } to { background-color: rgba(220, 20, 20, 0.28); } }
       .app { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
       .touch-only { display: none; }
       @media (pointer: coarse) {
@@ -66,15 +54,6 @@
       .stick { position: absolute; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.45); background: rgba(14, 18, 24, 0.25); pointer-events: none; }
       .stick .knob { position: absolute; width: 56px; height: 56px; margin: 32px 0 0 32px; border-radius: 50%; background: rgba(243, 239, 230, 0.7); pointer-events: none; }
       .jump { position: absolute; right: 28px; bottom: 44px; width: 92px; height: 92px; border-radius: 50%; font-size: 18px; font-weight: 700; background: rgba(80, 230, 255, 0.28); border: 2px solid rgba(80, 230, 255, 0.8); touch-action: none; }
-      .eat { position: absolute; right: 136px; bottom: 44px; width: 76px; height: 76px; border-radius: 50%; font-size: 16px; font-weight: 700; background: rgba(255, 170, 60, 0.28); border: 2px solid rgba(255, 170, 60, 0.85); touch-action: none; }
-      .shoot { position: absolute; right: 44px; bottom: 150px; width: 76px; height: 76px; border-radius: 50%; font-size: 16px; font-weight: 700; background: rgba(255, 220, 90, 0.28); border: 2px solid rgba(255, 220, 90, 0.85); touch-action: none; }
-      .weapon { position: absolute; top: 120px; right: 12px; background: rgba(60, 40, 20, 0.82); border: 1px solid rgba(255, 220, 90, 0.7); padding: 6px 12px; border-radius: 10px; z-index: 1; }
-      .potion { position: absolute; top: 56px; right: 12px; display: flex; flex-direction: column; gap: 2px; background: rgba(60, 30, 90, 0.82); border: 1px solid rgba(200, 160, 255, 0.7); padding: 8px 12px; border-radius: 10px; z-index: 1; }
-      .potion .note { font-size: 12px; opacity: 0.85; }
-      .snack { position: absolute; left: 50%; bottom: 22vh; transform: translateX(-50%); background: rgba(14, 18, 24, 0.78); padding: 8px 16px; border-radius: 10px; text-align: center; pointer-events: none; }
-      .snack p { margin: 0 0 4px; }
-      .snack .track { display: block; width: 180px; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
-      .snack .fill { display: block; height: 100%; background: #ffb347; }
       .corner { position: absolute; top: 12px; right: 12px; z-index: 2; display: flex; gap: 6px; }
       .corner button { background: rgba(14, 18, 24, 0.78); }
       .rooms { list-style: none; margin: 0; padding: 0; }

@@ -3,10 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use game::{AvatarView, Mode, PlayerId, Status, Vec2};
-use lightrender::figure::{Character, Hands, Pose, cycles_per_metre};
+use game::{AvatarView, PlayerId, Status, Vec2};
+use lightrender::figure::{Character, Pose, cycles_per_metre};
 
-use crate::archery::Draws;
 use crate::draw::character;
 
 /// Frames further apart than this (a backgrounded tab) re-anchor the gait
@@ -20,8 +19,6 @@ const TELEPORT: f32 = 1.5;
 const SMOOTH_MS: f64 = 100.0;
 /// How quickly a figure tucks on take-off and unfolds on landing.
 const AIR_MS: f64 = 70.0;
-/// How long toppling to the ground, or getting back up, takes.
-const FALL_MS: f64 = 450.0;
 
 #[derive(Copy, Clone, Debug)]
 struct Gait {
@@ -37,8 +34,6 @@ struct Gait {
     air: f32,
     /// Seconds since the gait began: breathing and the airborne loop.
     clock: f32,
-    /// How far through toppling over, in [0, 1], at an even pace.
-    fall: f32,
 }
 
 impl Gait {
@@ -51,19 +46,12 @@ impl Gait {
             phase: 0.0,
             air: 0.0,
             clock: 0.0,
-            fall: 0.0,
         }
     }
 
-    fn step(&mut self, character: Character, pos: Vec2, airborne: bool, fallen: bool, now_ms: f64) {
+    fn step(&mut self, character: Character, pos: Vec2, airborne: bool, now_ms: f64) {
         let dt_ms = now_ms - self.at_ms;
         if dt_ms > 0.0 {
-            let by = (dt_ms / FALL_MS) as f32;
-            self.fall = if fallen {
-                (self.fall + by).min(1.0)
-            } else {
-                (self.fall - by).max(0.0)
-            };
             let k = 1.0 - (-dt_ms.min(MAX_GAP_MS) / AIR_MS).exp() as f32;
             self.air += (f32::from(u8::from(airborne)) - self.air) * k;
             self.clock += (dt_ms.min(MAX_GAP_MS) / 1000.0) as f32;
@@ -89,48 +77,28 @@ impl Gait {
     }
 }
 
-/// Walk cycles of every active player and archers' draws, kept across
-/// frames, and the time of the frame they were last posed for, which the
-/// rest of the scene animates to.
+/// Walk cycles of every active player, kept across frames, and the time
+/// of the frame they were last posed for, which the rest of the scene
+/// animates to.
 #[derive(Clone, Debug, Default)]
 pub struct Gaits {
     walks: BTreeMap<PlayerId, Gait>,
-    pub draws: Draws,
     at_ms: f64,
 }
 
 impl Gaits {
-    /// Folds in this frame's `avatars` in `mode`. Players neither active
-    /// nor fallen are forgotten. One seen already fallen is lying there;
-    /// one who falls while watched topples over.
-    pub fn update(&mut self, avatars: &[AvatarView], mode: Mode, now_ms: f64) {
-        let shown = |a: &&AvatarView| a.status == Status::Active || a.status.fallen(mode);
-        let kept: BTreeSet<PlayerId> = avatars.iter().filter(shown).map(|a| a.id).collect();
-        let active: BTreeSet<PlayerId> = avatars
-            .iter()
-            .filter(|a| a.status == Status::Active)
-            .map(|a| a.id)
-            .collect();
+    /// Folds in this frame's `avatars`. Players no longer active are
+    /// forgotten, so a frozen hider stands still.
+    pub fn update(&mut self, avatars: &[AvatarView], now_ms: f64) {
+        let active = |a: &&AvatarView| a.status == Status::Active;
+        let kept: BTreeSet<PlayerId> = avatars.iter().filter(active).map(|a| a.id).collect();
         self.at_ms = now_ms;
         self.walks.retain(|id, _| kept.contains(id));
-        self.draws.retain(now_ms, |id| active.contains(&id));
-        for a in avatars.iter().filter(shown) {
-            let fallen = a.status.fallen(mode);
+        for a in avatars.iter().filter(active) {
             self.walks
                 .entry(a.id)
-                .and_modify(|g| {
-                    g.step(
-                        character(a.id, a.costume),
-                        a.body.pos,
-                        a.body.vy != 0.0,
-                        fallen,
-                        now_ms,
-                    )
-                })
-                .or_insert_with(|| Gait {
-                    fall: f32::from(u8::from(fallen)),
-                    ..Gait::at(a.body.pos, now_ms)
-                });
+                .and_modify(|g| g.step(character(a.id), a.body.pos, a.body.vy != 0.0, now_ms))
+                .or_insert_with(|| Gait::at(a.body.pos, now_ms));
         }
     }
 
@@ -146,33 +114,8 @@ impl Gaits {
             speed: g.speed,
             air: g.air,
             clock: g.clock,
-            hands: drawing(self.draws.aim(id, self.at_ms)),
-            // Slow to tip, then quick to land, as a body falls.
-            fallen: g.fall * g.fall,
             ..Pose::default()
         })
-    }
-}
-
-/// A bow drawn `aim` of the way: 0 at rest, 1 at full draw, the bow arm
-/// straight ahead and the string hand at the cheek.
-pub fn drawing(aim: f32) -> Hands {
-    if aim > 0.0 {
-        Hands::Bow {
-            raise: aim,
-            pull: aim,
-            fetch: 0.0,
-        }
-    } else {
-        Hands::Free
-    }
-}
-
-/// How far `pose` draws a bow, as `drawing` takes it.
-pub fn aim(pose: &Pose) -> f32 {
-    match pose.hands {
-        Hands::Bow { pull, .. } => pull,
-        _ => 0.0,
     }
 }
 
@@ -180,13 +123,9 @@ pub fn aim(pose: &Pose) -> f32 {
 /// where it then stands.
 impl FromIterator<(PlayerId, Pose)> for Gaits {
     fn from_iter<I: IntoIterator<Item = (PlayerId, Pose)>>(poses: I) -> Gaits {
-        let mut draws = Draws::default();
         let walks = poses
             .into_iter()
             .map(|(id, pose)| {
-                if aim(&pose) > 0.0 {
-                    draws.hold(id, aim(&pose));
-                }
                 let speed = pose.speed.max(0.0);
                 let gait = Gait {
                     rough: speed,
@@ -194,17 +133,12 @@ impl FromIterator<(PlayerId, Pose)> for Gaits {
                     phase: pose.phase.rem_euclid(1.0),
                     air: pose.air.clamp(0.0, 1.0),
                     clock: pose.clock,
-                    fall: pose.fallen.clamp(0.0, 1.0).sqrt(),
                     ..Gait::at(Vec2::ZERO, f64::NEG_INFINITY)
                 };
                 (id, gait)
             })
             .collect();
-        Gaits {
-            walks,
-            draws,
-            at_ms: 0.0,
-        }
+        Gaits { walks, at_ms: 0.0 }
     }
 }
 
@@ -225,9 +159,6 @@ mod tests {
             role: Role::Hider,
             status: Status::Active,
             control: Control::Human,
-            armed: None,
-            costume: game::Costume::Person,
-            district: None,
         }
     }
 
@@ -243,7 +174,7 @@ mod tests {
         for f in 0..frames {
             let now = f as f64 * FRAME_MS;
             let x = (now / TICK_MS).floor() as f32 * step;
-            gaits.update(&[avatar(1, x)], Mode::Classic, now);
+            gaits.update(&[avatar(1, x)], now);
             if now > 500.0 {
                 poses.push(gaits.pose(PlayerId(1)));
             }
@@ -280,9 +211,7 @@ mod tests {
         // Feet don't skate: per second, the cycle covers the ground moved.
         let per_second = mean as f64 / FRAME_MS * 1000.0;
         let speed = poses.last().expect("ran").speed;
-        let expected = f64::from(
-            speed * cycles_per_metre(character(PlayerId(1), game::Costume::Person), speed),
-        );
+        let expected = f64::from(speed * cycles_per_metre(character(PlayerId(1)), speed));
         assert!(
             (per_second / expected - 1.0).abs() < 0.1,
             "{per_second} vs {expected}"
@@ -304,7 +233,7 @@ mod tests {
         run_at_full_speed(&mut gaits, 60);
         let x = (60.0 * FRAME_MS / TICK_MS).floor() as f32 * 0.2;
         for f in 60..120 {
-            gaits.update(&[avatar(1, x)], Mode::Classic, f as f64 * FRAME_MS);
+            gaits.update(&[avatar(1, x)], f as f64 * FRAME_MS);
         }
         assert!(
             gaits.pose(PlayerId(1)).speed < 0.05,
@@ -318,99 +247,38 @@ mod tests {
         art::installed();
         art::installed();
         let mut gaits = Gaits::default();
-        gaits.update(&[avatar(1, 0.0)], Mode::Classic, 0.0);
-        gaits.update(&[avatar(1, 30.0)], Mode::Classic, FRAME_MS);
+        gaits.update(&[avatar(1, 0.0)], 0.0);
+        gaits.update(&[avatar(1, 30.0)], FRAME_MS);
         assert_eq!(gaits.pose(PlayerId(1)).speed, 0.0);
-        gaits.update(&[avatar(1, 30.0)], Mode::Classic, 2.0 * FRAME_MS);
+        gaits.update(&[avatar(1, 30.0)], 2.0 * FRAME_MS);
         assert_eq!(gaits.pose(PlayerId(1)).speed, 0.0);
     }
 
     #[test]
     fn a_long_pause_between_frames_is_not_a_sprint() {
         let mut gaits = Gaits::default();
-        gaits.update(&[avatar(1, 0.0)], Mode::Classic, 0.0);
-        gaits.update(&[avatar(1, 1.2)], Mode::Classic, 3000.0);
+        gaits.update(&[avatar(1, 0.0)], 0.0);
+        gaits.update(&[avatar(1, 1.2)], 3000.0);
         assert_eq!(gaits.pose(PlayerId(1)).speed, 0.0);
     }
 
-    fn with(status: Status, x: f32) -> AvatarView {
-        AvatarView {
-            status,
-            ..avatar(1, x)
-        }
-    }
-
     #[test]
-    fn a_player_who_dies_topples_over_and_stays_down() {
+    fn players_who_leave_or_are_frozen_are_forgotten() {
         art::installed();
         art::installed();
         let mut gaits = Gaits::default();
-        gaits.update(&[avatar(1, 0.0)], Mode::Classic, 0.0);
-        let dead = Status::Died(game::Cause::Thirst);
-        let mut falls = Vec::new();
-        for f in 1..=60 {
-            gaits.update(&[with(dead, 0.0)], Mode::Classic, f as f64 * FRAME_MS);
-            falls.push(gaits.pose(PlayerId(1)).fallen);
-        }
-        assert!(
-            falls[0] > 0.0 && falls[0] < 0.1,
-            "starts to tip: {}",
-            falls[0]
-        );
-        assert!(
-            falls.windows(2).all(|w| w[1] >= w[0]),
-            "never rises: {falls:?}"
-        );
-        assert_eq!(falls[59], 1.0, "flat within a second");
-        gaits.update(&[with(dead, 0.0)], Mode::Classic, 5000.0);
-        assert_eq!(gaits.pose(PlayerId(1)).fallen, 1.0);
-    }
-
-    #[test]
-    fn the_downed_get_back_up() {
-        let mut gaits = Gaits::default();
-        let down = Status::Down {
-            until: game::Tick(100),
-        };
-        gaits.update(&[with(down, 0.0)], Mode::Arena, 0.0);
-        assert_eq!(gaits.pose(PlayerId(1)).fallen, 1.0, "seen lying already");
-        gaits.update(&[avatar(1, 0.0)], Mode::Arena, 200.0);
-        let rising = gaits.pose(PlayerId(1)).fallen;
-        assert!(rising > 0.0 && rising < 1.0, "on the way up: {rising}");
-        gaits.update(&[avatar(1, 0.0)], Mode::Arena, 1000.0);
-        assert_eq!(gaits.pose(PlayerId(1)).fallen, 0.0);
-    }
-
-    #[test]
-    fn a_catch_is_a_fall_only_where_it_kills() {
-        for (mode, lying) in [
-            (Mode::Royale, true),
-            (Mode::Warfront, true),
-            (Mode::Classic, false),
-        ] {
-            let mut gaits = Gaits::default();
-            gaits.update(&[with(Status::Caught, 0.0)], mode, 0.0);
-            assert_eq!(gaits.pose(PlayerId(1)).fallen == 1.0, lying, "{mode:?}");
-        }
-    }
-
-    #[test]
-    fn players_who_leave_or_are_caught_are_forgotten() {
-        art::installed();
-        art::installed();
-        let mut gaits = Gaits::default();
-        gaits.update(&[avatar(1, 0.0), avatar(2, 0.0)], Mode::Classic, 0.0);
-        gaits.update(&[avatar(1, 0.05), avatar(2, 0.05)], Mode::Classic, FRAME_MS);
-        let mut caught = avatar(2, 0.1);
-        caught.status = Status::Caught;
-        gaits.update(&[avatar(1, 0.1), caught], Mode::Classic, 2.0 * FRAME_MS);
+        gaits.update(&[avatar(1, 0.0), avatar(2, 0.0)], 0.0);
+        gaits.update(&[avatar(1, 0.05), avatar(2, 0.05)], FRAME_MS);
+        let mut frozen = avatar(2, 0.1);
+        frozen.status = Status::Frozen;
+        gaits.update(&[avatar(1, 0.1), frozen], 2.0 * FRAME_MS);
         assert!(gaits.pose(PlayerId(1)).speed > 0.0);
         assert_eq!(gaits.pose(PlayerId(2)), Pose::default());
         assert_eq!(
             gaits.walks.keys().copied().collect::<Vec<_>>(),
             [PlayerId(1)]
         );
-        gaits.update(&[], Mode::Classic, 3.0 * FRAME_MS);
+        gaits.update(&[], 3.0 * FRAME_MS);
         assert!(gaits.walks.is_empty());
     }
 
@@ -425,16 +293,16 @@ mod tests {
         art::installed();
         let mut gaits = Gaits::default();
         let mut a = avatar(1, 0.0);
-        gaits.update(&[a], Mode::Classic, 0.0);
+        gaits.update(&[a], 0.0);
         assert_eq!(gaits.pose(PlayerId(1)).air, 0.0);
         a.body.vy = 5.0;
         for f in 1..=12 {
-            gaits.update(&[a], Mode::Classic, f as f64 * FRAME_MS);
+            gaits.update(&[a], f as f64 * FRAME_MS);
         }
         assert!(gaits.pose(PlayerId(1)).air > 0.9, "tucked in the air");
         a.body.vy = 0.0;
         for f in 13..=24 {
-            gaits.update(&[a], Mode::Classic, f as f64 * FRAME_MS);
+            gaits.update(&[a], f as f64 * FRAME_MS);
         }
         assert!(gaits.pose(PlayerId(1)).air < 0.1, "unfolded on landing");
     }
@@ -447,13 +315,12 @@ mod tests {
             phase: 0.3,
             speed: 2.0,
             clock: 1.5,
-            hands: drawing(0.8),
             ..Pose::default()
         };
         let mut gaits: Gaits = [(PlayerId(3), pose)].into_iter().collect();
         assert_eq!(gaits.pose(PlayerId(3)), pose);
-        gaits.update(&[avatar(3, 40.0)], Mode::Classic, 1000.0);
-        gaits.update(&[avatar(3, 40.05)], Mode::Classic, 1000.0 + FRAME_MS);
+        gaits.update(&[avatar(3, 40.0)], 1000.0);
+        gaits.update(&[avatar(3, 40.05)], 1000.0 + FRAME_MS);
         assert!(
             gaits.pose(PlayerId(3)).speed < 2.0,
             "re-anchored, not a sprint"

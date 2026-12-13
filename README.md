@@ -1,5 +1,6 @@
-# lightandseek
-Hide and seek game for multiple players
+# lightandxmas
+A Christmas freeze-tag game for multiple players. The seeker freezes the
+hiders it catches, and a hider thaws a frozen teammate by reaching it.
 
 ## Setup
 
@@ -25,6 +26,6 @@ cargo install worker-build --version 0.9.0 --locked --root .tools
 `just serve` builds the web client and serves it with the room server on
 port 8080.
 
-The public build lives at andrewyao.app/seek/. `scripts/deploy-web.sh` builds
-the client into the andrewyao.app site repo's `public/seek` and deploys the
+The public build lives at andrewyao.app/xmas/. `scripts/deploy-web.sh` builds
+the client into the andrewyao.app site repo's `public/xmas` and deploys the
 rooms Worker in `crates/cloudflare`. It does not commit or push the site.

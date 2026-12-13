@@ -1,11 +1,11 @@
-name = "lightandseek"
+name = "lightandxmas"
 main = "build/index.js"
 compatibility_date = "2026-11-01"
 # Runs before andrewyao.app's custom domain Worker, which serves the client
-# at /seek/ as a static asset.
+# at /xmas/ as a static asset.
 routes = [
-  { pattern = "andrewyao.app/seek/ws/*", zone_name = "andrewyao.app" },
-  { pattern = "andrewyao.app/seek/rooms", zone_name = "andrewyao.app" },
+  { pattern = "andrewyao.app/xmas/ws/*", zone_name = "andrewyao.app" },
+  { pattern = "andrewyao.app/xmas/rooms", zone_name = "andrewyao.app" },
 ]
 
 [build]
