@@ -10,7 +10,7 @@
 //! - `music()` the music's mood, or null.
 //! - `bloom(on)` turns bloom on or off, to compare frames and frame times.
 //! - `sitOut()` leaves the running round for the room's lobby, as the
-//!   Leave round button does; `leave()` leaves the room for the home page.
+//!   Leave button does for a guest; `leave()` leaves the room for the home page.
 
 use client::input::Script;
 use client::probe;

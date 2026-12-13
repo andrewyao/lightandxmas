@@ -60,8 +60,6 @@ pub struct Controls {
     jump_held: bool,
     /// A press not yet sent, so a tap shorter than a tick still jumps.
     jump_queued: bool,
-    /// A touch joystick's `mv`, while a finger holds it.
-    stick: Option<Vec2>,
     /// When `spin` last ran.
     spun_ms: Option<f64>,
     script: Option<Script>,
@@ -84,7 +82,6 @@ impl Controls {
         self.held = [false; 4];
         self.jump_held = false;
         self.jump_queued = false;
-        self.stick = None;
     }
 
     /// The jump key or button went down or up.
@@ -161,20 +158,11 @@ impl Controls {
         self.script.is_some()
     }
 
-    /// A touch joystick's `mv`, or None once its finger lifts.
-    pub fn stick(&mut self, mv: Option<Vec2>) {
-        self.stick = mv;
-    }
-
-    /// This tick's `(mv, yaw)`: a script's, else the touch stick's, else the
-    /// keys'. The keys only move forward and back, and Santa always
-    /// forward; A/D turn, by `spin`.
+    /// This tick's `(mv, yaw)`: a script's, else the keys'. The keys only
+    /// move forward and back, and Santa always forward; A/D turn, by `spin`.
     pub fn intent(&self) -> (Vec2, f32) {
         if let Some(s) = self.script {
             return (s.mv, s.yaw);
-        }
-        if let Some(mv) = self.stick {
-            return (mv, self.yaw);
         }
         let ahead = if self.santa {
             1.0
@@ -329,16 +317,6 @@ mod tests {
         assert_eq!(c.look(), lightrender::camera::LOOK_UP);
         c.turn(0.0, 1e6);
         assert_eq!(c.look(), lightrender::camera::LOOK_DOWN);
-    }
-
-    #[test]
-    fn a_touch_stick_overrides_the_keys_until_lifted() {
-        let mut c = Controls::default();
-        c.key(Dir::Forward, true);
-        c.stick(Some(Vec2::new(0.0, 0.5)));
-        assert_eq!(c.intent().0, Vec2::new(0.0, 0.5));
-        c.stick(None);
-        assert_eq!(c.intent().0, Vec2::new(1.0, 0.0));
     }
 
     #[test]

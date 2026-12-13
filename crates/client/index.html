@@ -34,7 +34,7 @@
       .role { font-weight: 700; }
       .role.seeker { color: #ff5a4c; }
       .clock { font-variant-numeric: tabular-nums; font-weight: 600; }
-      .watching { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); background: rgba(14, 18, 24, 0.7); padding: 5px 12px; border-radius: 8px; }
+      .watching { position: absolute; top: 98px; left: 50%; transform: translateX(-50%); background: rgba(14, 18, 24, 0.7); padding: 5px 12px; border-radius: 8px; }
       .blind { position: absolute; inset: 0; background: #0b1622; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 36px; font-weight: 700; }
       .blind p { margin: 4px; }
       .blind .note { font-size: 14px; font-weight: 400; }
@@ -46,12 +46,32 @@
         .touch-only { display: block; }
       }
       .minimap { position: absolute; left: 12px; bottom: 44px; width: 168px; height: 168px; pointer-events: none; z-index: 1; }
-      @media (pointer: coarse) { .minimap { bottom: auto; top: 128px; width: 112px; height: 112px; } .speakers { bottom: auto; top: 248px; } }
-      .stick { position: absolute; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.45); background: rgba(14, 18, 24, 0.25); pointer-events: none; }
-      .stick .knob { position: absolute; width: 56px; height: 56px; margin: 32px 0 0 32px; border-radius: 50%; background: rgba(243, 239, 230, 0.7); pointer-events: none; }
-      .jump { position: absolute; right: 28px; bottom: 44px; width: 92px; height: 92px; border-radius: 50%; font-size: 18px; font-weight: 700; background: rgba(80, 230, 255, 0.28); border: 2px solid rgba(80, 230, 255, 0.8); touch-action: none; }
-      .corner { position: absolute; top: 12px; right: 12px; z-index: 2; display: flex; gap: 6px; }
-      .corner button { background: rgba(14, 18, 24, 0.78); }
+      .topbar { position: absolute; top: 0; left: 0; right: 0; z-index: 2; display: flex; align-items: center; gap: 6px; padding: 8px 12px; pointer-events: none; }
+      .topbar > * { pointer-events: auto; }
+      .topbar .brand { margin-right: auto; font: 700 18px Georgia, serif; color: #f1c75b; text-shadow: 0 1px 3px #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .topbar button { background: rgba(14, 18, 24, 0.78); min-height: 34px; }
+      .topbar .icon { width: 34px; padding: 0; font-size: 16px; line-height: 1; }
+      .topbar .icon.off { opacity: 0.5; text-decoration: line-through; }
+      .hud { top: 52px; }
+      .pad { position: absolute; bottom: 30px; width: 148px; height: 148px; border-radius: 50%; display: none; overflow: hidden; touch-action: none; z-index: 1;
+        background: rgba(14, 18, 24, 0.35); border: 2px solid rgba(255, 255, 255, 0.45); box-sizing: border-box; }
+      .pad span { flex: 1; display: flex; align-items: center; justify-content: center; gap: 2px; font-size: 26px; color: #fbf4e4; pointer-events: none; }
+      .pad span small { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
+      .pad span.on { background: rgba(241, 199, 91, 0.45); }
+      .pad.lift { left: 18px; flex-direction: column; }
+      .pad.lift span { flex-direction: column; }
+      .pad.lift span + span { border-top: 1px solid rgba(255, 255, 255, 0.3); }
+      .pad.turn { right: 18px; flex-direction: row; }
+      .pad.turn span + span { border-left: 1px solid rgba(255, 255, 255, 0.3); }
+      @media (pointer: coarse) {
+        .pad { display: flex; }
+        .minimap { bottom: auto; top: 96px; width: 104px; height: 104px; }
+        .hud { gap: 10px; padding: 6px 12px; font-size: 13px; }
+        .toasts { top: 210px; }
+        .status { left: 50%; right: auto; transform: translateX(-50%); bottom: 4px; text-align: center; white-space: nowrap; }
+        .status .gpu, .status .perf { display: none; }
+      }
+      .jump { position: absolute; right: 56px; bottom: 194px; width: 72px; height: 72px; border-radius: 50%; font-size: 18px; font-weight: 700; background: rgba(80, 230, 255, 0.28); border: 2px solid rgba(80, 230, 255, 0.8); touch-action: none; }
       .home {
         background:
           radial-gradient(1.5px 1.5px at 20% 38%, #fff8, transparent) 0 0/91px 117px,
@@ -138,8 +158,6 @@
         .lobby .start { margin-top: 10px; padding-block: 11px; }
         .app:not(.home) .lobby { max-height: calc(100% - 96px); }
       }
-      .speakers { position: absolute; left: 12px; bottom: 8px; z-index: 2; display: flex; gap: 6px; }
-      .speakers button { padding: 4px 10px; font-size: 12px; background: rgba(14, 18, 24, 0.78); }
       .hint { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); margin: 0; font-size: 12px; opacity: 0.7; text-shadow: 0 1px 2px #000; }
       .toasts { position: absolute; top: 96px; left: 50%; transform: translateX(-50%); list-style: none; margin: 0; padding: 0; z-index: 2; }
       .toasts li { background: rgba(28, 110, 62, 0.94); border: 1px solid #f1c75b; color: #fff; padding: 6px 14px; border-radius: 8px; margin-bottom: 6px; text-align: center; }

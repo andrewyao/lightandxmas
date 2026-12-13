@@ -16,7 +16,6 @@ use client::input::{Controls, Ticker};
 use client::minimap::{self, Minimap};
 use client::music::Mood;
 use client::sound::{self, Ears};
-use client::touch::Touches;
 use client::ui::{self, Camera, Hud, Screen};
 use game::{Event, LobbyConfig, Phase, Replica};
 use leptos::prelude::*;
@@ -68,8 +67,6 @@ pub struct Ui {
     pub toasts: RwSignal<Vec<Toast>>,
     /// You left the running round and wait in the lobby for the next one.
     pub benched: RwSignal<bool>,
-    /// The touch stick's centre and knob, in CSS pixels, while held.
-    pub stick: RwSignal<Option<([f64; 2], [f64; 2])>>,
     pub sound: RwSignal<bool>,
     pub music: RwSignal<bool>,
     pub minimap: RwSignal<Option<Minimap>>,
@@ -89,7 +86,6 @@ impl Ui {
             winner: RwSignal::new(None),
             toasts: RwSignal::new(Vec::new()),
             benched: RwSignal::new(false),
-            stick: RwSignal::new(None),
             sound: RwSignal::new(true),
             music: RwSignal::new(true),
             minimap: RwSignal::new(None),
@@ -109,7 +105,6 @@ pub struct Play {
     pub ui: Ui,
     pub session: Session,
     pub controls: Controls,
-    pub touches: Touches,
     /// The last pointer was a finger, so a tap is not a request to lock the
     /// mouse.
     pub touched: bool,
@@ -160,7 +155,6 @@ impl Play {
             ui,
             session,
             controls: Controls::default(),
-            touches: Touches::default(),
             touched: false,
             ticker: Ticker::default(),
             camera: Camera::Follow,
