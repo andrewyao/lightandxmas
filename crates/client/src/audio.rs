@@ -28,7 +28,17 @@ pub struct Audio {
     from: Option<u32>,
     heard: VecDeque<&'static str>,
     /// Each track's player, in `Track::ALL` order, if the page made one.
-    records: Vec<(Track, HtmlAudioElement)>,
+    records: Vec<Record>,
+}
+
+/// A track's player and the loudness it is faded to. The level is kept
+/// here, not read back from the element: iOS ignores an audio element's
+/// volume, so there it would stay at 1 and never fade out to a pause.
+#[derive(Debug)]
+struct Record {
+    track: Track,
+    el: HtmlAudioElement,
+    level: f64,
 }
 
 impl Audio {
@@ -40,7 +50,11 @@ impl Audio {
                 el.set_loop(true);
                 el.set_preload("auto");
                 el.set_volume(0.0);
-                Some((t, el))
+                Some(Record {
+                    track: t,
+                    el,
+                    level: 0.0,
+                })
             })
             .collect();
         Audio {
@@ -108,9 +122,9 @@ impl Audio {
 
     /// Winds `track`'s recording back to its start, to fade in afresh.
     fn restart(&self, track: Option<Track>) {
-        for (t, el) in &self.records {
-            if Some(*t) == track && el.volume() == 0.0 {
-                el.set_current_time(0.0);
+        for r in &self.records {
+            if Some(r.track) == track && r.level == 0.0 {
+                r.el.set_current_time(0.0);
             }
         }
     }
@@ -118,10 +132,10 @@ impl Audio {
     /// Fades `track`'s recording in at its rate and every other out,
     /// pausing what is silent. Whether `track` is the music now: it can
     /// play, and music is on.
-    fn records(&self, track: Option<(Track, f64)>) -> bool {
+    fn records(&mut self, track: Option<(Track, f64)>) -> bool {
         let on = self.mixer.music_on();
         let mut playing = false;
-        for (t, el) in &self.records {
+        for Record { track: t, el, level } in &mut self.records {
             let wanted = track.filter(|&(w, _)| w == *t && on);
             let ready = el.ready_state() >= CAN_PLAY;
             let target = if wanted.is_some() && ready {
@@ -129,12 +143,13 @@ impl Audio {
             } else {
                 0.0
             };
-            let v = el.volume();
+            let v = *level;
             let next = if target > v {
                 (v + FADE_STEP).min(target)
             } else {
                 (v - FADE_STEP).max(target)
             };
+            *level = next;
             el.set_volume(next);
             if let Some((_, rate)) = wanted {
                 if (el.playback_rate() - rate).abs() > 1e-3 {
