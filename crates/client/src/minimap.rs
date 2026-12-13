@@ -315,7 +315,6 @@ mod tests {
             roster: &[],
             phase: Phase::Seeking { until: Tick(100) },
             world: Some(world),
-            seeker: None,
             me: Some(me),
             others,
             hiders_left: 1,

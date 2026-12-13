@@ -53,11 +53,11 @@ async fn santa_and_two_hiders_play_a_round_to_the_end() {
     let (va, vb) = (a.view(), b.view());
     assert!(va.world.is_some());
     assert_eq!(va.world, vb.world, "both clients got the same world");
-    assert_eq!(va.seeker, vb.seeker);
-    assert_eq!(
-        va.seeker,
-        Some(santa.rep.you()),
-        "the first human drives the sleigh, so the other two see each other while hiding"
+    assert!(
+        [&va, &vb]
+            .iter()
+            .all(|v| v.me.is_some_and(|m| m.role == Role::Hider)),
+        "the first human drives the sleigh, so the other two hide and see each other"
     );
     assert!(matches!(vb.phase, Phase::Hiding { .. }));
     let a_before = seen(&b, ida).unwrap();
@@ -112,8 +112,8 @@ async fn a_sleigh_flies_over_the_room_and_catches_a_hider_where_it_lands() {
         cs.iter().all(|c| c.view().me.is_some())
     })
     .await;
-    let seeker = a.view().seeker.unwrap();
-    let (s, h) = if seeker == a.rep.you() {
+    let a_seeks = a.view().me.is_some_and(|m| m.role == Role::Seeker);
+    let (s, h) = if a_seeks {
         (&mut a, &mut b)
     } else {
         (&mut b, &mut a)

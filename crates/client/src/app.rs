@@ -525,6 +525,7 @@ fn Stepper(
     let value = move || match count {
         Count::Humans => config.get().humans,
         Count::Bots => config.get().bots,
+        Count::Santas => config.get().santas,
     };
     let step = move |up: bool| ui::stepped(config.get(), count, up);
     view! {
@@ -586,6 +587,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
             <div class="controls" data-testid="host-controls">
                 <Stepper label="Humans" testid="humans" count=Count::Humans config send/>
                 <Stepper label="Bots" testid="bots" count=Count::Bots config send/>
+                <Stepper label="Santas" testid="santas" count=Count::Santas config send/>
                 <label class="row balance">
                     <span class="label">"Hiders ← Balance → Santa"</span>
                     <input

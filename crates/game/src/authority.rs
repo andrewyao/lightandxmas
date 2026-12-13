@@ -71,8 +71,6 @@ struct Round {
     world: World,
     nav: NavGrid,
     clock: Clock,
-    /// The first seeker drawn.
-    seeker: PlayerId,
     avatars: BTreeMap<PlayerId, Avatar>,
     tuning: Tuning,
     /// What bots have told their sides.
@@ -273,7 +271,6 @@ impl Room {
                 To::One(conn),
                 &ServerMsg::RoundStart {
                     world: r.world.clone(),
-                    seeker: r.seeker,
                     roster,
                 },
             );
@@ -535,8 +532,6 @@ impl Room {
         let want = self.config.humans;
         if have < want {
             Err(Refusal::HumansMissing { have, want })
-        } else if u32::from(want) + u32::from(self.config.bots) < 2 {
-            Err(Refusal::TooFewPlayers)
         } else {
             Ok(())
         }
@@ -563,12 +558,8 @@ impl Room {
         let world = World::generate(self.rng.next_u64());
         let nav = NavGrid::new(&world);
 
-        let places = seat(&humans, bots, self.rounds, &world);
+        let places = seat(&humans, bots, self.config.santas, self.rounds, &world);
         self.rounds = self.rounds.wrapping_add(1);
-        let seeker = places
-            .iter()
-            .find(|p| p.role == Role::Seeker)
-            .map_or(humans[0], |p| p.id);
         let mut avatars = BTreeMap::new();
         for &Place { id, role, pos } in &places {
             let driver = if self.humans.contains_key(&id) {
@@ -600,14 +591,12 @@ impl Room {
             world,
             nav,
             clock: Clock::Hiding { until },
-            seeker,
             avatars,
             tuning: Tuning::new(self.config.balance),
             intel: Intel::new(),
         }));
         let msg = ServerMsg::RoundStart {
             world: sent,
-            seeker,
             roster: self.roster(),
         };
         step.push(To::All, &msg);
@@ -871,14 +860,20 @@ struct Place {
     pos: Vec2,
 }
 
-/// Each player's role and spawn for a round. One seeker is drawn first, at
-/// the spawn set apart for it, and a crowded room draws more from the rest.
-/// A player beyond the world's spawns starts beside one.
-/// Where each player starts and as what. Humans play Santa, taking the
-/// sleigh in turn from round to round, `turn` counting the rounds; bots
-/// always hide. A big round has more than one Santa, but never more than
-/// its humans, and always leaves someone to hide.
-fn seat(humans: &[PlayerId], bots: &[PlayerId], turn: u32, world: &World) -> Vec<Place> {
+/// Where each player starts and as what. The first `santas` seats seek:
+/// humans first, taking the sleigh in turn from round to round (`turn`
+/// counts the rounds), then bots when the host asked for more Santas than
+/// there are humans. Everyone else hides, and someone always does, even
+/// when fewer humans are here than the config counts on. Seat `i` starts at
+/// spawn `i`, so the first Santa takes the spawn set apart for it; a player
+/// beyond the world's spawns starts beside one.
+fn seat(
+    humans: &[PlayerId],
+    bots: &[PlayerId],
+    santas: u8,
+    turn: u32,
+    world: &World,
+) -> Vec<Place> {
     let spot = |i: usize| -> Vec2 {
         let n = world.spawns.len().max(1);
         let base = world
@@ -890,19 +885,14 @@ fn seat(humans: &[PlayerId], bots: &[PlayerId], turn: u32, world: &World) -> Vec
         base + Vec2::new(ring * 0.8, 0.0)
     };
     let total = humans.len() + bots.len();
-    let santas = rules::seekers(total)
-        .min(humans.len())
-        .min(total.saturating_sub(1))
-        .max(1);
+    let santas = usize::from(santas).min(total.saturating_sub(1)).max(1);
     let mut order: Vec<PlayerId> = humans.to_vec();
     if !order.is_empty() {
         let k = turn as usize % order.len();
         order.rotate_left(k);
     }
-    let rest = order.split_off(santas.min(order.len()));
     order
         .into_iter()
-        .chain(rest)
         .chain(bots.iter().copied())
         .enumerate()
         .map(|(i, id)| Place {
@@ -920,6 +910,8 @@ fn seat(humans: &[PlayerId], bots: &[PlayerId], turn: u32, world: &World) -> Vec
 fn valid(c: &LobbyConfig) -> bool {
     (1..=MAX_HUMANS).contains(&c.humans)
         && c.bots <= rules::MAX_BOTS
+        && c.santas >= 1
+        && u16::from(c.santas) < u16::from(c.humans) + u16::from(c.bots)
         && c.hide_secs >= 1
         && c.seek_secs >= 1
         && valid_balance(c.balance)

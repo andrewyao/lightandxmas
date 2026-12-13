@@ -20,7 +20,6 @@ pub struct Probe {
     pub role: Option<String>,
     pub status: Option<String>,
     pub host: Option<u32>,
-    pub seeker: Option<u32>,
     /// The lobby's balance, -100 (hiders) to 100 (seekers).
     pub balance: i8,
     pub roster: Vec<Member>,
@@ -86,7 +85,6 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
         role: None,
         status: None,
         host: None,
-        seeker: None,
         balance: 0,
         roster: Vec::new(),
         avatars: Vec::new(),
@@ -112,7 +110,6 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
     p.role = v.me.map(|m| name(m.role));
     p.status = v.me.map(|m| name(m.status));
     p.host = v.host.map(|h| h.0);
-    p.seeker = v.seeker.map(|s| s.0);
     p.balance = v.config.balance;
     p.roster = v
         .roster

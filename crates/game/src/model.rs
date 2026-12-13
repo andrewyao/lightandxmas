@@ -134,6 +134,9 @@ impl Difficulty {
 pub struct LobbyConfig {
     pub humans: u8,
     pub bots: u8,
+    /// How many play Santa: humans first, then bots. At least one, and
+    /// fewer than `humans + bots`, so someone always hides.
+    pub santas: u8,
     /// Overrides the room's seed at `Start`, so the rounds that follow are
     /// reproducible.
     pub seed: Option<u64>,
@@ -151,6 +154,7 @@ impl Default for LobbyConfig {
         LobbyConfig {
             humans: 1,
             bots: 3,
+            santas: 1,
             seed: None,
             hide_secs: 3,
             seek_secs: 180,
@@ -197,15 +201,13 @@ pub struct AvatarState {
 pub enum Refusal {
     NotHost,
     NotInLobby,
-    /// Outside the limits in `rules`.
+    /// Outside the limits in `rules`, or not leaving anyone to hide.
     BadConfig,
     /// `Start` needs exactly `want` connected humans.
     HumansMissing {
         have: u8,
         want: u8,
     },
-    /// `Start` needs at least 2 players.
-    TooFewPlayers,
     /// `SitOut` needs a round that has you in it.
     NotInRound,
 }

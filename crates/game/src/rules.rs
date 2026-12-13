@@ -103,14 +103,6 @@ pub fn mobility(phase: Phase, role: Role, status: Status, tuning: Tuning) -> Opt
     })
 }
 
-/// How many seekers a round of `players` starts with: one for every
-/// `PLAYERS_PER_SEEKER`, and at least one.
-pub fn seekers(players: usize) -> usize {
-    (players / PLAYERS_PER_SEEKER).max(1)
-}
-
-pub const PLAYERS_PER_SEEKER: usize = 6;
-
 /// `body` one step on under `input`: moving as `mobility` allows, held in
 /// place while frozen on the tree, or else only falling.
 pub fn advance(

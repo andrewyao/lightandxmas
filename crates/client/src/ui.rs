@@ -172,7 +172,6 @@ pub fn refusal(why: Refusal) -> String {
         Refusal::HumansMissing { have, want } => {
             format!("Waiting for players: {have} of {want} humans are here.")
         }
-        Refusal::TooFewPlayers => "A game needs at least 2 players.".into(),
         Refusal::NotInRound => "You are not in a round.".into(),
     }
 }
@@ -181,15 +180,18 @@ pub fn refusal(why: Refusal) -> String {
 pub enum Count {
     Humans,
     Bots,
+    Santas,
 }
 
 /// `config` with one more or one fewer of `count`, or `None` when the
-/// rules forbid it: 1 to `MAX_HUMANS` humans, 0 to `MAX_BOTS` bots, and
-/// at least 2 players in all.
+/// rules forbid it: 1 to `MAX_HUMANS` humans, 0 to `MAX_BOTS` bots, at
+/// least 2 players in all, and from 1 Santa to one fewer than the players.
+/// Fewer players take Santas with them, so someone still hides.
 pub fn stepped(config: LobbyConfig, count: Count, up: bool) -> Option<LobbyConfig> {
     let (value, max) = match count {
         Count::Humans => (config.humans, MAX_HUMANS),
         Count::Bots => (config.bots, MAX_BOTS),
+        Count::Santas => (config.santas, u8::MAX),
     };
     let value = if up {
         value.checked_add(1).filter(|v| *v <= max)?
@@ -205,8 +207,20 @@ pub fn stepped(config: LobbyConfig, count: Count, up: bool) -> Option<LobbyConfi
             bots: value,
             ..config
         },
+        Count::Santas => LobbyConfig {
+            santas: value,
+            ..config
+        },
     };
-    (next.humans >= 1 && next.humans + next.bots >= 2).then_some(next)
+    let players = next.humans + next.bots;
+    let next = match count {
+        Count::Santas => next,
+        Count::Humans | Count::Bots => LobbyConfig {
+            santas: next.santas.min(players.saturating_sub(1)),
+            ..next
+        },
+    };
+    (next.humans >= 1 && players >= 2 && (1..players).contains(&next.santas)).then_some(next)
 }
 
 /// `config` with the balance slider at `value`, snapped to its steps and
@@ -247,8 +261,6 @@ pub fn start_blocked(config: LobbyConfig, roster: &[Member]) -> Option<Refusal> 
             have,
             want: config.humans,
         })
-    } else if config.humans + config.bots < 2 {
-        Some(Refusal::TooFewPlayers)
     } else {
         None
     }
@@ -321,7 +333,6 @@ mod tests {
             roster,
             phase,
             world: None,
-            seeker: Some(PlayerId(2)),
             me,
             others,
             hiders_left: 2,
@@ -475,6 +486,36 @@ mod tests {
         assert_eq!(stepped(c(MAX_HUMANS, 0), Count::Humans, true), None);
         assert_eq!(stepped(c(1, MAX_BOTS), Count::Bots, true), None);
         assert_eq!(stepped(c(2, 0), Count::Bots, false), None);
+    }
+
+    #[test]
+    fn the_santas_stepper_runs_from_one_to_one_fewer_than_the_players() {
+        let c = |humans, bots, santas| LobbyConfig {
+            humans,
+            bots,
+            santas,
+            ..LobbyConfig::default()
+        };
+        assert_eq!(stepped(c(1, 3, 1), Count::Santas, false), None);
+        assert_eq!(stepped(c(1, 3, 1), Count::Santas, true), Some(c(1, 3, 2)));
+        assert_eq!(stepped(c(1, 3, 2), Count::Santas, true), Some(c(1, 3, 3)));
+        assert_eq!(stepped(c(1, 3, 3), Count::Santas, true), None);
+        assert_eq!(stepped(c(1, 3, 3), Count::Santas, false), Some(c(1, 3, 2)));
+    }
+
+    #[test]
+    fn fewer_players_take_santas_with_them_so_someone_still_hides() {
+        let c = |humans, bots, santas| LobbyConfig {
+            humans,
+            bots,
+            santas,
+            ..LobbyConfig::default()
+        };
+        assert_eq!(stepped(c(1, 3, 3), Count::Bots, false), Some(c(1, 2, 2)));
+        assert_eq!(stepped(c(3, 1, 3), Count::Humans, false), Some(c(2, 1, 2)));
+        assert_eq!(stepped(c(2, 3, 2), Count::Bots, false), Some(c(2, 2, 2)));
+        assert_eq!(stepped(c(1, 3, 3), Count::Bots, true), Some(c(1, 4, 3)));
+        assert_eq!(stepped(c(1, 1, 1), Count::Bots, false), None);
     }
 
     #[test]

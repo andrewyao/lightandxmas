@@ -204,8 +204,11 @@ fn start_is_refused_under_two_players_or_missing_humans() {
     let mut net = Net::new(1);
     net.join(1, None);
     net.configure(1, config(1, 0));
-    net.send(1, &ClientMsg::Start);
-    assert_eq!(refusals(&net.take(1)), [Refusal::TooFewPlayers]);
+    assert_eq!(
+        refusals(&net.take(1)),
+        [Refusal::BadConfig],
+        "one player leaves no one to hide from Santa"
+    );
 
     net.configure(1, config(2, 0));
     net.send(1, &ClientMsg::Start);
@@ -282,7 +285,7 @@ fn headless_round(seed: u64) -> (Net, Role) {
 }
 
 #[test]
-fn humans_take_turns_as_santa_and_bots_always_hide() {
+fn humans_take_turns_as_the_one_santa_and_bots_hide() {
     let mut net = Net::new(99);
     let a = net.join(1, None);
     let b = net.join(2, None);
@@ -347,6 +350,118 @@ fn the_same_seed_replays_the_same_frames() {
     assert!(a.log == b.log, "frame streams differ");
     let (c, _) = headless_round(4);
     assert!(a.log != c.log, "a different seed plays differently");
+}
+
+fn seekers(places: &[Place]) -> Vec<PlayerId> {
+    places
+        .iter()
+        .filter(|p| p.role == Role::Seeker)
+        .map(|p| p.id)
+        .collect()
+}
+
+fn ids(from: u32, n: u32) -> Vec<PlayerId> {
+    (from..from + n).map(PlayerId).collect()
+}
+
+#[test]
+fn santas_beyond_the_humans_are_bots() {
+    let human = ids(1, 1);
+    let bots = ids(10, 3);
+    let places = seat(&human, &bots, 2, 0, &World::open());
+    assert_eq!(seekers(&places), [human[0], bots[0]]);
+    assert_eq!(places.len(), 4, "everyone has a seat");
+}
+
+#[test]
+fn someone_always_hides_and_someone_always_seeks() {
+    let world = World::open();
+    for humans in 1..4 {
+        for bots in 0..4 {
+            if humans + bots < 2 {
+                continue;
+            }
+            for santas in 0..=8u8 {
+                let places = seat(&ids(1, humans), &ids(10, bots), santas, 0, &world);
+                let n = seekers(&places).len();
+                let want = usize::from(santas).clamp(1, (humans + bots - 1) as usize);
+                assert_eq!(n, want, "{humans} humans, {bots} bots, {santas} santas");
+                assert!(n < places.len(), "someone hides");
+            }
+        }
+    }
+}
+
+#[test]
+fn humans_rotate_through_the_santa_seats_and_bots_fill_none_while_humans_suffice() {
+    let humans = ids(1, 3);
+    let bots = ids(10, 2);
+    let world = World::open();
+    let rounds: Vec<Vec<PlayerId>> = (0..3)
+        .map(|turn| seekers(&seat(&humans, &bots, 2, turn, &world)))
+        .collect();
+    let [a, b, c] = [humans[0], humans[1], humans[2]];
+    assert_eq!(rounds, [vec![a, b], vec![b, c], vec![c, a]]);
+}
+
+#[test]
+fn the_room_refuses_no_santas_or_no_one_left_to_hide() {
+    let mut net = Net::new(1);
+    net.join(1, None);
+    for santas in [0, 4, 5, 255] {
+        net.configure(
+            1,
+            LobbyConfig {
+                santas,
+                ..config(1, 3)
+            },
+        );
+        assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig], "{santas}");
+    }
+    let most = LobbyConfig {
+        santas: 3,
+        ..config(1, 3)
+    };
+    net.configure(1, most);
+    assert!(refusals(&net.take(1)).is_empty());
+    assert_eq!(net.room.config(), most);
+}
+
+#[test]
+fn a_human_and_a_bot_santa_play_a_round_to_its_end_and_the_bot_tags() {
+    let mut bot_tags = 0;
+    for seed in 0..4 {
+        let mut net = Net::new(99);
+        let me = net.join(1, None);
+        net.configure(
+            1,
+            LobbyConfig {
+                seed: Some(seed),
+                santas: 2,
+                seek_secs: 120,
+                ..config(1, 3)
+            },
+        );
+        net.send(1, &ClientMsg::Start);
+        let santas: Vec<PlayerId> = net
+            .room
+            .avatars()
+            .iter()
+            .filter(|a| a.role == Role::Seeker)
+            .map(|a| a.id)
+            .collect();
+        let bot = santas.iter().copied().find(|&id| id != me);
+        assert_eq!(santas.len(), 2, "seed {seed}");
+        assert!(santas.contains(&me), "seed {seed}: the human is a Santa");
+        net.tick_until(20 * 150, |p| matches!(p, Phase::Results { .. }));
+        let msgs = net.take(1);
+        assert_eq!(round_ends(&msgs).len(), 1, "seed {seed}: one RoundEnd");
+        bot_tags += msgs
+            .iter()
+            .filter(|m| matches!(m, ServerMsg::Caught { by, .. } if Some(*by) == bot))
+            .count();
+    }
+    assert!(bot_tags > 0, "the bot Santa tags someone");
 }
 
 /// Two humans, so the seeker is always human. Long hide phase so only the

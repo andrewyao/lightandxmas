@@ -302,7 +302,6 @@ pub(crate) mod tests {
             roster: &[],
             phase,
             world: None,
-            seeker: Some(PlayerId(2)),
             me,
             others,
             hiders_left: 1,

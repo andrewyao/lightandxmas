@@ -87,7 +87,6 @@ pub(crate) enum ServerMsg {
     /// Also sent to anyone who joins while the round runs.
     RoundStart {
         world: World,
-        seeker: PlayerId,
         roster: Vec<Member>,
     },
     /// Every tick during a round. Filtered per recipient: while hiding, the
@@ -164,7 +163,6 @@ mod tests {
     fn round_start(world: World) -> ServerMsg {
         ServerMsg::RoundStart {
             world,
-            seeker: PlayerId(3),
             roster: Vec::new(),
         }
     }
@@ -319,10 +317,11 @@ mod tests {
     }
 
     #[test]
-    fn a_lobby_config_carries_each_bot_skill_and_rejects_an_unknown_one() {
+    fn a_lobby_config_carries_its_santas_and_each_bot_skill_and_rejects_an_unknown_skill() {
         use crate::model::Difficulty;
-        for bot_skill in Difficulty::ALL {
+        for (santas, bot_skill) in [3, 1, 7, 2].into_iter().zip(Difficulty::ALL) {
             let config = LobbyConfig {
+                santas,
                 bot_skill,
                 ..LobbyConfig::default()
             };

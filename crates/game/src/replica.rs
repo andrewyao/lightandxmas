@@ -74,7 +74,6 @@ pub struct ViewState<'a> {
     pub phase: Phase,
     /// `None` in the lobby.
     pub world: Option<&'a World>,
-    pub seeker: Option<PlayerId>,
     /// Your avatar, predicted. `None` while spectating or in the lobby.
     pub me: Option<AvatarView>,
     /// Everyone else, interpolated. While hiding, a seeker receives none.
@@ -102,19 +101,14 @@ struct Snapshot {
 }
 
 #[derive(Debug)]
-struct Round {
-    world: World,
-    seeker: PlayerId,
-}
-
-#[derive(Debug)]
 pub struct Replica {
     you: PlayerId,
     host: Option<PlayerId>,
     config: LobbyConfig,
     roster: Vec<Member>,
     phase: Phase,
-    round: Option<Round>,
+    /// The round's world. `None` in the lobby.
+    world: Option<World>,
     /// Oldest first.
     snapshots: VecDeque<Snapshot>,
     /// Unacked inputs, oldest first.
@@ -190,7 +184,7 @@ impl Replica {
             config,
             roster,
             phase: Phase::Lobby,
-            round: None,
+            world: None,
             snapshots: VecDeque::new(),
             pending: VecDeque::new(),
             next_input: 1,
@@ -220,12 +214,8 @@ impl Replica {
                 self.roster = roster;
                 Some(Event::Roster)
             }
-            ServerMsg::RoundStart {
-                world,
-                seeker,
-                roster,
-            } => {
-                self.round = Some(Round { world, seeker });
+            ServerMsg::RoundStart { world, roster } => {
+                self.world = Some(world);
                 self.roster = roster;
                 self.snapshots.clear();
                 self.pending.clear();
@@ -241,7 +231,7 @@ impl Replica {
                 self.observe_clock(tick, now_ms);
                 self.phase = phase;
                 if phase == Phase::Lobby {
-                    self.round = None;
+                    self.world = None;
                 }
                 self.reconcile(ack, &avatars);
                 self.snapshots.push_back(Snapshot { tick, avatars });
@@ -265,7 +255,7 @@ impl Replica {
     /// avatar.
     pub fn input(&mut self, mv: Vec2, yaw: f32, jump: bool, dive: bool) -> Option<Frame> {
         let me = self.predicted?;
-        let world = &self.round.as_ref()?.world;
+        let world = self.world.as_ref()?;
         let input = Input {
             tick: Tick(self.next_input),
             mv,
@@ -291,9 +281,9 @@ impl Replica {
         while self.pending.front().is_some_and(|i| i.tick <= ack) {
             self.pending.pop_front();
         }
-        let (Some(server), Some(round)) = (
+        let (Some(server), Some(world)) = (
             avatars.iter().find(|a| a.id == self.you).copied(),
-            self.round.as_ref(),
+            self.world.as_ref(),
         ) else {
             self.predicted = None;
             return;
@@ -308,7 +298,7 @@ impl Replica {
                 tuning,
                 body,
                 input,
-                &round.world,
+                world,
             );
         }
         self.predicted = Some(AvatarState { body, ..server });
@@ -380,8 +370,7 @@ impl Replica {
             config: self.config,
             roster: &self.roster,
             phase: self.phase,
-            world: self.round.as_ref().map(|r| &r.world),
-            seeker: self.round.as_ref().map(|r| r.seeker),
+            world: self.world.as_ref(),
             me,
             others,
             hiders_left,

@@ -124,7 +124,7 @@ fn seeking_at(latency: u32, balance: i8) -> (Link, PlayerId) {
             "{:?}",
             view.phase
         );
-        if view.seeker == Some(me) {
+        if view.me.is_some_and(|m| m.role == Role::Seeker) {
             assert!(link.events.contains(&Event::RoundStart));
             return (link, me);
         }
