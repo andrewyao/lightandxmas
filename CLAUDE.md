@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-lightandxmas: a multiplayer Christmas freeze-tag game in Rust, played in a toy-scale living room (`world/house.rs`). The seeker is Santa, whose sleigh flies (`physics::Stride::fly`); a tag sets the hider down frozen under the tree in the middle (`rules::free_slot`); a hider thaws a frozen one by reaching it, and is then safe for `THAW_GRACE_SECS`. Bots play as elves. The browser client (wasm32, Leptos chrome, wgpu canvas on WebGPU or WebGL2) talks over a WebSocket to an axum room server.
+lightandxmas: a multiplayer Christmas freeze-tag game in Rust, played in a toy-scale living room (`world/house.rs`). The seeker is Santa, whose sleigh flies (`physics::Stride::fly`); a tag sets the hider down frozen under the tree in the middle (`rules::free_slot`); a hider thaws a frozen one by reaching it, and is then safe for `THAW_GRACE_SECS`. People play Santa, in turn by round (`authority::seat`); bots always hide, in any of the six costumes (`costume::WARDROBE`). The browser client (wasm32, Leptos chrome, wgpu canvas on WebGPU or WebGL2) talks over a WebSocket to an axum room server.
 
 ## Commands
 

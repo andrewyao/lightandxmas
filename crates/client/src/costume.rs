@@ -8,7 +8,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use game::{AvatarView, Control, PlayerId, Role, Status};
+use game::{AvatarView, PlayerId, Role, Status};
 use glam::{Mat4, Quat, Vec3};
 use lightrender::figure::{self, Character, Figure, Joint, Outfit, Paint, Pose};
 use lightrender::scene::{along, placed, rod};
@@ -28,7 +28,7 @@ pub enum Costume {
 }
 
 impl Costume {
-    /// What people hiding wear, in turn by id.
+    /// The hiders drawn from shapes rather than a skinned figure.
     pub const HIDERS: [Costume; 5] = [
         Costume::Gingerbread,
         Costume::CandyCane,
@@ -37,16 +37,25 @@ impl Costume {
         Costume::Stocking,
     ];
 
+    /// What hiders wear, in turn by id, bots and people alike.
+    pub const WARDROBE: [Costume; 6] = [
+        Costume::Gingerbread,
+        Costume::CandyCane,
+        Costume::Ornament,
+        Costume::TeddyBear,
+        Costume::Stocking,
+        Costume::Elf,
+    ];
+
     pub fn of(a: &AvatarView) -> Costume {
-        Costume::choose(a.id, a.role, a.control)
+        Costume::choose(a.id, a.role)
     }
 
-    /// Santa for a seeker, an elf for a bot, else fixed by id.
-    pub fn choose(id: PlayerId, role: Role, control: Control) -> Costume {
-        match (role, control) {
-            (Role::Seeker, _) => Costume::Santa,
-            (Role::Hider, Control::Bot) => Costume::Elf,
-            (Role::Hider, Control::Human) => Costume::HIDERS[id.0 as usize % Costume::HIDERS.len()],
+    /// Santa for a seeker; a hider's is fixed by its id.
+    pub fn choose(id: PlayerId, role: Role) -> Costume {
+        match role {
+            Role::Seeker => Costume::Santa,
+            Role::Hider => Costume::WARDROBE[id.0 as usize % Costume::WARDROBE.len()],
         }
     }
 
@@ -958,26 +967,15 @@ mod tests {
     }
 
     #[test]
-    fn seekers_are_santa_bots_are_elves_and_people_take_turns() {
-        for control in [Control::Human, Control::Bot] {
-            assert_eq!(
-                Costume::choose(PlayerId(3), Role::Seeker, control),
-                Costume::Santa
-            );
-        }
-        for id in 0..10 {
-            assert_eq!(
-                Costume::choose(PlayerId(id), Role::Hider, Control::Bot),
-                Costume::Elf
-            );
-        }
-        let people: Vec<Costume> = (0..5)
-            .map(|id| Costume::choose(PlayerId(id), Role::Hider, Control::Human))
+    fn seekers_are_santa_and_hiders_take_turns_through_the_wardrobe() {
+        assert_eq!(Costume::choose(PlayerId(3), Role::Seeker), Costume::Santa);
+        let hiders: Vec<Costume> = (0..6)
+            .map(|id| Costume::choose(PlayerId(id), Role::Hider))
             .collect();
-        assert_eq!(people, Costume::HIDERS);
+        assert_eq!(hiders, Costume::WARDROBE);
         assert_eq!(
-            Costume::choose(PlayerId(7), Role::Hider, Control::Human),
-            Costume::choose(PlayerId(2), Role::Hider, Control::Human)
+            Costume::choose(PlayerId(8), Role::Hider),
+            Costume::choose(PlayerId(2), Role::Hider)
         );
     }
 
@@ -1004,7 +1002,7 @@ mod tests {
             body: game::Body::default(),
             role: Role::Hider,
             status: Status::Active,
-            control: Control::Human,
+            control: game::Control::Human,
         };
         let warm = dress(&a, Vec3::ZERO, Pose::default());
         a.status = Status::Frozen;

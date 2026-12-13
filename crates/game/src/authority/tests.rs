@@ -250,6 +250,16 @@ fn the_room_takes_a_balance_in_range_and_refuses_one_off_its_steps() {
 
 /// Runs one human (standing still) with seven bots until the first round
 /// ends. Returns the net, holding every frame sent, and the winner.
+/// Hands the human Santa's sleigh to a seeker bot, for rounds that run
+/// with no one at the keys.
+fn bot_santa(net: &mut Net) {
+    for a in round(net).avatars.values_mut() {
+        if a.state.role == Role::Seeker {
+            a.driver = Driver::Bot(Box::new(Brain::new(Role::Seeker, Difficulty::Medium)));
+        }
+    }
+}
+
 fn headless_round(seed: u64) -> (Net, Role) {
     let mut net = Net::new(99);
     net.join(1, None);
@@ -263,11 +273,37 @@ fn headless_round(seed: u64) -> (Net, Role) {
         },
     );
     net.send(1, &ClientMsg::Start);
+    bot_santa(&mut net);
     net.tick_until(20 * 150, |p| matches!(p, Phase::Results { .. }));
     let Phase::Results { winner, .. } = net.room.phase() else {
         unreachable!()
     };
     (net, winner)
+}
+
+#[test]
+fn humans_take_turns_as_santa_and_bots_always_hide() {
+    let mut net = Net::new(99);
+    let a = net.join(1, None);
+    let b = net.join(2, None);
+    net.configure(1, config(2, 5));
+    let mut santas = Vec::new();
+    for _ in 0..4 {
+        net.send(1, &ClientMsg::Start);
+        net.tick();
+        let r = round(&mut net);
+        let seekers: Vec<PlayerId> = r
+            .avatars
+            .values()
+            .filter(|x| x.state.role == Role::Seeker)
+            .map(|x| x.state.id)
+            .collect();
+        assert_eq!(seekers.len(), 1);
+        santas.push(seekers[0]);
+        net.send(1, &ClientMsg::ToLobby);
+        net.tick();
+    }
+    assert_eq!(santas, [a, b, a, b]);
 }
 
 #[test]
@@ -971,17 +1007,18 @@ fn bot_rounds_finish_and_hider_bots_thaw_each_other() {
             },
         );
         net.send(1, &ClientMsg::Start);
+        bot_santa(&mut net);
         net.tick_until(20 * 200, |p| matches!(p, Phase::Results { .. }));
         thawed += thaws(&net.take(1)).len();
     }
     assert!(thawed > 0, "no bot ever thawed a teammate");
 }
 
-/// A round of twelve bots, seekers playing at `seeker` and hiders at
+/// A round of six bots, Santa playing at `seeker` and hiders at
 /// `hider`. The host's seat goes to a bot too. How many hiders ended it
 /// frozen, and how many there were.
 fn bot_round(seed: u64, seeker: Difficulty, hider: Difficulty) -> (usize, usize) {
-    let r = timed_bot_round(seed, (seeker, hider), 11, 90);
+    let r = timed_bot_round(seed, (seeker, hider), 5, 90);
     (r.frozen, r.hiders)
 }
 
@@ -1098,16 +1135,16 @@ fn bot_benchmark() {
 
 #[test]
 fn cleverer_bots_catch_more_and_hide_better() {
-    use Difficulty::{Easy, Extreme};
+    use Difficulty::{Easy, Extreme, Hard, Medium};
     // Hiders thaw each other at the tree, so neighbouring levels are close;
-    // the ends of the scale are far enough apart to tell in a few rounds.
-    let rate = |seeker, hider| catch_rate(0..3, seeker, hider);
+    // levels far enough apart tell in a few rounds.
+    let rate = |seeker, hider| catch_rate(0..4, seeker, hider);
     let (easy, extreme) = (rate(Easy, Easy), rate(Extreme, Easy));
-    assert!(easy < extreme, "seekers: {easy} {extreme}");
-    let sly = rate(Extreme, Extreme);
+    assert!(easy < extreme, "Santas: {easy} {extreme}");
+    let (plain, sly) = (rate(Medium, Easy), rate(Medium, Hard));
     assert!(
-        sly < extreme,
-        "extreme hiders get caught at {sly}, easy at {extreme}"
+        sly < plain,
+        "hard hiders get caught at {sly}, easy ones at {plain}"
     );
 }
 

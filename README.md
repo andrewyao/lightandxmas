@@ -1,11 +1,13 @@
 # lightandxmas
-A Christmas freeze-tag game for multiple players, in a toy-sized living
-room on Christmas Eve. Santa flies a reindeer sleigh around the house
-hunting the hiders: gingerbread men, candy canes, marching ornaments, teddy
-bears, stockings, and elves. Whoever he tags is set down frozen under the
-Christmas tree in the middle of the room, and any hider still free can
-thaw them by sneaking up to the tree. Bots play as elves. The music is
-Christmas carols: Jingle Bells, Deck the Halls, and Silent Night.
+A Christmas freeze-tag game in a toy-sized living room on Christmas Eve.
+You play Santa. You fly a reindeer sleigh around the house and hunt the
+hiders: gingerbread men, candy canes, marching ornaments, teddy bears,
+stockings, and elves. Each hider you tag is set down frozen under the
+Christmas tree in the middle of the room. Any hider still free can thaw
+the frozen ones by sneaking up to the tree. Bots always hide. With more
+than one person in the room, the sleigh passes from person to person each
+round. The music is Christmas carols: Jingle Bells, Deck the Halls, and
+Silent Night.
 
 Santa holds Space (or Jump) to climb and lets go to glide down.
 

@@ -113,6 +113,8 @@ pub struct Play {
     /// Last frame's camera distance; None restarts it at its full reach.
     zoom: Option<draw::Zoom>,
     gaits: Gaits,
+    /// The house behind the lobby, built the first time it shows.
+    backdrop: Option<game::World>,
     /// Turn the controls to face the avatar's spawn once it appears.
     align: bool,
     pub gpu: Option<lightrender::Gpu>,
@@ -139,6 +141,7 @@ impl Play {
             orbit_yaw: 0.0,
             zoom: None,
             gaits: Gaits::default(),
+            backdrop: None,
             align: true,
             gpu: None,
             gpu_status: "starting".into(),
@@ -260,19 +263,11 @@ impl Play {
         let aspect = gpu.aspect();
         let view = self.session.replica().map(|r| r.view(now));
         let Some((view, world)) = view.and_then(|v| v.world.map(|w| (v, w))) else {
-            let mut cam = lightrender::OrbitCamera::new(glam::Vec3::ZERO);
-            cam.yaw = (now / 9000.0) as f32;
-            let empty = lightrender::SceneDraw {
-                instances: &[],
-                models: &[],
-                figures: &[],
-                wedges: &[],
-                veils: &[],
-                lights: &[],
-                env: lightrender::Environment::default(),
-                seconds: 0.0,
-            };
-            gpu.draw(&cam.view(aspect), &empty);
+            let world = self
+                .backdrop
+                .get_or_insert_with(|| game::World::generate(draw::BACKDROP_SEED));
+            let (cam, scene) = draw::backdrop(world, now, &mut self.gaits);
+            gpu.draw(&cam.view(aspect), &scene.draw());
             return;
         };
         if view.blind() {

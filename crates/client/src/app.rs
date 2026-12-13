@@ -642,6 +642,9 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                     "Start"
                 </button>
                 <p class="note">{move || blocked().unwrap_or_default()}</p>
+                <p class="note pitch">
+                    "You're Santa. Fly your sleigh round the house and tag the gingerbread men, candy canes, ornaments, teddy bears, stockings, and elves. Each one you tag is frozen under the tree, but the others can sneak up and thaw it. Freeze them all before time runs out!"
+                </p>
             </div>
         }
     };
@@ -844,10 +847,18 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         <p class="hint mouse-only">
-                            "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump (Santa: hold to fly) · click to look with the mouse · Esc frees it · M for music"
+                            {if seeker {
+                                "W/S or ↑/↓ to drive · A/D or ←/→ to turn · hold Space to fly, let go to glide · tag them all! · click to look with the mouse · M for music"
+                            } else {
+                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · reach a frozen friend to thaw them · click to look with the mouse · M for music"
+                            }}
                         </p>
                         <p class="hint touch-only">
-                            "Left thumb to move · drag on the right to look · Jump to jump (Santa: hold to fly)"
+                            {if seeker {
+                                "Left thumb to drive · drag on the right to look · hold Jump to fly"
+                            } else {
+                                "Left thumb to move · drag on the right to look · Jump to jump"
+                            }}
                         </p>
                         <TouchControls sv ui/>
                     }

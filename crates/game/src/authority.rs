@@ -175,6 +175,8 @@ pub struct Room {
     /// Stable bot ids, grown as `config.bots` asks for more.
     bots: Vec<PlayerId>,
     stage: Stage,
+    /// Rounds started, so Santa passes round the humans in turn.
+    rounds: u32,
 }
 
 impl Room {
@@ -190,6 +192,7 @@ impl Room {
             humans: BTreeMap::new(),
             bots: Vec::new(),
             stage: Stage::Lobby,
+            rounds: 0,
         }
     }
 
@@ -519,13 +522,12 @@ impl Room {
         let world = World::generate(self.rng.next_u64());
         let nav = NavGrid::new(&world);
 
-        let mut ids: Vec<PlayerId> = humans.iter().chain(bots).copied().collect();
-        ids.sort();
-        let places = seat(&ids, &world, &mut self.rng);
+        let places = seat(&humans, bots, self.rounds, &world);
+        self.rounds = self.rounds.wrapping_add(1);
         let seeker = places
             .iter()
             .find(|p| p.role == Role::Seeker)
-            .map_or(ids[0], |p| p.id);
+            .map_or(humans[0], |p| p.id);
         let mut avatars = BTreeMap::new();
         for &Place { id, role, pos } in &places {
             let driver = if self.humans.contains_key(&id) {
@@ -826,7 +828,11 @@ struct Place {
 /// Each player's role and spawn for a round. One seeker is drawn first, at
 /// the spawn set apart for it, and a crowded room draws more from the rest.
 /// A player beyond the world's spawns starts beside one.
-fn seat(ids: &[PlayerId], world: &World, rng: &mut Rng) -> Vec<Place> {
+/// Where each player starts and as what. Humans play Santa, taking the
+/// sleigh in turn from round to round, `turn` counting the rounds; bots
+/// always hide. A big round has more than one Santa, but never more than
+/// its humans, and always leaves someone to hide.
+fn seat(humans: &[PlayerId], bots: &[PlayerId], turn: u32, world: &World) -> Vec<Place> {
     let spot = |i: usize| -> Vec2 {
         let n = world.spawns.len().max(1);
         let base = world
@@ -837,18 +843,25 @@ fn seat(ids: &[PlayerId], world: &World, rng: &mut Rng) -> Vec<Place> {
         let ring = (i / n) as f32;
         base + Vec2::new(ring * 0.8, 0.0)
     };
-    let mut rest: Vec<PlayerId> = ids.to_vec();
-    let mut hunt = vec![rest.remove(rng.below(rest.len()))];
-    while hunt.len() < rules::seekers(ids.len()) && rest.len() > 1 {
-        hunt.push(rest.remove(rng.below(rest.len())));
+    let total = humans.len() + bots.len();
+    let santas = rules::seekers(total)
+        .min(humans.len())
+        .min(total.saturating_sub(1))
+        .max(1);
+    let mut order: Vec<PlayerId> = humans.to_vec();
+    if !order.is_empty() {
+        let k = turn as usize % order.len();
+        order.rotate_left(k);
     }
-    let seekers = hunt.len();
-    hunt.into_iter()
+    let rest = order.split_off(santas.min(order.len()));
+    order
+        .into_iter()
         .chain(rest)
+        .chain(bots.iter().copied())
         .enumerate()
         .map(|(i, id)| Place {
             id,
-            role: if i < seekers {
+            role: if i < santas {
                 Role::Seeker
             } else {
                 Role::Hider

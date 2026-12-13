@@ -35,12 +35,13 @@ async fn host_starts(a: &mut Client, config: LobbyConfig) {
 }
 
 #[tokio::test]
-async fn two_clients_and_a_bot_play_a_round_to_the_end() {
+async fn santa_and_two_hiders_play_a_round_to_the_end() {
     let server = common::start_lingering(Duration::from_millis(200)).await;
+    let mut santa = Client::connect(server.addr(), "santa").await;
     let mut a = Client::connect(server.addr(), "a").await;
     let mut b = Client::connect(server.addr(), "b").await;
     let (ida, idb) = (a.rep.you(), b.rep.you());
-    host_starts(&mut a, config(2, 1, 3, 2)).await;
+    host_starts(&mut santa, config(3, 1, 3, 2)).await;
 
     play(&mut [&mut a, &mut b], 5, |cs| {
         cs.iter()
@@ -53,10 +54,10 @@ async fn two_clients_and_a_bot_play_a_round_to_the_end() {
     assert!(va.world.is_some());
     assert_eq!(va.world, vb.world, "both clients got the same world");
     assert_eq!(va.seeker, vb.seeker);
-    let seeker = va.seeker.unwrap();
-    assert!(
-        seeker != ida && seeker != idb,
-        "seed 7 makes the bot seek, so both humans see each other while hiding"
+    assert_eq!(
+        va.seeker,
+        Some(santa.rep.you()),
+        "the first human drives the sleigh, so the other two see each other while hiding"
     );
     assert!(matches!(vb.phase, Phase::Hiding { .. }));
     let a_before = seen(&b, ida).unwrap();
@@ -93,7 +94,7 @@ async fn two_clients_and_a_bot_play_a_round_to_the_end() {
     .await;
 
     assert_eq!(server.rooms().live_count(), 1);
-    drop((a, b));
+    drop((santa, a, b));
     common::eventually(|| server.rooms().live_count() == 0).await;
     server.shutdown().await.unwrap();
 }

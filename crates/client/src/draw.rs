@@ -269,6 +269,46 @@ pub fn shot(
     )
 }
 
+/// The house the lobby shows behind its panel, the same every time.
+pub const BACKDROP_SEED: u64 = 25;
+
+/// Santa's sleigh circling the tree above the presents while the lobby
+/// waits, `now_ms` into the circuit.
+pub fn circling_santa(now_ms: f64) -> AvatarView {
+    let a = (now_ms / 1000.0 * 0.3 % std::f64::consts::TAU) as f32;
+    let (sin, cos) = a.sin_cos();
+    AvatarView {
+        id: PlayerId(0),
+        body: Body {
+            pos: Vec2::new(cos, sin) * 15.0,
+            yaw: (-sin).atan2(cos),
+            y: 13.0 + (a * 3.0).sin(),
+            vy: 0.0,
+        },
+        role: Role::Seeker,
+        status: Status::Active,
+        control: game::Control::Human,
+    }
+}
+
+/// The lobby's backdrop: `world` seen from a camera turning slowly round
+/// the tree, Santa flying circuits about it.
+pub fn backdrop(
+    world: &World,
+    now_ms: f64,
+    gaits: &mut Gaits,
+) -> (lightrender::OrbitCamera, Scene) {
+    let santa = circling_santa(now_ms);
+    gaits.update(&[santa], now_ms);
+    let mut cam = lightrender::OrbitCamera::new(Vec3::new(0.0, 9.0, 0.0));
+    cam.yaw = (now_ms / 20000.0 % std::f64::consts::TAU) as f32;
+    cam.pitch = 0.32;
+    cam.distance = 42.0;
+    let mut scene = scene(world, &[santa], None, gaits);
+    scene.wedges.clear();
+    (cam, scene)
+}
+
 #[cfg(test)]
 mod tests {
     use game::{Body, Control, Prop};
@@ -377,17 +417,16 @@ mod tests {
     }
 
     #[test]
-    fn people_hide_as_shapes_and_bots_as_elves() {
+    fn ornaments_and_the_like_are_shapes_and_elves_are_figures() {
         art::installed();
         art::installed();
         let world = World::open();
-        let person = avatar(2, Role::Hider, Status::Active, Vec2::new(5.0, 5.0));
-        let s = scene(&world, &[person], None, &Gaits::default());
+        let ornament = avatar(2, Role::Hider, Status::Active, Vec2::new(5.0, 5.0));
+        let s = scene(&world, &[ornament], None, &Gaits::default());
         assert!(s.figures.is_empty());
         assert!(!s.instances.is_empty());
-        let mut bot = person;
-        bot.control = Control::Bot;
-        let s = scene(&world, &[bot], None, &Gaits::default());
+        let elf = avatar(ELF, Role::Hider, Status::Active, Vec2::new(5.0, 5.0));
+        let s = scene(&world, &[elf], None, &Gaits::default());
         assert_eq!(s.figures.len(), 1);
         assert_eq!(s.figures[0].feet, Vec3::new(5.0, 0.0, 5.0));
     }
@@ -397,8 +436,7 @@ mod tests {
         art::installed();
         art::installed();
         let world = World::open();
-        let mut frozen = avatar(2, Role::Hider, Status::Frozen, Vec2::new(5.0, 5.0));
-        frozen.control = Control::Bot;
+        let frozen = avatar(ELF, Role::Hider, Status::Frozen, Vec2::new(5.0, 5.0));
         let s = scene(&world, &[frozen], None, &Gaits::default());
         assert_eq!(s.figures.len(), 1);
         assert_ne!(s.figures[0].paint.top, costume_green());
@@ -406,12 +444,12 @@ mod tests {
         assert!(s.wedges.iter().all(|w| w.color != WEDGE));
     }
 
+    /// The id that hides as an elf.
+    const ELF: u32 = 5;
+
     fn costume_green() -> [f32; 3] {
-        let bot = AvatarView {
-            control: Control::Bot,
-            ..avatar(2, Role::Hider, Status::Active, Vec2::ZERO)
-        };
-        costume::dress(&bot, Vec3::ZERO, Default::default()).figures[0]
+        let elf = avatar(ELF, Role::Hider, Status::Active, Vec2::ZERO);
+        costume::dress(&elf, Vec3::ZERO, Default::default()).figures[0]
             .paint
             .top
     }

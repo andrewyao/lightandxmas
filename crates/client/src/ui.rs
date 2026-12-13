@@ -381,7 +381,10 @@ mod tests {
     fn the_toasts_name_who_froze_and_who_won() {
         assert_eq!(caught("Ann"), "Ann is frozen under the tree");
         assert_eq!(thawed("Ann", "Bo"), "Bo thawed Ann!");
-        assert_eq!(winner(Role::Seeker), "Santa wins! Everyone's under the tree");
+        assert_eq!(
+            winner(Role::Seeker),
+            "Santa wins! Everyone's under the tree"
+        );
         assert_eq!(winner(Role::Hider), "The hiders win! Merry Christmas");
     }
 
