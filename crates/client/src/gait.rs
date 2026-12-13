@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use game::{AvatarView, PlayerId, Status, Vec2};
 use lightrender::figure::{Character, Pose, cycles_per_metre};
 
-use crate::draw::character;
+use crate::costume::Costume;
 
 /// Frames further apart than this (a backgrounded tab) re-anchor the gait
 /// instead of reading a speed off the gap.
@@ -49,7 +49,14 @@ impl Gait {
         }
     }
 
-    fn step(&mut self, character: Character, pos: Vec2, airborne: bool, now_ms: f64) {
+    /// Moves on to `pos`, the stride kept by `character` drawn at `scale`.
+    fn step(
+        &mut self,
+        (character, scale): (Character, f32),
+        pos: Vec2,
+        airborne: bool,
+        now_ms: f64,
+    ) {
         let dt_ms = now_ms - self.at_ms;
         if dt_ms > 0.0 {
             let k = 1.0 - (-dt_ms.min(MAX_GAP_MS) / AIR_MS).exp() as f32;
@@ -69,7 +76,7 @@ impl Gait {
             self.rough += (sample - self.rough) * k;
             self.speed += (self.rough - self.speed) * k;
             let metres = (dt_ms / 1000.0) as f32 * self.speed;
-            let advance = metres * cycles_per_metre(character, self.speed);
+            let advance = metres * cycles_per_metre(character, self.speed / scale) / scale;
             self.phase = (self.phase + advance).rem_euclid(1.0);
         }
         self.pos = pos;
@@ -97,7 +104,10 @@ impl Gaits {
         for a in avatars.iter().filter(active) {
             self.walks
                 .entry(a.id)
-                .and_modify(|g| g.step(character(a.id), a.body.pos, a.body.vy != 0.0, now_ms))
+                .and_modify(|g| {
+                    let stride = Costume::of(a).stride(a.id);
+                    g.step(stride, a.body.pos, a.body.vy != 0.0, now_ms)
+                })
                 .or_insert_with(|| Gait::at(a.body.pos, now_ms));
         }
     }
@@ -148,6 +158,7 @@ mod tests {
     use game::{Body, Control, Role};
 
     use super::*;
+    use crate::draw::character;
 
     fn avatar(id: u32, x: f32) -> AvatarView {
         AvatarView {

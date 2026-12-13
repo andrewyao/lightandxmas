@@ -1,10 +1,11 @@
-//! Renders the kitchen with a few avatars to PNGs, from above, from afar,
-//! and through the seeker's follow camera, and a row of hiders up close,
-//! one frozen.
+//! Renders the living room with a few avatars to PNGs, from above, from
+//! afar, and through Santa's follow camera on the ground and aloft; his
+//! sleigh up close, landed and flying; and every hider costume in a row,
+//! one frozen, up close and from behind one of them.
 //!
 //! cargo run -p client --example scenes -- [out-dir]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use client::draw;
 use client::gait::Gaits;
@@ -12,13 +13,21 @@ use game::geom::yaw_toward;
 use game::{AvatarView, Body, Control, PlayerId, Role, Status, World};
 use glam::Vec3;
 use lightrender::figure::Pose;
-use lightrender::{Offscreen, OrbitCamera, write_png};
+use lightrender::{Offscreen, OrbitCamera, View, write_png};
 
 const SIZE: [u32; 2] = [960, 600];
 const SEED: u64 = 11;
 /// Stride phase and speed in metres per second for each placed avatar in
 /// turn: the seeker mid-run, then hiders running, walking, and standing.
-const POSES: [(f32, f32); 4] = [(0.25, 4.0), (0.75, 4.0), (0.15, 1.4), (0.0, 0.0)];
+const POSES: [(f32, f32); 5] = [
+    (0.25, 4.0),
+    (0.75, 4.0),
+    (0.15, 1.4),
+    (0.0, 0.0),
+    (0.0, 0.0),
+];
+/// How high Santa flies in the aloft shots.
+const ALOFT: f32 = 6.0;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::args()
@@ -26,21 +35,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_or_else(|| PathBuf::from("target"), PathBuf::from);
     let mut off = Offscreen::new(art::installed(), SIZE)?;
     let world = World::generate(SEED);
-    let avatars = place(&world);
-    let gaits: Gaits = avatars
-        .iter()
-        .zip(POSES)
-        .map(|(a, (phase, speed))| {
-            (
-                a.id,
-                Pose {
-                    phase,
-                    speed,
-                    ..Pose::default()
-                },
-            )
-        })
-        .collect();
+    let mut avatars = place(&world);
+    let gaits = posed(&avatars, &POSES);
     let scene = draw::scene(&world, &avatars, None, &gaits);
 
     // A world bigger than the square is seen from farther off.
@@ -58,75 +54,156 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Seen from that far off, the fog starts where the ground does.
     let mut aloft = scene.clone();
     aloft.env.fog = aloft.env.fog.map(|f| f + top.distance);
-    for (name, view, scene) in [
-        ("top", top.view(off.aspect()), &aloft),
-        ("wide", wide.view(off.aspect()), &scene),
-        (
-            "follow",
-            draw::clipped(&world, draw::follow(seeker, seeker.yaw), off.aspect()),
+    let aspect = off.aspect();
+    let follow = |body: Body| draw::clipped(&world, draw::follow(body, body.yaw), aspect);
+    let shots = [
+        ("top", top.view(off.aspect()), aloft),
+        ("wide", wide.view(off.aspect()), scene.clone()),
+        ("follow", follow(seeker), scene),
+    ];
+    for (name, view, scene) in shots {
+        save(
+            &mut off,
+            &dir,
+            &format!("scene-house-{name}"),
+            &view,
             &scene,
-        ),
+        )?;
+    }
+    avatars[0].body.y = ALOFT;
+    let flying = draw::scene(&world, &avatars, None, &gaits);
+    let view = follow(avatars[0].body);
+    save(&mut off, &dir, "scene-house-flying-follow", &view, &flying)?;
+
+    for (name, yaw, close) in [
+        ("side", 2.2, false),
+        ("front", 0.5, false),
+        ("close", 3.5, true),
     ] {
-        let path = dir.join(format!("scene-kitchen-{name}.png"));
-        write_png(&path, SIZE, &off.render(&view, &scene.draw()))?;
-        println!("wrote {}", path.display());
+        let (view, scene) = sleighs(off.aspect(), yaw, close);
+        save(
+            &mut off,
+            &dir,
+            &format!("scene-sleigh-{name}"),
+            &view,
+            &scene,
+        )?;
     }
-    for (name, yaw) in [("side", 2.2), ("back", 3.6)] {
-        let path = dir.join(format!("scene-people-{name}.png"));
-        write_png(&path, SIZE, &people(&mut off, yaw))?;
-        println!("wrote {}", path.display());
+    for (name, yaw, at) in [("front", 3.4, 0.0), ("side", 1.9, 0.0), ("elf", 3.5, 2.9)] {
+        let (view, scene) = hiders(off.aspect(), yaw, at, false);
+        save(
+            &mut off,
+            &dir,
+            &format!("scene-hiders-{name}"),
+            &view,
+            &scene,
+        )?;
     }
+    let (view, scene) = hiders(off.aspect(), 0.0, 0.0, true);
+    save(&mut off, &dir, "scene-hiders-follow", &view, &scene)?;
     Ok(())
 }
 
-/// Six players in a row facing +Z, the seeker first and the last hider
-/// frozen, walking, seen from `yaw`.
-fn people(off: &mut Offscreen, yaw: f32) -> Vec<u8> {
-    let world = World::open();
-    let x = |i: usize| (i as f32 - 2.5) * 1.1;
-    let avatars: Vec<AvatarView> = (0..6)
-        .map(|i| AvatarView {
-            id: PlayerId(i as u32 + 1),
-            body: Body {
-                pos: game::Vec2::new(x(i), 0.0),
-                ..Body::default()
-            },
-            role: if i == 0 { Role::Seeker } else { Role::Hider },
-            status: if i == 5 {
-                Status::Frozen
-            } else {
-                Status::Active
-            },
-            control: Control::Human,
-        })
-        .collect();
-    let gaits: Gaits = avatars
+fn save(
+    off: &mut Offscreen,
+    dir: &Path,
+    name: &str,
+    view: &View,
+    scene: &draw::Scene,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = dir.join(format!("{name}.png"));
+    write_png(&path, SIZE, &off.render(view, &scene.draw()))?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+/// `avatars` held at the stride phase and speed `poses` gives each in turn.
+fn posed(avatars: &[AvatarView], poses: &[(f32, f32)]) -> Gaits {
+    avatars
         .iter()
-        .take(5)
-        .map(|a| {
-            (
-                a.id,
-                Pose {
-                    phase: 0.3,
-                    speed: 1.2,
-                    ..Pose::default()
-                },
-            )
+        .zip(poses)
+        .map(|(a, &(phase, speed))| {
+            let pose = Pose {
+                phase,
+                speed,
+                ..Pose::default()
+            };
+            (a.id, pose)
         })
-        .collect();
-    let scene = draw::scene(&world, &avatars, None, &gaits);
-    let mut cam = OrbitCamera::new(Vec3::new(0.0, 0.5, 0.0));
+        .collect()
+}
+
+fn avatar(id: u32, x: f32, z: f32, role: Role, control: Control) -> AvatarView {
+    AvatarView {
+        id: PlayerId(id),
+        body: Body {
+            pos: game::Vec2::new(x, z),
+            ..Body::default()
+        },
+        role,
+        status: Status::Active,
+        control,
+    }
+}
+
+/// Santa's sleigh landed and, beside it, flying at a gallop, seen from
+/// `yaw`, or close up on the landed one.
+fn sleighs(aspect: f32, yaw: f32, close: bool) -> (View, draw::Scene) {
+    let world = World::open();
+    let landed = avatar(1, -1.2, -1.0, Role::Seeker, Control::Human);
+    let mut flying = avatar(2, 1.2, -1.0, Role::Seeker, Control::Human);
+    flying.body.y = 1.5;
+    let avatars = [landed, flying];
+    let gaits = posed(&avatars, &[(0.0, 0.0), (0.3, 4.4)]);
+    let mut cam = OrbitCamera::new(if close {
+        Vec3::new(-1.2, 0.9, -1.0)
+    } else {
+        Vec3::new(0.0, 0.8, 0.2)
+    });
     cam.yaw = yaw;
     cam.pitch = 0.3;
-    cam.distance = 8.0;
-    off.render(&cam.view(off.aspect()), &scene.draw())
+    cam.distance = if close { 2.2 } else { 7.5 };
+    (
+        cam.view(aspect),
+        draw::scene(&world, &avatars, None, &gaits),
+    )
+}
+
+/// Every hider costume in a row facing +Z, the elf a bot's and the teddy
+/// bear frozen, the rest walking, seen from `yaw`, or from the follow
+/// camera behind the candy cane.
+fn hiders(aspect: f32, yaw: f32, at: f32, follow: bool) -> (View, draw::Scene) {
+    let world = World::open();
+    let x = |i: u32| (i as f32 - 2.5) * 1.15;
+    let mut avatars: Vec<AvatarView> = (0..5)
+        .map(|i| avatar(i, x(i), 0.0, Role::Hider, Control::Human))
+        .collect();
+    avatars.push(avatar(5, x(5), 0.0, Role::Hider, Control::Bot));
+    avatars[3].status = Status::Frozen;
+    let walking = [(0.3, 1.6); 6];
+    let gaits = posed(&avatars, &walking);
+    let scene = draw::scene(&world, &avatars, None, &gaits);
+    if follow {
+        let mut me = avatars[1].body;
+        me.pos.y -= 2.0;
+        me.yaw = yaw_toward(game::Vec2::new(0.0, 0.0) - me.pos);
+        return (
+            draw::clipped(&world, draw::follow(me, me.yaw), aspect),
+            scene,
+        );
+    }
+    let mut cam = OrbitCamera::new(Vec3::new(at, 0.5, 0.0));
+    cam.yaw = yaw;
+    cam.pitch = 0.2;
+    cam.distance = if at == 0.0 { 5.0 } else { 2.0 };
+    (cam.view(aspect), scene)
 }
 
 /// The seeker on spawn 0 facing the nearest hider, hiders on the next
-/// three spawns, and a frozen one on the fifth.
+/// three spawns, a bot's elf among them, and a frozen one on the fifth.
 fn place(world: &World) -> Vec<AvatarView> {
-    let at = |i: usize, role, status, yaw| AvatarView {
-        id: PlayerId(i as u32 + 1),
+    let at = |i: usize, role, status, yaw, control| AvatarView {
+        id: PlayerId(i as u32),
         body: Body {
             pos: world.spawns[i],
             yaw,
@@ -134,7 +211,7 @@ fn place(world: &World) -> Vec<AvatarView> {
         },
         role,
         status,
-        control: Control::Human,
+        control,
     };
     let seeker = world.spawns[0];
     let near = world.spawns[1..4]
@@ -147,10 +224,12 @@ fn place(world: &World) -> Vec<AvatarView> {
         Role::Seeker,
         Status::Active,
         yaw_toward(near - seeker),
+        Control::Human,
     )];
     for i in 1..4 {
-        out.push(at(i, Role::Hider, Status::Active, i as f32));
+        let control = if i == 3 { Control::Bot } else { Control::Human };
+        out.push(at(i, Role::Hider, Status::Active, i as f32, control));
     }
-    out.push(at(4, Role::Hider, Status::Frozen, 0.0));
+    out.push(at(4, Role::Hider, Status::Frozen, 0.0, Control::Human));
     out
 }

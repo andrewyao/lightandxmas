@@ -7,15 +7,15 @@
 use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE};
 use game::{AvatarView, Body, PlayerId, Role, Status, Vec2, ViewState, World};
 use glam::Vec3;
-use lightrender::figure::{Character, Figure, Outfit, Paint};
+use lightrender::figure::{Character, Figure};
 use lightrender::{
-    Environment, FollowCamera, Grade, Instance, Material, PointLight, SceneDraw, View, Wedge,
+    Environment, FollowCamera, Grade, Instance, Material, PointLight, SceneDraw, Veil, View, Wedge,
 };
 
+use crate::costume;
 use crate::gait::Gaits;
 use crate::scenery;
 
-pub const SEEKER: [f32; 3] = [0.9, 0.16, 0.12];
 /// A frozen hider's colour, whoever it is.
 pub const ICE: [f32; 3] = [0.55, 0.85, 1.0];
 const WEDGE: [f32; 4] = [0.95, 0.05, 0.05, 0.8];
@@ -24,26 +24,6 @@ const PAD: [f32; 3] = [0.25, 0.95, 1.0];
 const PAD_RINGS: usize = 3;
 const RING_MS: f64 = 1200.0;
 const RING_RISE: f32 = 2.5;
-
-/// Hider colours, none of them close to the seeker's red.
-const PALETTE: [[f32; 3]; 8] = [
-    [0.22, 0.45, 0.95],
-    [0.98, 0.8, 0.15],
-    [0.2, 0.75, 0.35],
-    [0.62, 0.35, 0.9],
-    [0.98, 0.55, 0.1],
-    [0.15, 0.8, 0.85],
-    [0.95, 0.45, 0.75],
-    [0.95, 0.95, 0.95],
-];
-
-/// A player's colour for this round: red when seeking, else fixed by id.
-pub fn color(id: PlayerId, role: Role) -> [f32; 3] {
-    match role {
-        Role::Seeker => SEEKER,
-        Role::Hider => PALETTE[id.0 as usize % PALETTE.len()],
-    }
-}
 
 /// Which body a player wears: fixed by id, men and women in turn.
 pub fn character(id: PlayerId) -> Character {
@@ -108,6 +88,7 @@ pub struct Scene {
     pub instances: Vec<Instance>,
     pub figures: Vec<Figure>,
     pub wedges: Vec<Wedge>,
+    pub veils: Vec<Veil>,
     pub lights: Vec<PointLight>,
     pub env: Environment,
     /// The clock water ripples by, in seconds.
@@ -130,7 +111,7 @@ impl Scene {
             models: &[],
             figures: &self.figures,
             wedges: &self.wedges,
-            veils: &[],
+            veils: &self.veils,
             lights: &self.lights,
             env: self.env,
             seconds: self.seconds,
@@ -163,21 +144,15 @@ pub fn scene(
         wedges.extend(pad_rings(at, d.radius, gaits.at_ms()));
     }
     let mut figures = Vec::new();
+    let mut veils = Vec::new();
     for a in avatars {
         let feet = feet(a.body);
         if hidden != Some(a.id) {
-            figures.push(Figure {
-                character: character(a.id),
-                feet,
-                yaw: a.body.yaw,
-                paint: Paint::suit(match a.status {
-                    Status::Frozen => ICE,
-                    Status::Active => color(a.id, a.role),
-                }),
-                pose: gaits.pose(a.id),
-                outfit: Outfit::Bare,
-                scale: 1.0,
-            });
+            let d = costume::dress(a, feet, gaits.pose(a.id));
+            instances.extend(d.instances);
+            figures.extend(d.figures);
+            veils.extend(d.veils);
+            wedges.extend(d.wedges);
         }
         if a.role == Role::Seeker && a.status == Status::Active {
             wedges.push(Wedge {
@@ -193,6 +168,7 @@ pub fn scene(
         instances,
         figures,
         wedges,
+        veils,
         lights: scenery::lights(world),
         env: environment(),
         // Wrapped, so f32 keeps sub-frame precision in a long session.
@@ -370,32 +346,50 @@ mod tests {
     }
 
     #[test]
-    fn the_seeker_is_red_with_a_catch_wedge() {
+    fn santa_rides_a_reindeer_sleigh_with_a_catch_wedge() {
         art::installed();
         art::installed();
         let world = World::open();
         let seeker = avatar(1, Role::Seeker, Status::Active, Vec2::new(2.0, -1.0));
-        let hider = avatar(2, Role::Hider, Status::Active, Vec2::new(5.0, 5.0));
-        let s = scene(&world, &[seeker, hider], None, &Gaits::default());
+        let s = scene(&world, &[seeker], None, &Gaits::default());
 
-        assert_eq!(s.figures.len(), 2);
-        assert_eq!(s.figures[0].paint.top, SEEKER);
-        assert_eq!(s.figures[0].feet, Vec3::new(2.0, 0.0, -1.0));
-        assert_eq!(s.figures[0].yaw, 0.5);
-        assert_ne!(s.figures[1].paint.top, SEEKER);
-        assert_ne!(
-            s.figures[0].character, s.figures[1].character,
-            "neighbouring ids wear different bodies"
+        let deer = s.figures.iter().filter(|f| f.character == Character::Stag);
+        assert_eq!(deer.count(), 2, "two reindeer");
+        let santa = s.figures.iter().find(|f| f.character != Character::Stag);
+        let santa = santa.expect("Santa rides");
+        assert!(santa.feet.y > 0.0, "standing in the sleigh");
+        assert_eq!(santa.yaw, 0.5);
+        assert!(
+            s.instances
+                .iter()
+                .any(|i| i.material == Material::Glow && i.color[0] > 0.9 && i.color[1] < 0.2),
+            "a red nose glows"
         );
 
-        assert_eq!(s.wedges.len(), 1);
-        let w = s.wedges[0];
+        let catch: Vec<&Wedge> = s.wedges.iter().filter(|w| w.color == WEDGE).collect();
+        assert_eq!(catch.len(), 1);
+        let w = catch[0];
         assert_eq!(
             (w.radius, w.half_angle, w.yaw),
             (CATCH_DIST, CATCH_HALF_ANGLE, 0.5)
         );
         assert!(w.center.x == 2.0 && w.center.z == -1.0);
-        assert!(w.color[0] > 0.9 && w.color[1] < 0.1);
+    }
+
+    #[test]
+    fn people_hide_as_shapes_and_bots_as_elves() {
+        art::installed();
+        art::installed();
+        let world = World::open();
+        let person = avatar(2, Role::Hider, Status::Active, Vec2::new(5.0, 5.0));
+        let s = scene(&world, &[person], None, &Gaits::default());
+        assert!(s.figures.is_empty());
+        assert!(!s.instances.is_empty());
+        let mut bot = person;
+        bot.control = Control::Bot;
+        let s = scene(&world, &[bot], None, &Gaits::default());
+        assert_eq!(s.figures.len(), 1);
+        assert_eq!(s.figures[0].feet, Vec3::new(5.0, 0.0, 5.0));
     }
 
     #[test]
@@ -403,11 +397,23 @@ mod tests {
         art::installed();
         art::installed();
         let world = World::open();
-        let frozen = avatar(2, Role::Hider, Status::Frozen, Vec2::new(5.0, 5.0));
+        let mut frozen = avatar(2, Role::Hider, Status::Frozen, Vec2::new(5.0, 5.0));
+        frozen.control = Control::Bot;
         let s = scene(&world, &[frozen], None, &Gaits::default());
         assert_eq!(s.figures.len(), 1);
-        assert_eq!(s.figures[0].paint.top, ICE);
-        assert!(s.wedges.is_empty());
+        assert_ne!(s.figures[0].paint.top, costume_green());
+        assert!(!s.veils.is_empty(), "in a shell of ice");
+        assert!(s.wedges.iter().all(|w| w.color != WEDGE));
+    }
+
+    fn costume_green() -> [f32; 3] {
+        let bot = AvatarView {
+            control: Control::Bot,
+            ..avatar(2, Role::Hider, Status::Active, Vec2::ZERO)
+        };
+        costume::dress(&bot, Vec3::ZERO, Default::default()).figures[0]
+            .paint
+            .top
     }
 
     #[test]
@@ -424,19 +430,6 @@ mod tests {
     }
 
     #[test]
-    fn hider_colours_are_fixed_per_player_and_never_red() {
-        for id in 0..16 {
-            let c = color(PlayerId(id), Role::Hider);
-            assert_eq!(c, color(PlayerId(id), Role::Hider));
-            assert_ne!(c, SEEKER);
-        }
-        assert_ne!(
-            color(PlayerId(1), Role::Hider),
-            color(PlayerId(2), Role::Hider)
-        );
-    }
-
-    #[test]
     fn a_jumping_avatar_is_drawn_and_followed_at_its_height() {
         art::installed();
         art::installed();
@@ -444,7 +437,7 @@ mod tests {
         let mut a = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
         a.body.y = 2.0;
         let s = scene(&world, &[a], None, &Gaits::default());
-        assert_eq!(s.figures[0].feet.y, 2.0, "figure stands at y = 2");
+        assert!(s.figures.iter().all(|f| f.feet.y >= 2.0), "drawn at y = 2");
         assert!((s.wedges[0].center.y - 2.02).abs() < 1e-5, "wedge too");
         let cam = follow(a.body, 0.0);
         assert_eq!(cam.target.y, 2.0);

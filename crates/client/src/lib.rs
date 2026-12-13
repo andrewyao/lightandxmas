@@ -2,6 +2,7 @@
 //! covers them. The wasm shell in `main.rs` drives them.
 
 pub mod carols;
+pub mod costume;
 pub mod draw;
 pub mod gait;
 pub mod input;
