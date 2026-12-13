@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-lightandxmas: a multiplayer Christmas freeze-tag game in Rust, played in a kitchen. The seeker freezes the hiders it catches; a hider thaws a frozen teammate by reaching it. The browser client (wasm32, Leptos chrome, wgpu canvas on WebGPU or WebGL2) talks over a WebSocket to an axum room server.
+lightandxmas: a multiplayer Christmas freeze-tag game in Rust, played in a toy-scale living room (`world/house.rs`). The seeker is Santa, whose sleigh flies (`physics::Stride::fly`); a tag sets the hider down frozen under the tree in the middle (`rules::free_slot`); a hider thaws a frozen one by reaching it, and is then safe for `THAW_GRACE_SECS`. Bots play as elves. The browser client (wasm32, Leptos chrome, wgpu canvas on WebGPU or WebGL2) talks over a WebSocket to an axum room server.
 
 ## Commands
 
@@ -24,7 +24,7 @@ Keep game logic in `game`, not in the shells. Logic shared by server, bots, and 
 ## Seeing a change
 
 ```sh
-cargo run -p client --example scenes -- [out-dir]   # the kitchen to PNGs, top-down and seeker camera
+cargo run -p client --example scenes -- [out-dir]   # the house to PNGs, top-down and seeker camera
 ```
 
 In the browser, `window.__lightxmas.state()` returns the JSON in `client::probe`, and `input(fwd, strafe, yaw)` / `release()` steer without a keyboard (`crates/client/src/debug.rs`). Use them for automated browser checks.
