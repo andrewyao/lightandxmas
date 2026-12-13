@@ -472,6 +472,7 @@ fn RoomView(room: String) -> impl IntoView {
             </ul>
             <footer class="status" data-testid="gpu-status">
                 {move || format!("GPU {}", ui.gpu.get())}
+                <div class="perf" data-testid="perf">{move || ui.perf.get()}</div>
             </footer>
         </main>
     }

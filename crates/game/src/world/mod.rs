@@ -43,6 +43,14 @@ pub enum Shape {
     Cone,
     /// An ellipsoid filling its size.
     Sphere,
+    /// A box with its edges rounded off, filling its size: a cushion, a
+    /// toy, a present.
+    Rounded,
+    /// A lumpy ball filling its size: a sack, a bush.
+    Blob,
+    /// The Christmas tree, its foot at the bottom of its size and its tip
+    /// at the top, its boughs reaching out across the rest.
+    Fir,
 }
 
 /// What a surface is made of. The renderer draws each as a pattern over
@@ -310,11 +318,13 @@ impl<'a> Builder<'a> {
     fn platform(&mut self, shape: Shape, b: Aabb2, y0: f32, y1: f32, paint: Paint) {
         let c = b.center();
         let footprint = match shape {
-            Shape::Box => Footprint::Aabb(b),
-            Shape::Cylinder | Shape::Cone | Shape::Sphere => Footprint::Circle {
-                center: c,
-                radius: (b.max.x - b.min.x) / 2.0,
-            },
+            Shape::Box | Shape::Rounded => Footprint::Aabb(b),
+            Shape::Cylinder | Shape::Cone | Shape::Sphere | Shape::Blob | Shape::Fir => {
+                Footprint::Circle {
+                    center: c,
+                    radius: (b.max.x - b.min.x) / 2.0,
+                }
+            }
         };
         self.solids.push(Solid {
             shape: footprint,

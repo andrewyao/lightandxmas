@@ -3,8 +3,8 @@
 //! them. The web client fetches them apart from the wasm, so its first page
 //! shows before they arrive, and `install`s them before it makes a `Gpu`.
 //!
-//! `assets/props.bin` is baked by `examples/bake_props.rs` from
-//! Quaternius's Stylized Nature MegaKit (CC0; see `assets/README.md`).
+//! `assets/props.bin` is grown by `examples/bake_props`: the Christmas
+//! tree, and its far twin (see `assets/README.md`).
 
 use glam::Vec3;
 use lightrender::assets::{self, Assets, Installed};
@@ -56,7 +56,7 @@ pub fn install(files: Files<&[u8]>) -> Result<Installed, BadAsset> {
         figures: files.figures,
         beasts: files.beasts,
         models: &[files.props],
-        info: &Model::ALL.map(|m| ModelInfo::plain(m.name())),
+        info: &Model::ALL.map(Model::info),
     })
 }
 
@@ -77,47 +77,30 @@ pub fn installed() -> Installed {
 /// A scenery model, in `assets/props.bin` order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Model {
-    /// Broadleaf trees, about 9 m tall.
-    TreeA,
-    TreeB,
-    TreeC,
-    PineA,
-    PineB,
-    /// The flowering bush without its flowers.
-    Bush,
-    FlowerBush,
-    RockA,
-    RockB,
-    RockC,
+    /// The Christmas tree, 10 m tall, its boughs a cone from near its foot.
+    Fir,
+    /// The fir's twin for the distance and the wider shadow maps.
+    FirFar,
 }
 
 impl Model {
-    pub const ALL: [Model; 10] = [
-        Model::TreeA,
-        Model::TreeB,
-        Model::TreeC,
-        Model::PineA,
-        Model::PineB,
-        Model::Bush,
-        Model::FlowerBush,
-        Model::RockA,
-        Model::RockB,
-        Model::RockC,
-    ];
+    pub const ALL: [Model; 2] = [Model::Fir, Model::FirFar];
 
     /// Its name in `assets/props.bin`.
     pub const fn name(self) -> &'static str {
         match self {
-            Model::TreeA => "tree1",
-            Model::TreeB => "tree2",
-            Model::TreeC => "tree3",
-            Model::PineA => "pine1",
-            Model::PineB => "pine2",
-            Model::Bush => "bush",
-            Model::FlowerBush => "flowerbush",
-            Model::RockA => "rock1",
-            Model::RockB => "rock2",
-            Model::RockC => "rock3",
+            Model::Fir => "fir-0",
+            Model::FirFar => "fir-0-far",
+        }
+    }
+
+    fn info(self) -> ModelInfo {
+        ModelInfo {
+            far: match self {
+                Model::Fir => Some(Model::FirFar.into()),
+                Model::FirFar => None,
+            },
+            ..ModelInfo::plain(self.name())
         }
     }
 
@@ -153,12 +136,12 @@ mod tests {
         installed();
         for m in Model::ALL {
             assert_eq!(ModelId::named(m.name()), Some(m.into()));
-            assert!(m.height() > 0.5, "{m:?} stands {}", m.height());
+            assert!(m.height() > 9.0, "{m:?} stands {}", m.height());
             assert!(m.reach() >= m.height());
         }
-        assert!(Model::TreeA.height() > 5.0 && Model::RockA.height() < 3.0);
-        // A tree's leaves start well above its base; a rock is all crown.
-        assert!(Model::TreeA.crown().0.y > 1.0);
-        assert!(Model::RockA.crown().0.y < 0.0);
+        // Its needles start well above its foot, and its far twin stands
+        // as tall.
+        assert!(Model::Fir.crown().0.y > 0.45);
+        assert!((Model::Fir.height() - Model::FirFar.height()).abs() < 0.5);
     }
 }

@@ -5,7 +5,7 @@
 
 use game::Prop;
 use glam::Vec3;
-use lightrender::{Instance, Material, PointLight, Shape};
+use lightrender::{Instance, Material, Placed, PointLight, Shape};
 
 fn shape(shape: Shape, at: Vec3, size: Vec3, yaw: f32, color: [f32; 3], m: Material) -> Instance {
     Instance::new(shape, at, size, yaw, color).with_material(m)
@@ -34,13 +34,19 @@ pub fn lights(world: &game::World) -> Vec<PointLight> {
     std::iter::once(tree).chain(fire).collect()
 }
 
-/// Appends what `p` looks like to `out`.
-pub fn prop(p: &Prop, out: &mut Vec<Instance>) {
+/// Appends what `p` looks like to `out`, or to `models` if it is a model.
+pub fn prop(p: &Prop, out: &mut Vec<Instance>, models: &mut Vec<Placed>) {
     let s = match p.shape {
         game::Shape::Box => Shape::Box,
         game::Shape::Cylinder => Shape::Cylinder,
         game::Shape::Cone => Shape::Cone,
         game::Shape::Sphere => Shape::Sphere,
+        game::Shape::Rounded => Shape::Rounded,
+        game::Shape::Blob => Shape::Blob,
+        game::Shape::Fir => {
+            models.push(fir(p));
+            return;
+        }
     };
     out.push(shape(
         s,
@@ -50,6 +56,23 @@ pub fn prop(p: &Prop, out: &mut Vec<Instance>) {
         p.color.map(|v| f32::from(v) / 255.0),
         crate::draw::material(p.material),
     ));
+}
+
+/// The grown fir standing in `p`'s size: its foot at the bottom, as tall
+/// as the size and as wide as its boughs reach, its needles `p`'s colour.
+fn fir(p: &Prop) -> Placed {
+    let tree = art::Model::Fir;
+    let foot = Vec3::new(p.center.x, p.center.y - p.size.y / 2.0, p.center.z);
+    let (lo, hi) = tree.crown();
+    let wide = (hi.x - lo.x).max(hi.z - lo.z).max(f32::EPSILON);
+    let scale = Vec3::new(
+        p.size.x / wide,
+        p.size.y / tree.height().max(f32::EPSILON),
+        p.size.z / wide,
+    );
+    let mut fir = Placed::new(tree, foot, 0.0, scale);
+    fir.tint = p.color.map(|v| f32::from(v) / 255.0);
+    fir
 }
 
 const PAD_BASE: [f32; 3] = [0.2, 0.21, 0.23];
@@ -121,14 +144,41 @@ mod tests {
             color: [150, 100, 62],
             material: game::Material::Wood,
         };
-        let mut out = Vec::new();
-        prop(&leg, &mut out);
-        assert_eq!(out.len(), 1);
+        let (mut out, mut models) = (Vec::new(), Vec::new());
+        prop(&leg, &mut out, &mut models);
+        assert_eq!((out.len(), models.len()), (1, 0));
         assert_eq!(
             (out[0].shape, out[0].material),
             (Shape::Cylinder, Material::Wood)
         );
         assert!(centre(&out[0]).abs_diff_eq(Vec3::new(1.0, 0.9, -2.0), 1e-5));
+    }
+
+    /// The tree is the grown fir, its foot on the floor and its tip at
+    /// the top of its size, not a shape.
+    #[test]
+    fn the_fir_is_the_grown_tree_filling_its_size() {
+        art::installed();
+        let tree = Prop {
+            shape: game::Shape::Fir,
+            center: game::Vec3::new(0.0, 15.0, 0.0),
+            size: game::Vec3::new(16.0, 30.0, 16.0),
+            color: [30, 92, 52],
+            material: game::Material::Foliage,
+        };
+        let (mut out, mut models) = (Vec::new(), Vec::new());
+        prop(&tree, &mut out, &mut models);
+        assert!(out.is_empty());
+        let [fir] = models.as_slice() else {
+            panic!("one model, not {}", models.len());
+        };
+        assert_eq!(fir.model, art::Model::Fir.into());
+        assert!(fir.at.abs_diff_eq(Vec3::ZERO, 1e-5), "{}", fir.at);
+        let tall = fir.scale.y * art::Model::Fir.height();
+        assert!((tall - 30.0).abs() < 1e-3, "{tall}");
+        let (lo, hi) = art::Model::Fir.crown();
+        let wide = (hi.x - lo.x) * fir.scale.x;
+        assert!((wide - 16.0).abs() < 1e-3, "{wide}");
     }
 
     #[test]

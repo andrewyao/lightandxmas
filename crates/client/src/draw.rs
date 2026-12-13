@@ -9,7 +9,8 @@ use game::{AvatarView, Body, PlayerId, Role, Status, Vec2, ViewState, World};
 use glam::Vec3;
 use lightrender::figure::{Character, Figure};
 use lightrender::{
-    Environment, FollowCamera, Grade, Instance, Material, PointLight, SceneDraw, Veil, View, Wedge,
+    Environment, FollowCamera, Grade, Instance, Material, Placed, PointLight, SceneDraw, Veil,
+    View, Wedge,
 };
 
 use crate::costume;
@@ -86,6 +87,7 @@ pub(crate) fn material(m: game::Material) -> Material {
 #[derive(Clone, Debug)]
 pub struct Scene {
     pub instances: Vec<Instance>,
+    pub models: Vec<Placed>,
     pub figures: Vec<Figure>,
     pub wedges: Vec<Wedge>,
     pub veils: Vec<Veil>,
@@ -108,7 +110,7 @@ impl Scene {
     pub fn draw(&self) -> SceneDraw<'_> {
         SceneDraw {
             instances: &self.instances,
-            models: &[],
+            models: &self.models,
             figures: &self.figures,
             wedges: &self.wedges,
             veils: &self.veils,
@@ -134,8 +136,9 @@ pub fn scene(
     gaits: &Gaits,
 ) -> Scene {
     let mut instances: Vec<Instance> = Vec::with_capacity(world.props.len() * 8);
+    let mut models = Vec::new();
     for p in &world.props {
-        scenery::prop(p, &mut instances);
+        scenery::prop(p, &mut instances, &mut models);
     }
     let mut wedges = Vec::new();
     for d in &world.pads {
@@ -166,6 +169,7 @@ pub fn scene(
     }
     Scene {
         instances,
+        models,
         figures,
         wedges,
         veils,

@@ -12,7 +12,13 @@ glam = "0.34"
 
 [dev-dependencies]
 gltf = { version = "1.4.1", default-features = false, features = ["names", "utils"] }
+meshopt = "0.7.0"
 png = "0.18"
 
 [lints]
 workspace = true
+
+# Its generated models carry tests of their own.
+[[example]]
+name = "bake_props"
+test = true

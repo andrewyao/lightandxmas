@@ -952,7 +952,9 @@ mod tests {
             Shape::Capsule => 0.5 * row.y.abs() + 0.5 * row.length(),
             Shape::Cylinder | Shape::Cone => 0.5 * row.y.abs() + 0.5 * flat,
             Shape::Torus | Shape::Ring => 0.15 * row.y.abs() + 0.5 * flat,
-            Shape::Box | Shape::Prism => 0.5 * (row.x.abs() + row.y.abs() + row.z.abs()),
+            Shape::Box | Shape::Prism | Shape::Rounded => {
+                0.5 * (row.x.abs() + row.y.abs() + row.z.abs())
+            }
         };
         (c - r, c + r)
     }

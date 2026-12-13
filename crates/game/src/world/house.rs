@@ -39,7 +39,8 @@ const NEEDLES: [Paint; 2] = [
     paint([30, 92, 52], Material::Foliage),
     paint([24, 78, 44], Material::Foliage),
 ];
-const BARK: Paint = paint([92, 62, 40], Material::Bark);
+/// Multiplies the grown fir's painted needles.
+const FIR: Paint = paint([70, 128, 74], Material::Foliage);
 const SKIRT: Paint = paint([176, 30, 40], Material::Fabric);
 const SKIRT_TRIM: Paint = paint([246, 244, 238], Material::Fabric);
 const STAR: Paint = paint([255, 214, 90], Material::Glow);
@@ -101,7 +102,12 @@ const WINDOW_SEAT: f32 = 5.0;
 pub(crate) const TREE_CORE: f32 = 2.2;
 pub(crate) const TREE_TOP: f32 = 28.0;
 pub(crate) const BOUGHS: f32 = 2.6;
-const BOUGH_SPREAD: f32 = 7.5;
+const BOUGH_SPREAD: f32 = 9.0;
+/// The fir's tip, where the star sits.
+const FIR_TOP: f32 = 29.0;
+/// The spiral of lights runs between these heights.
+const HANG_LOW: f32 = 4.5;
+const HANG_HIGH: f32 = 25.5;
 /// The skirt's radius, and the presents' ring outside it.
 const SKIRT_R: f32 = 9.5;
 /// Frozen things are set down this far from the tree's middle, under its
@@ -258,18 +264,18 @@ fn garland(b: &mut Builder, h: f32) {
     let n = (2.0 * h / swag) as i32;
     for side in 0..4 {
         for i in 0..n {
-            for j in 0..6 {
-                let t = (i as f32 + j as f32 / 6.0) * swag - h + swag / 12.0;
-                let sag = (std::f32::consts::PI * j as f32 / 6.0).sin() * 2.0;
-                let along = Vec2::new(t, -h + 0.6);
+            for j in 0..4 {
+                let t = (i as f32 + j as f32 / 4.0) * swag - h + swag / 8.0;
+                let sag = (std::f32::consts::PI * j as f32 / 4.0).sin() * 2.0;
+                let along = Vec2::new(t, -h + 0.8);
                 let p = turned(along, side);
                 b.deco(
-                    Shape::Sphere,
+                    Shape::Blob,
                     Vec3::new(p.x, top - sag, p.y),
-                    ball(1.3),
+                    Vec3::new(3.0, 1.8, 1.8),
                     NEEDLES[(j % 2) as usize],
                 );
-                if j == 3 {
+                if j == 2 {
                     let bulb = BULBS[((i + side) as usize) % BULBS.len()];
                     b.deco(
                         Shape::Sphere,
@@ -283,8 +289,8 @@ fn garland(b: &mut Builder, h: f32) {
     }
 }
 
-/// The tree: a trunk in a red stand, five tiers of boughs hung with lights
-/// and baubles, and a star on top, over a skirt.
+/// The tree: a grown fir in a red stand, a spiral of lights and baubles
+/// round it, and a star on top, over a skirt.
 fn tree(b: &mut Builder) {
     let o = Vec2::ZERO;
     b.deco(
@@ -309,64 +315,60 @@ fn tree(b: &mut Builder) {
         TREE_TOP,
     );
     b.deco(
-        Shape::Cylinder,
+        Shape::Rounded,
         Vec3::new(0.0, 0.8, 0.0),
         Vec3::new(3.2, 1.6, 3.2),
         SKIRT,
     );
     b.deco(
-        Shape::Cylinder,
-        Vec3::new(0.0, BOUGHS, 0.0),
-        Vec3::new(1.4, BOUGHS * 2.0, 1.4),
-        BARK,
+        Shape::Fir,
+        Vec3::new(0.0, FIR_TOP / 2.0, 0.0),
+        Vec3::new(BOUGH_SPREAD * 2.0, FIR_TOP, BOUGH_SPREAD * 2.0),
+        FIR,
     );
-    let tiers = 5;
-    let tier_h = (TREE_TOP - BOUGHS) / tiers as f32;
-    for t in 0..tiers {
-        let base = BOUGHS + t as f32 * tier_h * 0.9;
-        let spread = BOUGH_SPREAD * (1.0 - t as f32 / (tiers as f32 + 0.6));
-        let tall = tier_h * 1.6;
-        b.deco(
-            Shape::Cone,
-            Vec3::new(0.0, base + tall / 2.0, 0.0),
-            Vec3::new(spread * 2.0, tall, spread * 2.0),
-            NEEDLES[t % 2],
-        );
-        // Lights and baubles round the tier's lower edge.
-        let ring = spread * 0.86;
-        let n = 10 + 2 * (tiers - t);
-        for i in 0..n {
-            let a = (i as f32 + 0.5 * (t % 2) as f32) / n as f32 * TAU;
-            let p = Vec2::new(a.cos(), a.sin()) * ring;
-            let y = base + 0.9;
-            if i % 2 == 0 {
-                let bulb = BULBS[(i / 2 + t) % BULBS.len()];
-                b.deco(Shape::Sphere, Vec3::new(p.x, y, p.y), ball(0.55), bulb);
-            } else {
-                let bauble = BAUBLES[(i / 2 + t) % BAUBLES.len()];
-                let q = p * 0.95;
-                b.deco(
-                    Shape::Sphere,
-                    Vec3::new(q.x, y - 0.4, q.y),
-                    ball(1.0),
-                    bauble,
-                );
-            }
+    // Lights and baubles in a spiral from the lowest boughs to the top,
+    // each just inside the cone the boughs' tips make.
+    let n = 40;
+    for i in 0..n {
+        let t = (i as f32 + 0.5) / n as f32;
+        let y = HANG_LOW + (HANG_HIGH - HANG_LOW) * t;
+        let a = i as f32 * 2.399_963;
+        let r = cone_at(y) * 0.82;
+        let p = Vec2::new(a.cos(), a.sin()) * r;
+        if i % 2 == 0 {
+            let bulb = BULBS[(i / 2) % BULBS.len()];
+            b.deco(Shape::Sphere, Vec3::new(p.x, y, p.y), ball(0.55), bulb);
+        } else {
+            let bauble = BAUBLES[(i / 2) % BAUBLES.len()];
+            b.deco(
+                Shape::Sphere,
+                Vec3::new(p.x, y - 0.4, p.y),
+                ball(1.0),
+                bauble,
+            );
         }
     }
-    let top = BOUGHS + (tiers - 1) as f32 * tier_h * 0.9 + tier_h * 1.6;
-    for (size, at) in [
-        (Vec3::new(1.0, 2.6, 1.0), 0.0),
-        (Vec3::new(2.6, 1.0, 1.0), 0.0),
-    ] {
-        b.deco(Shape::Box, Vec3::new(0.0, top + 0.8 + at, 0.0), size, STAR);
+    for size in [Vec3::new(1.0, 2.6, 1.0), Vec3::new(2.6, 1.0, 1.0)] {
+        b.deco(
+            Shape::Rounded,
+            Vec3::new(0.0, FIR_TOP + 0.8, 0.0),
+            size,
+            STAR,
+        );
     }
     b.deco(
         Shape::Sphere,
-        Vec3::new(0.0, top + 0.8, 0.0),
+        Vec3::new(0.0, FIR_TOP + 0.8, 0.0),
         ball(1.4),
         STAR,
     );
+}
+
+/// How far the fir's boughs reach out at height `y`: a cone from
+/// `BOUGH_SPREAD` at the lowest boughs to nothing at its tip.
+fn cone_at(y: f32) -> f32 {
+    let t = ((y - BOUGHS) / (FIR_TOP - BOUGHS)).clamp(0.0, 1.0);
+    BOUGH_SPREAD * (1.0 - t)
 }
 
 /// Wrapped boxes round the skirt, some stacked into stairs, with gaps
@@ -382,14 +384,14 @@ fn presents(b: &mut Builder) {
         let wrap = b.pick(&WRAP);
         let ribbon = b.pick(&RIBBON);
         let box_ = Aabb2::centered(c, half);
-        b.block(box_, tall, wrap);
+        b.platform(Shape::Rounded, box_, 0.0, tall, wrap);
         ribbons(b, box_, 0.0, tall, ribbon);
         if i % 3 == 0 {
             // A smaller one on top, a step up.
             let top = Aabb2::centered(c, half * 0.6);
             let more = tall + b.rng.range(1.0, 1.8);
             let wrap = b.pick(&WRAP);
-            b.platform(Shape::Box, top, tall, more, wrap);
+            b.platform(Shape::Rounded, top, tall, more, wrap);
             ribbons(b, top, tall, more, ribbon);
         }
     }
@@ -401,8 +403,18 @@ fn ribbons(b: &mut Builder, r: Aabb2, y0: f32, y1: f32, ribbon: Paint) {
     let (w, d) = (r.max.x - r.min.x, r.max.y - r.min.y);
     let mid = Vec3::new(c.x, (y0 + y1) / 2.0, c.y);
     let tall = y1 - y0 + 0.04;
-    b.deco(Shape::Box, mid, Vec3::new(w + 0.04, tall, 0.3), ribbon);
-    b.deco(Shape::Box, mid, Vec3::new(0.3, tall, d + 0.04), ribbon);
+    b.deco(
+        Shape::Rounded,
+        mid,
+        Vec3::new(w + 0.06, tall + 0.02, 0.3),
+        ribbon,
+    );
+    b.deco(
+        Shape::Rounded,
+        mid,
+        Vec3::new(0.3, tall + 0.02, d + 0.06),
+        ribbon,
+    );
     for dx in [-0.35, 0.35] {
         b.deco(
             Shape::Sphere,
@@ -453,7 +465,7 @@ fn fireplace(k: &mut Kit, h: f32, along: f32) {
         SOOT,
     );
     for dx in [-2.0, 0.0, 2.0] {
-        k.slab(
+        k.soft_slab(
             rect(along + dx - 1.6, wall + 1.6, along + dx + 1.6, wall + 2.4),
             0.0,
             0.8,
@@ -505,19 +517,19 @@ fn fireplace(k: &mut Kit, h: f32, along: f32) {
     for (i, dx) in [-10.5, -7.5, 7.5, 10.5].into_iter().enumerate() {
         let x = along + dx;
         let red = if i % 2 == 0 { SOFA } else { PLAID };
-        k.slab(
+        k.soft_slab(
             rect(x - 0.7, front, x + 0.7, front + 0.6),
             MANTEL - 5.0,
             MANTEL - 1.6,
             red,
         );
-        k.slab(
+        k.soft_slab(
             rect(x - 0.7, front, x + 1.6, front + 0.6),
             MANTEL - 5.8,
             MANTEL - 4.6,
             red,
         );
-        k.slab(
+        k.soft_slab(
             rect(x - 0.8, front - 0.05, x + 0.8, front + 0.7),
             MANTEL - 2.4,
             MANTEL - 1.2,
@@ -543,22 +555,27 @@ fn sofa(k: &mut Kit, h: f32, along: f32) {
     ] {
         k.pillar(Vec2::new(x, y), 0.4, LEGS, DARK_WOOD);
     }
-    k.platform(r, LEGS, SEAT, SOFA);
+    k.soft_platform(r, LEGS, SEAT, SOFA);
     let back = rect(r.min.x, r.min.y, r.max.x, r.min.y + 2.6);
-    k.platform(back, SEAT, SOFA_BACK, SOFA);
+    k.soft_platform(back, SEAT - 0.6, SOFA_BACK, SOFA);
     for x in [r.min.x, r.max.x - 2.2] {
-        k.platform(rect(x, r.min.y, x + 2.2, r.max.y), SEAT, SEAT + 3.0, SOFA);
+        k.soft_platform(
+            rect(x, r.min.y, x + 2.2, r.max.y),
+            SEAT - 0.6,
+            SEAT + 3.0,
+            SOFA,
+        );
     }
     for i in 0..3 {
         let x = r.min.x + 2.6 + i as f32 * 8.6;
-        k.slab(
+        k.soft_slab(
             rect(x, r.min.y + 2.6, x + 8.4, r.max.y - 0.2),
-            SEAT,
+            SEAT - 0.3,
             SEAT + 0.8,
             CUSHION,
         );
     }
-    k.slab(
+    k.soft_slab(
         rect(r.max.x - 2.3, r.min.y + 2.0, r.max.x + 0.1, r.max.y + 0.1),
         SEAT,
         SEAT + 3.1,
@@ -616,7 +633,7 @@ fn bookcase(k: &mut Kit, h: f32, along: f32) {
             }
             let tall = k.b.rng.range(3.0, 4.8).min(y - SHELF_THICK - below - 0.2);
             let book = k.b.pick(&BOOKS);
-            k.slab(
+            k.soft_slab(
                 rect(x, r.min.y + 0.3, x + w, r.min.y + 3.2),
                 below,
                 below + tall,
@@ -642,9 +659,9 @@ fn window_seat(k: &mut Kit, h: f32, along: f32) {
     let (half, deep) = (12.0, 6.0);
     let r = rect(along - half, wall, along + half, wall + deep);
     k.block(r, WINDOW_SEAT - 0.8, TRIM);
-    k.platform(r, WINDOW_SEAT - 0.8, WINDOW_SEAT, PLAID);
+    k.soft_platform(r, WINDOW_SEAT - 0.8, WINDOW_SEAT, PLAID);
     for x in [along - half + 2.5, along + half - 2.5] {
-        k.slab(
+        k.soft_slab(
             rect(x - 1.6, wall + 0.4, x + 1.6, wall + 1.6),
             WINDOW_SEAT,
             WINDOW_SEAT + 3.0,
@@ -682,7 +699,7 @@ fn armchair(k: &mut Kit, c: Vec2) {
     ] {
         k.pillar(Vec2::new(x, y), 0.35, LEGS, DARK_WOOD);
     }
-    k.platform(r, LEGS, SEAT, PLAID);
+    k.soft_platform(r, LEGS, SEAT, PLAID);
     let out = if c.y.abs() > c.x.abs() {
         Vec2::new(0.0, c.y.signum())
     } else {
@@ -694,10 +711,10 @@ fn armchair(k: &mut Kit, c: Vec2) {
     } else {
         Vec2::new(0.9, 4.5)
     };
-    k.platform(Aabb2::centered(back_c, span), SEAT, SEAT + 5.0, PLAID);
-    k.slab(
+    k.soft_platform(Aabb2::centered(back_c, span), SEAT - 0.6, SEAT + 5.0, PLAID);
+    k.soft_slab(
         Aabb2::centered(c - out * 0.6, Vec2::new(3.0, 3.0)),
-        SEAT,
+        SEAT - 0.3,
         SEAT + 0.6,
         CUSHION,
     );
@@ -705,7 +722,7 @@ fn armchair(k: &mut Kit, c: Vec2) {
 
 /// A low table on four legs, a bowl of candy canes on it.
 fn coffee_table(k: &mut Kit, r: Aabb2) {
-    k.platform(r, COFFEE_TABLE - 0.5, COFFEE_TABLE, DARK_WOOD);
+    k.soft_platform(r, COFFEE_TABLE - 0.5, COFFEE_TABLE, DARK_WOOD);
     for (x, y) in [
         (r.min.x + 0.6, r.min.y + 0.6),
         (r.max.x - 0.6, r.min.y + 0.6),
@@ -718,7 +735,7 @@ fn coffee_table(k: &mut Kit, r: Aabb2) {
     k.disc(c, 1.6, COFFEE_TABLE, COFFEE_TABLE + 0.6, CUSHION);
     for (i, dx) in [-0.6, 0.0, 0.6].into_iter().enumerate() {
         let p = if i % 2 == 0 { RIBBON[1] } else { RIBBON[2] };
-        k.slab(
+        k.soft_slab(
             Aabb2::centered(c + Vec2::new(dx, 0.0), Vec2::new(0.15, 0.15)),
             COFFEE_TABLE + 0.6,
             COFFEE_TABLE + 2.0,
@@ -732,36 +749,36 @@ fn coffee_table(k: &mut Kit, r: Aabb2) {
 /// hop onto from a toy block.
 fn rocking_horse(k: &mut Kit, c: Vec2) {
     let paint_ = k.b.pick(&TOY);
-    k.block(Aabb2::centered(c, Vec2::new(2.6, 0.6)), 0.5, DARK_WOOD);
-    k.platform(Aabb2::centered(c, Vec2::new(2.0, 0.6)), 1.6, 3.0, paint_);
+    k.soft_block(Aabb2::centered(c, Vec2::new(2.6, 0.6)), 0.5, DARK_WOOD);
+    k.soft_platform(Aabb2::centered(c, Vec2::new(2.0, 0.6)), 1.6, 3.0, paint_);
     for dx in [-1.4, 1.4] {
-        k.slab(
+        k.soft_slab(
             Aabb2::centered(c + Vec2::new(dx, 0.0), Vec2::new(0.2, 0.3)),
             0.5,
             1.6,
             paint_,
         );
     }
-    k.slab(
+    k.soft_slab(
         Aabb2::centered(c + Vec2::new(2.0, 0.0), Vec2::new(0.5, 0.45)),
         3.0,
         5.0,
         paint_,
     );
-    k.slab(
+    k.soft_slab(
         Aabb2::centered(c + Vec2::new(2.6, 0.0), Vec2::new(0.6, 0.4)),
         4.2,
         5.0,
         paint_,
     );
-    k.slab(
+    k.soft_slab(
         Aabb2::centered(c + Vec2::new(-2.2, 0.0), Vec2::new(0.4, 0.15)),
         1.8,
         3.0,
         CUSHION,
     );
     let step = k.b.pick(&TOY);
-    k.block(
+    k.soft_block(
         Aabb2::centered(c + Vec2::new(0.0, 2.0), Vec2::new(0.7, 0.7)),
         1.4,
         step,
@@ -773,10 +790,10 @@ fn toy_blocks(k: &mut Kit, c: Vec2) {
     for (i, tall) in [1.2, 2.4].into_iter().enumerate() {
         let x = c.x - 1.6 + i as f32 * 1.6;
         let p = k.b.pick(&TOY);
-        k.block(rect(x - 0.7, c.y - 0.7, x + 0.7, c.y + 0.7), tall, p);
+        k.soft_block(rect(x - 0.7, c.y - 0.7, x + 0.7, c.y + 0.7), tall, p);
     }
     let p = k.b.pick(&TOY);
-    k.block(rect(c.x + 1.0, c.y - 0.7, c.x + 2.4, c.y + 0.7), 1.2, p);
+    k.soft_block(rect(c.x + 1.0, c.y - 0.7, c.x + 2.4, c.y + 0.7), 1.2, p);
 }
 
 /// The north-west corner: a poinsettia in a pot tucked in it, and a toy
@@ -793,10 +810,10 @@ fn corner(k: &mut Kit, h: f32) {
     k.ball(Vec3::new(pot.x, 4.8, pot.y), 2.4, NEEDLES[0]);
     let chest = rect(-h + 8.0, -h + 1.5, -h + 16.0, -h + 6.5);
     let wood = k.b.pick(&TOY);
-    k.block(chest, 4.5, wood);
-    k.slab(chest.grow(0.15), 4.5, 5.0, DARK_WOOD);
+    k.soft_block(chest, 4.5, wood);
+    k.soft_slab(chest.grow(0.15), 4.3, 5.0, DARK_WOOD);
     let c = chest.center();
-    k.block(
+    k.soft_block(
         Aabb2::centered(Vec2::new(c.x, chest.max.y + 1.5), Vec2::new(0.8, 0.8)),
         2.4,
         wood,
@@ -814,7 +831,7 @@ fn present_pile(k: &mut Kit, c: Vec2) {
         let wrap = k.b.pick(&WRAP);
         let ribbon = k.b.pick(&RIBBON);
         let r = Aabb2::centered(at, half);
-        k.block(r, tall, wrap);
+        k.soft_block(r, tall, wrap);
         ribbons(k.b, k.rect(r), 0.0, tall, ribbon);
     }
 }
@@ -828,10 +845,10 @@ fn gift_sack(k: &mut Kit, c: Vec2) {
         },
         3.2,
     );
-    k.ball(Vec3::new(c.x, 1.6, c.y), 3.6, SACK);
-    k.ball(Vec3::new(c.x, 3.4, c.y), 1.2, SACK);
+    k.lump(Vec3::new(c.x, 1.6, c.y), 3.6, SACK);
+    k.lump(Vec3::new(c.x, 3.4, c.y), 1.2, SACK);
     let wrap = k.b.pick(&WRAP);
-    k.slab(
+    k.soft_slab(
         Aabb2::centered(c + Vec2::new(0.4, 0.0), Vec2::new(0.5, 0.5)),
         3.2,
         4.2,
@@ -901,6 +918,36 @@ impl Kit<'_, '_> {
             Vec3::new(r.max.x - r.min.x, y1 - y0, r.max.y - r.min.y),
             paint,
         );
+    }
+
+    /// A rounded box that blocks from the ground to `height`.
+    fn soft_block(&mut self, r: Aabb2, height: f32, paint: Paint) {
+        self.soft_platform(r, 0.0, height, paint);
+    }
+
+    /// A rounded box that blocks from `y0` to `y1`.
+    fn soft_platform(&mut self, r: Aabb2, y0: f32, y1: f32, paint: Paint) {
+        self.b.platform(Shape::Rounded, self.rect(r), y0, y1, paint);
+    }
+
+    /// A drawn rounded box over `r` from `y0` to `y1`.
+    fn soft_slab(&mut self, r: Aabb2, y0: f32, y1: f32, paint: Paint) {
+        let r = self.rect(r);
+        let c = r.center();
+        self.b.deco(
+            Shape::Rounded,
+            Vec3::new(c.x, (y0 + y1) / 2.0, c.y),
+            Vec3::new(r.max.x - r.min.x, y1 - y0, r.max.y - r.min.y),
+            paint,
+        );
+    }
+
+    /// A drawn lumpy ball `size` across, centred on `at` in plan
+    /// coordinates.
+    fn lump(&mut self, at: Vec3, size: f32, paint: Paint) {
+        let p = self.pt(Vec2::new(at.x, at.z));
+        self.b
+            .deco(Shape::Blob, Vec3::new(p.x, at.y, p.y), ball(size), paint);
     }
 
     /// A drawn cylinder from `y0` to `y1`.

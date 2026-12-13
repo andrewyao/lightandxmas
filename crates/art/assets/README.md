@@ -67,14 +67,15 @@ them against pinned hashes, and bakes them again.
 
 ## props.bin
 
-The scenery models: three broadleaf trees, two pines, a bush with and
-without flowers, and three rocks, from Quaternius's Stylized Nature MegaKit
-(<https://poly.pizza/bundle/Stylized-Nature-MegaKit-T34GZFA0fm>), released
-under CC0 1.0 (public domain), so it is committed. Each model keeps its own
-mesh in metres; every base colour texture becomes one 512 x 512 layer of a
-shared texture array, its alpha cutting the leaves out. The models' grey
-vertex colours, baked shade, are kept per vertex. lightrender's `src/model.rs`
-describes the byte layout.
+The Christmas tree and its far twin, grown by the baker itself
+(`examples/bake_props`, ported from lightandexplore's forest trees), with
+no downloads: a tapered trunk, 110 boughs turned round it by the golden
+angle, and a spray of needle cards along each. The fir is about 2,300
+triangles and its far twin about 480. The bark and needle textures are
+painted by the bake too. To grow it again, from the repository root:
 
-`scripts/fetch-nature.sh` downloads the GLBs from poly.pizza, checks them
-against pinned hashes, and bakes them again (`examples/bake_props.rs`).
+```sh
+cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far crates/art/assets/props.bin
+```
+
+lightrender's `src/model.rs` describes the byte layout.

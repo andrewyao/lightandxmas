@@ -6,7 +6,9 @@
 //!
 //! `PATH=NAME` names a model other than by its file, and `!MATERIAL` after
 //! it leaves out the primitives with that material: one bush file becomes
-//! a bush in flower and a plain one.
+//! a bush in flower and a plain one. `~TRIANGLES` at the end simplifies a
+//! model to at most that many triangles. `@NAME` is a model the baker makes
+//! itself, its texture painted here too (see `grow.rs`).
 //!
 //! Each GLB, from Quaternius's Stylized Nature MegaKit, becomes one model,
 //! in the order given: every primitive of every mesh node in the default
@@ -14,8 +16,9 @@
 //! base at the origin. Every base colour texture becomes one layer of a
 //! shared texture array, the same image used by several files only once.
 //! A layer whose material is opaque is made fully opaque; the rest keep
-//! their alpha as a cutout. The vertex colour, grey where the models have
-//! it, is a baked shade kept per vertex. See `model.rs` for the byte layout.
+//! their alpha as a cutout, and their vertices are foliage, lit as leaves
+//! are. The vertex colour, grey where the models have it, is a baked shade
+//! kept per vertex. See `model.rs` for the byte layout.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -23,6 +26,11 @@ use std::path::PathBuf;
 
 use glam::{Mat4, Vec3};
 use gltf::Gltf;
+use lightrender::Material;
+
+mod grow;
+mod paint;
+mod tree;
 
 /// Every layer's side. The models' textures are 1024 square or near it,
 /// and mostly flat colour; half that is ample at the sizes they draw.
@@ -42,6 +50,23 @@ fn main() -> Result<()> {
     let mut models = Vec::new();
     for spec in inputs {
         let spec = spec.to_str().ok_or("a model argument that is not UTF-8")?;
+        if let Some(name) = spec.strip_prefix('@') {
+            let model = grow::make(name, &mut layers)
+                .ok_or_else(|| format!("no generated model {name}"))??;
+            report(name, &model);
+            models.push((name.to_owned(), model));
+            continue;
+        }
+        let (spec, budget) = match spec.split_once('~') {
+            Some((spec, n)) => (
+                spec,
+                Some(
+                    n.parse::<usize>()
+                        .map_err(|_| format!("{spec}: a budget that is not a number"))?,
+                ),
+            ),
+            None => (spec, None),
+        };
         let (path, rest) = spec.split_once('=').unwrap_or((spec, ""));
         let (name, without) = rest.split_once('!').unwrap_or((rest, ""));
         let path = PathBuf::from(path);
@@ -54,12 +79,12 @@ fn main() -> Result<()> {
             name.to_owned()
         };
         let doc = Gltf::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let model = read_model(&doc, &mut layers, without).map_err(|e| format!("{name}: {e}"))?;
-        println!(
-            "{name}: {} vertices, {} triangles",
-            model.vertices.len(),
-            model.indices.len() / 3
-        );
+        let mut model =
+            read_model(&doc, &mut layers, without).map_err(|e| format!("{name}: {e}"))?;
+        if let Some(budget) = budget {
+            model = simplified(&model, budget);
+        }
+        report(&name, &model);
         models.push((name, model));
     }
 
@@ -86,7 +111,7 @@ fn main() -> Result<()> {
             for c in v.uv {
                 bytes.extend(c.to_le_bytes());
             }
-            bytes.extend([v.layer, v.shade, 0, 0]);
+            bytes.extend([v.layer, v.shade, v.material as u8, 0]);
         }
         bytes.extend(u32::try_from(model.indices.len())?.to_le_bytes());
         for i in &model.indices {
@@ -104,12 +129,28 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+fn report(name: &str, model: &Model) {
+    println!(
+        "{name}: {} vertices, {} triangles",
+        model.vertices.len(),
+        model.indices.len() / 3
+    );
+}
+
+#[derive(Clone, Copy)]
 struct Vertex {
     position: [f32; 3],
     normal: [i8; 4],
     uv: [f32; 2],
     layer: u8,
     shade: u8,
+    material: Material,
+}
+
+/// `n` as the format stores a normal.
+fn snorm(n: Vec3) -> [i8; 4] {
+    let c = |c: f32| (c * 127.0).round().clamp(-127.0, 127.0) as i8;
+    [c(n.x), c(n.y), c(n.z), 0]
 }
 
 struct Model {
@@ -125,6 +166,23 @@ struct Layers {
 }
 
 impl Layers {
+    /// The layer `paint` paints, named `name`, painted the first time; a
+    /// cutout where it is clear.
+    fn painted(&mut self, name: &str, paint: fn() -> Rgba) -> Result<u8> {
+        if let Some(&layer) = self.by_name.get(name) {
+            return Ok(layer);
+        }
+        let mut image = paint();
+        if image.width != LAYER || image.height != LAYER {
+            return Err(format!("{name} is not {LAYER} square").into());
+        }
+        bleed(&mut image);
+        let layer = u8::try_from(self.images.len())?;
+        self.images.push(image);
+        self.by_name.insert(name.to_owned(), layer);
+        Ok(layer)
+    }
+
     /// The layer holding `material`'s base colour, baked the first time.
     fn of(&mut self, doc: &Gltf, material: &gltf::Material<'_>) -> Result<u8> {
         let image = material
@@ -180,6 +238,11 @@ fn read_model(doc: &Gltf, layers: &mut Layers, without: &str) -> Result<Model> {
                 continue;
             }
             let layer = layers.of(doc, &prim.material())?;
+            let material = if prim.material().alpha_mode() == gltf::material::AlphaMode::Opaque {
+                Material::Plain
+            } else {
+                Material::Foliage
+            };
             let reader = prim.reader(|b| (b.index() == 0).then_some(bin));
             let positions: Vec<[f32; 3]> = reader.read_positions().ok_or("no positions")?.collect();
             let normals: Vec<[f32; 3]> = reader.read_normals().ok_or("no normals")?.collect();
@@ -200,14 +263,14 @@ fn read_model(doc: &Gltf, layers: &mut Layers, without: &str) -> Result<Model> {
                 let n = turn
                     .transform_vector3(Vec3::from(*normals.get(i).ok_or("short normals")?))
                     .normalize_or(Vec3::Y);
-                let snorm = |c: f32| (c * 127.0).round().clamp(-127.0, 127.0) as i8;
                 out.vertices.push(Vertex {
                     position: world.transform_point3(Vec3::from(*p)).to_array(),
-                    normal: [snorm(n.x), snorm(n.y), snorm(n.z), 0],
+                    normal: snorm(n),
                     uv: *uvs.get(i).ok_or("short texture coordinates")?,
                     layer,
                     shade: (shades.get(i).copied().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round()
                         as u8,
+                    material,
                 });
             }
             u16::try_from(out.vertices.len()).map_err(|_| "over 65535 vertices")?;
@@ -224,6 +287,90 @@ fn read_model(doc: &Gltf, layers: &mut Layers, without: &str) -> Result<Model> {
         return Err("no triangles".into());
     }
     Ok(out)
+}
+
+/// `model` with its triangles collapsed to about `budget`, each texture
+/// layer to its share, so a small part such as a bush's flowers keeps
+/// its own few rather than melting into the rest.
+fn simplified(model: &Model, budget: usize) -> Model {
+    let total = model.indices.len() / 3;
+    let mut layers: Vec<u8> = model.vertices.iter().map(|v| v.layer).collect();
+    layers.sort_unstable();
+    layers.dedup();
+    let mut out = Model {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+    for layer in layers {
+        let part: Vec<u16> = model
+            .indices
+            .chunks_exact(3)
+            .filter(|t| model.vertices[usize::from(t[0])].layer == layer)
+            .flatten()
+            .copied()
+            .collect();
+        let share = (budget * part.len() / 3).div_ceil(total).max(1);
+        let simple = simplified_part(model, &part, share);
+        let base = out.vertices.len() as u16;
+        out.vertices.extend(simple.vertices);
+        out.indices.extend(simple.indices.iter().map(|&i| base + i));
+    }
+    out
+}
+
+/// The triangles `indices` of `model` collapsed to at most `budget`.
+fn simplified_part(model: &Model, indices: &[u16], budget: usize) -> Model {
+    let positions: Vec<[f32; 3]> = model.vertices.iter().map(|v| v.position).collect();
+    // Corners split for a face's own normal or texture are welded into
+    // one, so the simplifier sees a surface rather than loose triangles.
+    let mut copies: BTreeMap<[u32; 3], Vec<u16>> = BTreeMap::new();
+    for (i, p) in positions.iter().enumerate() {
+        copies
+            .entry(p.map(f32::to_bits))
+            .or_default()
+            .push(i as u16);
+    }
+    let weld = |i: u16| u32::from(copies[&positions[usize::from(i)].map(f32::to_bits)][0]);
+    let indices: Vec<u32> = indices.iter().map(|&i| weld(i)).collect();
+    let kept = meshopt::simplify_decoder(
+        &indices,
+        &positions,
+        budget * 3,
+        1.0,
+        meshopt::SimplifyOptions::None,
+        None,
+    );
+
+    // Each corner splits again into the copy that faces most nearly as its
+    // new triangle does, so facets stay crisp and keep their texture.
+    let mut remap: BTreeMap<u16, u16> = BTreeMap::new();
+    let mut out = Model {
+        vertices: Vec::new(),
+        indices: Vec::with_capacity(kept.len()),
+    };
+    for tri in kept.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(positions[tri[k] as usize]));
+        let face = (b - a).cross(c - a).normalize_or(Vec3::Y);
+        for &w in tri {
+            let copy = *copies[&positions[w as usize].map(f32::to_bits)]
+                .iter()
+                .max_by(|&&x, &&y| {
+                    let facing = |i: u16| {
+                        let n = model.vertices[usize::from(i)].normal;
+                        Vec3::new(n[0].into(), n[1].into(), n[2].into()).dot(face)
+                    };
+                    facing(x).total_cmp(&facing(y))
+                })
+                .expect("every corner has a copy");
+            let next = out.vertices.len() as u16;
+            let at = *remap.entry(copy).or_insert_with(|| {
+                out.vertices.push(model.vertices[usize::from(copy)]);
+                next
+            });
+            out.indices.push(at);
+        }
+    }
+    out
 }
 
 /// The bytes of an image stored in the GLB's binary chunk.

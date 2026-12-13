@@ -6,6 +6,7 @@
 //! room and keeps sending input. rAF only draws.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -28,6 +29,8 @@ pub type Shared = Rc<RefCell<Play>>;
 
 const TOAST_MS: f64 = 3000.0;
 const MAX_DPR: f64 = 2.0;
+/// How often the corner readout refreshes.
+const PERF_EVERY_MS: f64 = 250.0;
 
 pub fn now_ms() -> f64 {
     web_sys::window()
@@ -69,6 +72,8 @@ pub struct Ui {
     pub sound: RwSignal<bool>,
     pub music: RwSignal<bool>,
     pub minimap: RwSignal<Option<Minimap>>,
+    /// Frames a second and triangles a frame, for the corner readout.
+    pub perf: RwSignal<String>,
 }
 
 impl Ui {
@@ -87,6 +92,7 @@ impl Ui {
             sound: RwSignal::new(true),
             music: RwSignal::new(true),
             minimap: RwSignal::new(None),
+            perf: RwSignal::new(String::new()),
         }
     }
 }
@@ -126,6 +132,25 @@ pub struct Play {
     ears: Ears,
     /// Left the running round: shown the lobby until the next round starts.
     pub benched: bool,
+    perf: Perf,
+}
+
+/// The draws of the last second, for the corner readout.
+#[derive(Debug)]
+struct Perf {
+    frames: VecDeque<f64>,
+    triangles: u64,
+    shown_at: f64,
+}
+
+impl Perf {
+    fn drew(&mut self, gpu: &lightrender::Gpu, now: f64) {
+        self.triangles = gpu.triangles();
+        self.frames.push_back(now);
+        while self.frames.front().is_some_and(|t| now - t > 1000.0) {
+            self.frames.pop_front();
+        }
+    }
 }
 
 impl Play {
@@ -151,6 +176,11 @@ impl Play {
             audio: Audio::new(),
             ears: Ears::default(),
             benched: false,
+            perf: Perf {
+                frames: VecDeque::new(),
+                triangles: 0,
+                shown_at: f64::NEG_INFINITY,
+            },
         }
     }
 
@@ -268,6 +298,7 @@ impl Play {
                 .get_or_insert_with(|| game::World::generate(draw::BACKDROP_SEED));
             let (cam, scene) = draw::backdrop(world, now, &mut self.gaits);
             gpu.draw(&cam.view(aspect), &scene.draw());
+            self.perf.drew(gpu, now);
             return;
         };
         if view.blind() {
@@ -293,6 +324,7 @@ impl Play {
         let (camera, scene) = draw::shot(world, &avatars, &cam, zoom, own, aspect, &self.gaits);
         let scene = scene.with_reach(view.tuning.catch_dist);
         gpu.draw(&camera, &scene.draw());
+        self.perf.drew(gpu, now);
     }
 
     fn fit_canvas(&mut self) {
@@ -365,10 +397,24 @@ pub fn leave_room(sh: &Shared) {
     }
 }
 
+/// `fps` frames a second, drawing `triangles` each, as the corner shows it.
+fn perf_line(fps: usize, triangles: u64) -> String {
+    let tris = match triangles {
+        0..1_000 => triangles.to_string(),
+        1_000..1_000_000 => format!("{:.1}k", triangles as f64 / 1e3),
+        _ => format!("{:.2}M", triangles as f64 / 1e6),
+    };
+    format!("{fps} fps · {tris} triangles")
+}
+
 /// Copies app state into the chrome's signals. Call with no borrow held.
 pub fn sync(sh: &Shared) {
     let now = now_ms();
     let mut p = sh.borrow_mut();
+    let perf = (now - p.perf.shown_at >= PERF_EVERY_MS).then(|| {
+        p.perf.shown_at = now;
+        perf_line(p.perf.frames.len(), p.perf.triangles)
+    });
     p.toasts.retain(|t| t.until_ms > now);
     let ui = p.ui;
     let toasts = p.toasts.clone();
@@ -424,6 +470,9 @@ pub fn sync(sh: &Shared) {
     set(ui.sound, sound);
     set(ui.music, music);
     set(ui.benched, benched);
+    if let Some(perf) = perf {
+        set(ui.perf, perf);
+    }
 }
 
 /// Opens a socket to the room and keeps reopening it with backoff.
