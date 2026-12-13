@@ -58,6 +58,8 @@ impl Stride {
 pub const RISE: f32 = 7.0;
 /// And sinks no faster than this when it is let go.
 pub const GLIDE: f32 = 4.0;
+/// And drops this fast while dive is held.
+pub const DIVE: f32 = 14.0;
 /// Feet never fly higher than this: above the mantel and the bookcase,
 /// below the top of the tree.
 pub const FLY_TOP: f32 = 22.0;
@@ -86,7 +88,7 @@ pub fn step(body: Body, input: &Input, stride: Stride, world: &World) -> Body {
             pos = next;
         }
     }
-    let (y, vy) = vertical(pos, body.y, body.vy, input.jump, stride.flies, world);
+    let (y, vy) = vertical(pos, body.y, body.vy, input, stride.flies, world);
     Body { pos, yaw, y, vy }
 }
 
@@ -105,8 +107,10 @@ fn over(s: &Solid, p: Vec2) -> bool {
     s.shape.distance(p) < RADIUS
 }
 
-/// `jump` asks for a jump this step, or for a flyer to climb.
-fn vertical(p: Vec2, y: f32, vy: f32, jump: bool, flies: bool, world: &World) -> (f32, f32) {
+/// `input.jump` asks for a jump this step, or for a flyer to climb, and
+/// `input.dive` for a flyer to drop at `DIVE`.
+fn vertical(p: Vec2, y: f32, vy: f32, input: &Input, flies: bool, world: &World) -> (f32, f32) {
+    let jump = input.jump;
     let under = world.solids.iter().filter(|s| over(s, p));
     let floor = under
         .clone()
@@ -119,6 +123,10 @@ fn vertical(p: Vec2, y: f32, vy: f32, jump: bool, flies: bool, world: &World) ->
         .fold(if flies { FLY_TOP } else { f32::INFINITY }, f32::min);
     if flies && jump && vy <= RISE {
         return ((y + RISE * DT).min(ceiling).max(floor), 0.0);
+    }
+    if flies && input.dive && y > floor {
+        let y = (y - DIVE * DT).max(floor);
+        return (y, if y > floor { -DIVE } else { 0.0 });
     }
     let mut vy = vy;
     if y <= floor + STANDING && vy <= 0.0 {
@@ -190,6 +198,7 @@ mod tests {
             mv,
             yaw,
             jump: false,
+            dive: false,
         }
     }
 
@@ -258,6 +267,31 @@ mod tests {
             body = step(body, &let_go, fly, &world);
         }
         assert_eq!(body.y, 0.0, "lands");
+    }
+
+    #[test]
+    fn a_diving_sleigh_drops_fast_and_lands_but_a_walker_ignores_dive() {
+        let world = World::open();
+        let fly = Stride::fly(SEEKER_SPEED);
+        let aloft = Body {
+            y: 10.0,
+            ..Body::default()
+        };
+        let dive = Input {
+            dive: true,
+            ..Input::default()
+        };
+        let dived = step(aloft, &dive, fly, &world);
+        assert!((aloft.y - dived.y - DIVE * DT).abs() < 1e-4, "{dived:?}");
+        let glided = step(aloft, &Input::default(), fly, &world);
+        assert!(dived.y < glided.y - 0.4, "faster than a glide");
+        let mut body = aloft;
+        for _ in 0..20 {
+            body = step(body, &dive, fly, &world);
+        }
+        assert_eq!((body.y, body.vy), (0.0, 0.0), "landed");
+        let walker = heights(Body::default(), &dive, 5, &world);
+        assert!(walker.iter().all(|b| b.y == 0.0));
     }
 
     #[test]
@@ -476,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn seeker_covers_exactly_1_1_times_the_hider_distance() {
+    fn seeker_covers_exactly_1_4_times_the_hider_distance() {
         let world = World::open();
         let input = walk(Vec2::new(1.0, 0.0), 0.0);
         let (mut h, mut s) = (Body::default(), Body::default());
@@ -485,8 +519,8 @@ mod tests {
             s = step(s, &input, Stride::walk(SEEKER_SPEED), &world);
         }
         assert!((h.pos.y - 4.0).abs() < 1e-4, "hider makes 4 u/s: {h:?}");
-        assert!((s.pos.y / h.pos.y - 1.1).abs() < 1e-5, "{s:?} vs {h:?}");
-        assert_eq!(SEEKER_SPEED / HIDER_SPEED, 1.1);
+        assert!((s.pos.y / h.pos.y - 1.4).abs() < 1e-5, "{s:?} vs {h:?}");
+        assert!((SEEKER_SPEED / HIDER_SPEED - 1.4).abs() < 1e-6);
     }
 
     #[test]

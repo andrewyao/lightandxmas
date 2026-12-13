@@ -18,7 +18,7 @@ use client::music::Mood;
 use client::sound::{self, Ears};
 use client::touch::Touches;
 use client::ui::{self, Camera, Hud, Screen};
-use game::{Event, LobbyConfig, Phase};
+use game::{Event, LobbyConfig, Phase, Replica};
 use leptos::prelude::*;
 use web_sys::HtmlCanvasElement;
 
@@ -41,6 +41,7 @@ pub fn now_ms() -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lobby {
     pub is_host: bool,
+    pub humans: u8,
     pub config: LobbyConfig,
     pub roster: Vec<String>,
     /// Why Start would be refused right now.
@@ -193,6 +194,13 @@ impl Play {
                 self.align = true;
                 None
             }
+            Ok(Got::Unavailable) => {
+                crate::collab::leave_notice(
+                    "That spot is no longer available. Choose another room or create one.",
+                );
+                crate::collab::go_home();
+                return true;
+            }
             Ok(Got::Full) => {
                 crate::collab::leave_notice(&format!(
                     "The server is running its limit of {} rooms, so #{} could not start. Join one below.",
@@ -269,15 +277,19 @@ impl Play {
             let Some(r) = self.session.replica_mut() else {
                 continue;
             };
+            let me = r.view(now).me;
             if self.align
-                && let Some(me) = r.view(now).me
+                && let Some(me) = me
             {
                 self.controls.set_yaw(me.body.yaw);
                 self.align = false;
             }
+            self.controls
+                .set_santa(me.is_some_and(|me| me.role == game::Role::Seeker));
             let (mv, yaw) = self.controls.intent();
             let jump = self.controls.take_jump();
-            if let Some(f) = r.input(mv, yaw, jump) {
+            let dive = self.controls.dive();
+            if let Some(f) = r.input(mv, yaw, jump, dive) {
                 self.session.send(&f);
             }
         }
@@ -322,7 +334,6 @@ impl Play {
         self.zoom = Some(zoom);
         let own = view.me.filter(|_| mode == Camera::Follow).map(|me| me.id);
         let (camera, scene) = draw::shot(world, &avatars, &cam, zoom, own, aspect, &self.gaits);
-        let scene = scene.with_reach(view.tuning.catch_dist);
         gpu.draw(&camera, &scene.draw());
         self.perf.drew(gpu, now);
     }
@@ -435,6 +446,7 @@ pub fn sync(sh: &Shared) {
             let view = r.view(now);
             let camera = camera.resolve(&view);
             let lobby = Lobby {
+                humans: ui::humans_here(view.roster),
                 is_host: view.host == Some(view.you),
                 config: view.config,
                 roster: view
@@ -519,10 +531,11 @@ fn lost(sh: &Shared) {
     set_timeout(move || connect(&sh), Duration::from_millis(u64::from(wait)));
 }
 
-/// Changes the name by reconnecting as the same player.
+/// Keep the current lobby mounted while the name changes.
 pub fn rename(sh: &Shared, name: String) {
-    sh.borrow_mut().session.name = name;
-    connect(sh);
+    let mut p = sh.borrow_mut();
+    p.session.send(&Replica::rename(&name));
+    p.session.name = name;
 }
 
 /// Draws every animation frame for the life of the page.

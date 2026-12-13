@@ -1,8 +1,8 @@
 //! The game's numbers, and who may move and catch.
 
 use crate::geom::{Vec2, Vec3, facing};
-use crate::model::{Body, Phase, Role, Status};
-use crate::physics::Stride;
+use crate::model::{Body, Input, Phase, Role, Status};
+use crate::physics::{self, Stride};
 use crate::world::{World, tree_slot};
 
 pub const TICK_HZ: u32 = 20;
@@ -11,7 +11,7 @@ pub const DT: f32 = 1.0 / TICK_HZ as f32;
 
 /// Speeds at even balance. Rules read `Tuning`.
 pub const HIDER_SPEED: f32 = 4.0;
-pub const SEEKER_SPEED: f32 = HIDER_SPEED * 1.1;
+pub const SEEKER_SPEED: f32 = HIDER_SPEED * 1.4;
 
 /// Horizontal centre-to-centre distance, strictly less than, at even
 /// balance. Rules read `Tuning::catch_dist`.
@@ -111,6 +111,24 @@ pub fn seekers(players: usize) -> usize {
 
 pub const PLAYERS_PER_SEEKER: usize = 6;
 
+/// `body` one step on under `input`: moving as `mobility` allows, held in
+/// place while frozen on the tree, or else only falling.
+pub fn advance(
+    phase: Phase,
+    role: Role,
+    status: Status,
+    tuning: Tuning,
+    body: Body,
+    input: &Input,
+    world: &World,
+) -> Body {
+    match mobility(phase, role, status, tuning) {
+        Some(stride) => physics::step(body, input, stride, world),
+        None if status == Status::Frozen => body,
+        None => physics::fall(body, world),
+    }
+}
+
 /// Where `body` sees from: chest height above its feet.
 pub fn eye(body: Body) -> Vec3 {
     Vec3::new(body.pos.x, body.y + EYE_Y, body.pos.y)
@@ -126,20 +144,24 @@ pub const THAW_DIST: f32 = 1.2;
 /// How long a thawed hider is safe from being tagged again.
 pub const THAW_GRACE_SECS: u32 = 3;
 
-/// The first slot under the tree that no frozen hider at `frozen` holds.
-pub fn free_slot(frozen: &[Vec2]) -> Vec2 {
+/// The first slot on the tree that no frozen hider in `frozen` hangs in.
+pub fn free_slot(frozen: &[Body]) -> Vec3 {
     (0..)
         .map(tree_slot)
-        .find(|&p| frozen.iter().all(|f| f.distance(p) > 0.1))
+        .find(|p| {
+            frozen.iter().all(|f| {
+                f.pos.distance(Vec2::new(p.x, p.z)) > 0.1 || (f.y - p.y).abs() > 0.1
+            })
+        })
         .expect("an endless run of slots has one free")
 }
 
-/// Standing at `slot` under the tree, facing out.
-pub fn under_tree(slot: Vec2) -> Body {
+/// Hanging still in `slot` on the tree, facing out.
+pub fn hung_on_tree(slot: Vec3) -> Body {
     Body {
-        pos: slot,
-        yaw: slot.x.atan2(slot.y),
-        y: 0.0,
+        pos: Vec2::new(slot.x, slot.z),
+        yaw: slot.x.atan2(slot.z),
+        y: slot.y,
         vy: 0.0,
     }
 }

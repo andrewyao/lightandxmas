@@ -1,10 +1,9 @@
 //! A frame of the game as the engine draws it: props and avatars as lit
-//! shapes, the seeker's catch wedge, frozen hiders in ice, and the
+//! shapes, frozen hiders in ice, and the
 //! living room's lamplight.
 //!
 //! `game::Vec2(x, y)` is world `(x, 0, y)`; both crates put yaw 0 on +Z.
 
-use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE};
 use game::{AvatarView, Body, PlayerId, Role, Status, Vec2, ViewState, World};
 use glam::Vec3;
 use lightrender::figure::{Character, Figure};
@@ -19,7 +18,6 @@ use crate::scenery;
 
 /// A frozen hider's colour, whoever it is.
 pub const ICE: [f32; 3] = [0.55, 0.85, 1.0];
-const WEDGE: [f32; 4] = [0.95, 0.05, 0.05, 0.8];
 const PAD: [f32; 3] = [0.25, 0.95, 1.0];
 /// Rings rise off each pad, this many at once, each over this long.
 const PAD_RINGS: usize = 3;
@@ -101,15 +99,6 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// Stretches every seeker's catch wedge to `catch_dist`, the round's
-    /// real reach under the lobby's balance.
-    pub fn with_reach(mut self, catch_dist: f32) -> Scene {
-        for w in self.wedges.iter_mut().filter(|w| w.color == WEDGE) {
-            w.radius = catch_dist;
-        }
-        self
-    }
-
     pub fn draw(&self) -> SceneDraw<'_> {
         SceneDraw {
             instances: &self.instances,
@@ -130,8 +119,7 @@ pub fn avatars(view: &ViewState<'_>) -> Vec<AvatarView> {
 }
 
 /// `world` with `avatars` standing in it, each mid-stride as `gaits` has
-/// it, except `hidden`'s figure, though a seeker's wedge still is drawn.
-/// Frozen hiders stand in ice, and only active seekers carry a wedge.
+/// it, except `hidden`'s figure. Frozen hiders stand in ice.
 pub fn scene(
     world: &World,
     avatars: &[AvatarView],
@@ -159,15 +147,6 @@ pub fn scene(
             figures.extend(d.figures);
             veils.extend(d.veils);
             wedges.extend(d.wedges);
-        }
-        if a.role == Role::Seeker && a.status == Status::Active {
-            wedges.push(Wedge {
-                center: feet + Vec3::Y * 0.02,
-                yaw: a.body.yaw,
-                half_angle: CATCH_HALF_ANGLE,
-                radius: CATCH_DIST,
-                color: WEDGE,
-            });
         }
     }
     Scene {
@@ -393,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn santa_rides_a_reindeer_sleigh_with_a_catch_wedge() {
+    fn santa_rides_a_reindeer_sleigh_and_casts_no_catch_wedge() {
         art::installed();
         art::installed();
         let world = World::open();
@@ -413,14 +392,7 @@ mod tests {
             "a red nose glows"
         );
 
-        let catch: Vec<&Wedge> = s.wedges.iter().filter(|w| w.color == WEDGE).collect();
-        assert_eq!(catch.len(), 1);
-        let w = catch[0];
-        assert_eq!(
-            (w.radius, w.half_angle, w.yaw),
-            (CATCH_DIST, CATCH_HALF_ANGLE, 0.5)
-        );
-        assert!(w.center.x == 2.0 && w.center.z == -1.0);
+        assert!(s.wedges.is_empty(), "no red scan area in front of Santa");
     }
 
     #[test]
@@ -439,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn frozen_hiders_stand_in_ice_and_carry_no_wedge() {
+    fn frozen_hiders_stand_in_ice() {
         art::installed();
         art::installed();
         let world = World::open();
@@ -448,7 +420,6 @@ mod tests {
         assert_eq!(s.figures.len(), 1);
         assert_ne!(s.figures[0].paint.top, costume_green());
         assert!(!s.veils.is_empty(), "in a shell of ice");
-        assert!(s.wedges.iter().all(|w| w.color != WEDGE));
     }
 
     /// The id that hides as an elf.
@@ -462,19 +433,6 @@ mod tests {
     }
 
     #[test]
-    fn the_catch_wedge_reaches_as_far_as_the_balance_lets_seekers_catch() {
-        art::installed();
-        art::installed();
-        let world = World::open();
-        let seeker = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
-        let s = scene(&world, &[seeker], None, &Gaits::default()).with_reach(2.4);
-        let radii: Vec<f32> = s.wedges.iter().map(|w| w.radius).collect();
-        let rings = s.wedges.iter().filter(|w| w.color != WEDGE).count();
-        assert_eq!(radii.iter().filter(|&&r| r == 2.4).count(), 1, "{radii:?}");
-        assert_eq!(rings + 1, s.wedges.len(), "pad rings keep their size");
-    }
-
-    #[test]
     fn a_jumping_avatar_is_drawn_and_followed_at_its_height() {
         art::installed();
         art::installed();
@@ -483,7 +441,6 @@ mod tests {
         a.body.y = 2.0;
         let s = scene(&world, &[a], None, &Gaits::default());
         assert!(s.figures.iter().all(|f| f.feet.y >= 2.0), "drawn at y = 2");
-        assert!((s.wedges[0].center.y - 2.02).abs() < 1e-5, "wedge too");
         let cam = follow(a.body, 0.0);
         assert_eq!(cam.target.y, 2.0);
     }
@@ -568,7 +525,6 @@ mod tests {
                 &Gaits::default(),
             );
             assert!(view.eye.z > -gap, "gap {gap}: eye {} in the wall", view.eye);
-            assert_eq!(scene.wedges.len(), 1, "gap {gap}: your wedge still shows");
             if let Some(size) = head_size(&view, &scene) {
                 assert!(size < 0.1, "gap {gap}: head is {size} of the screen");
                 drawn_at.push(gap);

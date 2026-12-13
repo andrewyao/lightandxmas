@@ -10,7 +10,7 @@ use crate::rng::Rng;
 use crate::rules::{CATCH_HEIGHT, DT, TICK_HZ, Tuning, in_sight};
 use crate::world::PAD_RADIUS;
 use crate::world::nav::NavGrid;
-use crate::world::{Solid, World, tree_slot};
+use crate::world::{HANG_COLUMNS, Solid, World, tree_slot};
 
 /// How far a hider goes to thaw a frozen teammate.
 const RESCUE_DIST: f32 = 30.0;
@@ -462,7 +462,10 @@ impl Brain {
                     self.path = match *hunt {
                         Some(h) => sweep(s, h.near, rng),
                         None if jailed && rng.chance(skill.guard) => {
-                            sweep(s, tree_slot(rng.below(16)) * 2.5, rng)
+                            {
+                            let p = tree_slot(rng.below(HANG_COLUMNS));
+                            sweep(s, Vec2::new(p.x, p.z) * 1.6, rng)
+                        }
                         }
                         None => explore(s, visited, skill, rng),
                     }
@@ -587,6 +590,7 @@ fn still(yaw: f32) -> Input {
         mv: Vec2::ZERO,
         yaw,
         jump: false,
+        dive: false,
     }
 }
 
@@ -596,6 +600,7 @@ fn toward(from: Vec2, to: Vec2) -> Input {
         mv: Vec2::new(1.0, 0.0),
         yaw: yaw_toward(to - from),
         jump: false,
+        dive: false,
     }
 }
 
@@ -937,6 +942,10 @@ mod tests {
         assert_eq!(notices(Difficulty::Easy, 6.0), Some(12), "a beat late");
     }
 
+    /// The pursuit routes are laid out for a seeker a tenth faster than the
+    /// hider, so they test a bot's memory and cut-offs, not its speed.
+    const CHASE_SPEED: f32 = crate::rules::HIDER_SPEED * 1.1;
+
     /// Runs a bot seeker at `level` after a hider walking `route` at hider
     /// speed, then standing at its end. The tick of the catch, if any.
     fn pursue(
@@ -971,7 +980,7 @@ mod tests {
             seeker.body = physics::step(
                 seeker.body,
                 &input,
-                physics::Stride::walk(SEEKER_SPEED),
+                physics::Stride::walk(CHASE_SPEED),
                 world,
             );
             can_catch(seeker.body, hider.body, world, Tuning::default())

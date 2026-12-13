@@ -38,4 +38,4 @@ pub use model::{
 };
 pub use replica::{AvatarView, Event, Replica, ViewState};
 pub use wire::{Frame, WireError};
-pub use world::{Material, Pad, Prop, Shape, Solid, World};
+pub use world::{Material, Pad, Prop, Shape, Solid, World, tree_slot};

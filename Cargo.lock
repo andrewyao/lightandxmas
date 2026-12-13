@@ -1576,7 +1576,6 @@ dependencies = [
 [[package]]
 name = "lightrooms"
 version = "0.0.0"
-source = "git+https://github.com/andrewyao/lightrender?rev=3b9f0c49e62063ee0b7feb5a746ff7066b1ffef6#3b9f0c49e62063ee0b7feb5a746ff7066b1ffef6"
 dependencies = [
  "axum",
  "futures",

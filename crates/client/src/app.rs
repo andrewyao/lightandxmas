@@ -171,8 +171,14 @@ fn jump_button(sv: Sv, e: &PointerEvent, down: bool) {
     sv.with_value(|sh| sh.borrow_mut().controls.jump(down));
 }
 
-/// The home page for an empty URL hash, else the room it names. Changing
-/// the hash reloads the page, so each page load shows one of them.
+#[derive(Clone)]
+struct Entry {
+    room: String,
+    name: String,
+    create: bool,
+}
+
+/// Shared URLs open the guest form unless this tab can resume a seat.
 #[component]
 pub fn App() -> impl IntoView {
     let hash = web_sys::window()
@@ -184,9 +190,20 @@ pub fn App() -> impl IntoView {
         }
     });
     on_cleanup(move || hash_change.remove());
-    match rooms::room_from_hash(&hash) {
-        None => view! { <Home/> }.into_any(),
-        Some(room) => view! { <RoomView room/> }.into_any(),
+    let target = rooms::room_from_hash(&hash);
+    let entered = RwSignal::new(
+        target
+            .clone()
+            .filter(|r| collab::has_resume(r))
+            .map(|room| Entry {
+                room,
+                name: load_name(),
+                create: false,
+            }),
+    );
+    move || match entered.get() {
+        None => view! { <Home target=target.clone() entered/> }.into_any(),
+        Some(entry) => view! { <RoomView entry/> }.into_any(),
     }
 }
 
@@ -213,19 +230,23 @@ fn go_to(room: &str) {
     }
 }
 
-/// Every running room, to join, and a box to start a new one.
+/// Browsing a room does not open its game socket or reserve a seat.
 #[component]
-fn Home() -> impl IntoView {
-    let name = RwSignal::new(load_name());
+fn Home(target: Option<String>, entered: RwSignal<Option<Entry>>) -> impl IntoView {
     let listing = RwSignal::new(None::<Listing>);
-    let unreachable = RwSignal::new(false);
-    let draft = RwSignal::new(String::new());
-    let refused = RwSignal::new(collab::take_notice());
+    let notice = RwSignal::new(collab::take_notice());
+    let pending = RwSignal::new(false);
     let refresh = move || {
+        if pending.get_untracked() {
+            return;
+        }
+        pending.set(true);
         spawn_local(async move {
             let got = fetch_listing().await;
-            unreachable.set(got.is_none());
-            if got.is_some() {
+            if pending.try_set(false).is_some() {
+                return;
+            }
+            if listing.get_untracked() != got {
                 listing.set(got);
             }
         });
@@ -234,122 +255,120 @@ fn Home() -> impl IntoView {
     if let Ok(poll) = set_interval_with_handle(refresh, LIST_EVERY) {
         on_cleanup(move || poll.clear());
     }
-    let full = move || listing.get().is_some_and(|l| l.full);
-    let create = move || {
-        let typed = rooms::clean_room(&draft.get_untracked());
-        let room = if typed.is_empty() {
-            rooms::random_room((js_sys::Math::random() * 10_000.0) as u32)
+    let status = move || {
+        if pending.get() {
+            "Finding rooms…"
         } else {
-            typed
-        };
-        let Some(l) = listing.get_untracked() else {
-            go_to(&room);
-            return;
-        };
-        match rooms::create_blocked(&l, &room) {
-            Some(why) => refused.set(Some(why)),
-            None => go_to(&room),
+            "Cannot reach the server. Retrying…"
         }
     };
-
+    if let Some(room) = target {
+        let title = rooms::title(&room);
+        let name = RwSignal::new(load_name());
+        let room = StoredValue::new(room);
+        let summary = move || {
+            listing
+                .get()?
+                .rooms
+                .into_iter()
+                .find(|r| r.name == room.get_value())
+                .map(|r| r.summary)
+        };
+        let disabled = move || {
+            name.get().trim().is_empty()
+                || summary().is_none_or(|s| rooms::unavailable(&s).is_some())
+        };
+        return view! {
+            <main class="app home">
+                <form class="card lobby join-panel" data-testid="join-panel" on:submit=move |e| {
+                    e.prevent_default();
+                    if !disabled() {
+                        let name = name.get_untracked().trim().to_owned();
+                        save_name(&name);
+                        entered.set(Some(Entry { room: room.get_value(), name, create: false }));
+                    }
+                }>
+                    <p class="eyebrow">"Join a game"</p>
+                    <h1>{title}</h1>
+                    <p class="availability" aria-live="polite">{move || match summary() {
+                        Some(s) => format!("{} · {}",rooms::occupancy(&s),rooms::unavailable(&s).unwrap_or("Open")),
+                        None if listing.get().is_none() => status().into(),
+                        None => "Room no longer available".into(),
+                    }}</p>
+                    <label class="row player-name">
+                        <span class="label">"Name"</span>
+                        <input data-testid="name" maxlength="24" required prop:value=move || name.get()
+                            on:input=move |e| name.set(event_target_value(&e))/>
+                    </label>
+                    <button class="start" data-testid="join" disabled=disabled>"Join"</button>
+                    <button class="quiet" type="button" on:click=move |_| collab::go_home()>"Back to rooms"</button>
+                </form>
+            </main>
+        }.into_any();
+    }
+    let next = move || listing.get().and_then(|l| rooms::next_room(&l));
+    let create = move |_| {
+        let Some(room) = next() else { return };
+        // Push the normal shareable URL without reloading or putting create intent in it.
+        if web_sys::window()
+            .and_then(|w| w.history().ok())
+            .is_some_and(|h| {
+                h.push_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("#{room}")))
+                    .is_ok()
+            })
+        {
+            entered.set(Some(Entry {
+                room,
+                name: load_name(),
+                create: true,
+            }));
+        } else {
+            notice.set(Some("Could not open the room. Please try again.".into()));
+        }
+    };
     view! {
         <main class="app home">
-            <section class="card lobby" data-testid="home">
-                <h1>"lightandxmas"</h1>
-                <label class="row">
-                    <span class="label">"Your name"</span>
-                    <input
-                        data-testid="name"
-                        maxlength="24"
-                        prop:value=move || name.get()
-                        on:change=move |e| {
-                            let n = event_target_value(&e).trim().to_owned();
-                            save_name(&n);
-                            name.set(n);
-                        }
-                    />
-                </label>
-                <h2>"New room"</h2>
-                <form
-                    class="row"
-                    on:submit=move |e: ev::SubmitEvent| {
-                        e.prevent_default();
-                        create();
-                    }
-                >
-                    <input
-                        data-testid="new-room"
-                        maxlength="64"
-                        placeholder="room name (optional)"
-                        prop:value=move || draft.get()
-                        on:input=move |e| draft.set(event_target_value(&e))
-                    />
-                    <button type="submit" data-testid="create" disabled=full>
-                        "Create"
+            <section class="card lobby browser" data-testid="home">
+                <p class="eyebrow">"Light and Christmas"</p>
+                <h1>"Choose a room"</h1>
+                <p class="availability" data-testid="room-count">{move || match listing.get() {
+                    None => status().to_owned(),
+                    Some(l) if l.full => "Room limit reached. Join an open game.".into(),
+                    Some(l) if l.rooms.is_empty() => "No rooms yet. Create the first one!".into(),
+                    Some(l) => format!("{} open · {} total", l.rooms.iter().filter(|r| rooms::unavailable(&r.summary).is_none()).count(),l.rooms.len())
+                }}</p>
+                <p class="refused" role="status" data-testid="home-refused">{move || notice.get()}</p>
+                <div class="rooms" data-testid="rooms">
+                    <button class="tile create" aria-label="Create room" data-testid="create" disabled=move || next().is_none() on:click=create>
+                        <span aria-hidden="true">"+"</span>"New room"
                     </button>
-                </form>
-                <p class="refused" data-testid="home-refused">
-                    {move || {
-                        if full() && refused.get().is_none() {
-                            listing
-                                .get()
-                                .map(|l| {
-                                    format!(
-                                        "The server is running its limit of {} rooms. Join one below.",
-                                        l.max,
-                                    )
-                                })
-                        } else {
-                            refused.get()
+                    {move || listing.get().map(|l| l.rooms.into_iter().map(|r| {
+                        let state = rooms::unavailable(&r.summary);
+                        let title = rooms::title(&r.name);
+                        let slots = rooms::occupancy(&r.summary);
+                        view! {
+                            <button class="tile" disabled=state.is_some() on:click=move |_| go_to(&r.name)>
+                                <small>{state.unwrap_or("Open")}</small>
+                                <strong>{title}</strong>
+                                <span>{slots}</span>
+                                <span class="host">{r.summary.host.map(|h| format!("Host · {h}"))}</span>
+                            </button>
                         }
-                    }}
-                </p>
-                <h2 data-testid="room-count">
-                    {move || listing.get().map_or_else(|| "Rooms".into(), |l| rooms::count_line(&l))}
-                </h2>
-                <ul class="rooms" data-testid="rooms">
-                    {move || {
-                        let rooms = listing.get().map(|l| l.rooms).unwrap_or_default();
-                        if rooms.is_empty() {
-                            let text = if unreachable.get() {
-                                "Can't reach the server."
-                            } else {
-                                "No rooms yet. Create one."
-                            };
-                            return view! { <li class="note">{text}</li> }.into_any();
-                        }
-                        rooms
-                            .into_iter()
-                            .map(|r| {
-                                let line = rooms::room_line(&r);
-                                let href = format!("#{}", r.name);
-                                view! {
-                                    <li>
-                                        <span class="room-name">{format!("#{}", r.name)}</span>
-                                        <span class="note">{line}</span>
-                                        <a class="join" href=href data-testid="join">
-                                            "Join"
-                                        </a>
-                                    </li>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
-                    }}
-                </ul>
+                    }).collect_view())}
+                </div>
             </section>
         </main>
-    }
+    }.into_any()
 }
 
 /// One room: the canvas, the socket, and the room's chrome.
 #[component]
-fn RoomView(room: String) -> impl IntoView {
-    let name = load_name();
+fn RoomView(entry: Entry) -> impl IntoView {
+    let Entry { room, name, create } = entry;
     let ui = Ui::new(name.clone());
     let sh: Shared = Rc::new(RefCell::new(Play::new(
         ui,
-        Session::new(room.clone(), name),
+        Session::new(room.clone(), name, create),
     )));
     let sv: Sv = StoredValue::new_local(sh);
     let canvas = NodeRef::<html::Canvas>::new();
@@ -433,7 +452,7 @@ fn RoomView(room: String) -> impl IntoView {
         }
     });
 
-    let room_label = room.clone();
+    let room_label = rooms::title(&room);
     view! {
         <main class="app">
             <canvas
@@ -452,7 +471,7 @@ fn RoomView(room: String) -> impl IntoView {
                 Screen::Connecting => {
                     view! {
                         <section class="card center" data-testid="connecting">
-                            {format!("Connecting to #{room_label}…")}
+                            {format!("Connecting to {room_label}…")}
                         </section>
                     }
                         .into_any()
@@ -498,7 +517,7 @@ fn Stepper(
         <div class="stepper">
             <span class="label">{label}</span>
             <button
-                data-testid=format!("{testid}-minus")
+                aria-label=format!("Decrease {label}") data-testid=format!("{testid}-minus")
                 disabled=move || step(false).is_none()
                 on:click=move |_| {
                     if let Some(c) = step(false) {
@@ -510,7 +529,7 @@ fn Stepper(
             </button>
             <output data-testid=testid>{value}</output>
             <button
-                data-testid=format!("{testid}-plus")
+                aria-label=format!("Increase {label}") data-testid=format!("{testid}-plus")
                 disabled=move || step(true).is_none()
                 on:click=move |_| {
                     if let Some(c) = step(true) {
@@ -572,14 +591,14 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         {move || ui::balance_label(config.get().balance)}
                     </output>
                 </label>
-                <div class="row">
-                    <span class="label">"Bots"</span>
+                <div class="row difficulty">
+                    <span class="label">"Bot intelligence"</span>
                     {Difficulty::ALL
                         .into_iter()
                         .map(|k| {
                             view! {
                                 <button
-                                    class:on=move || config.get().bot_skill == k
+                                    aria-pressed=move || (config.get().bot_skill == k).to_string() class:on=move || config.get().bot_skill == k
                                     data-testid=format!("skill-{}", ui::skill_name(k).to_lowercase())
                                     title=ui::skill_note(k)
                                     on:click=move |_| {
@@ -595,47 +614,55 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 <p class="note" data-testid="skill-note">
                     {move || ui::skill_note(config.get().bot_skill)}
                 </p>
-                <label class="row">
-                    <span class="label">"Seed"</span>
-                    <input
-                        data-testid="seed"
-                        placeholder="random"
-                        prop:value=move || config.get().seed.map(|s| s.to_string()).unwrap_or_default()
-                        on:change=move |e| send.run(LobbyConfig { seed: number(&e), ..config.get() })
-                    />
-                </label>
-                <label class="row">
-                    <span class="label">"Hide (s)"</span>
-                    <input
-                        type="number"
-                        min="1"
-                        max="255"
-                        data-testid="hide-secs"
-                        prop:value=move || config.get().hide_secs.to_string()
-                        on:change=move |e| {
-                            if let Some(v) = number(&e) {
-                                let hide_secs = v.clamp(1, 255) as u8;
-                                send.run(LobbyConfig { hide_secs, ..config.get() });
+                <details><summary>"Advanced"</summary>
+                    <label class="row">
+                        <span class="label">"Seed"</span>
+                        <input
+                            data-testid="seed"
+                            placeholder="random"
+                            prop:value=move || config.get().seed.map(|s| s.to_string()).unwrap_or_default()
+                            on:change=move |e| send.run(LobbyConfig { seed: number(&e), ..config.get() })
+                        />
+                    </label>
+                    <label class="row">
+                        <span class="label">"Hide (s)"</span>
+                        <input
+                            type="number"
+                            min="1"
+                            max="255"
+                            data-testid="hide-secs"
+                            prop:value=move || config.get().hide_secs.to_string()
+                            on:change=move |e| {
+                                if let Some(v) = number(&e) {
+                                    let hide_secs = v.clamp(1, 255) as u8;
+                                    send.run(LobbyConfig { hide_secs, ..config.get() });
+                                }
                             }
-                        }
-                    />
-                </label>
-                <label class="row">
-                    <span class="label">"Seek (s)"</span>
-                    <input
-                        type="number"
-                        min="1"
-                        max="3600"
-                        data-testid="seek-secs"
-                        prop:value=move || config.get().seek_secs.to_string()
-                        on:change=move |e| {
-                            if let Some(v) = number(&e) {
-                                let seek_secs = v.clamp(1, 3600) as u16;
-                                send.run(LobbyConfig { seek_secs, ..config.get() });
+                        />
+                    </label>
+                    <label class="row">
+                        <span class="label">"Seek (s)"</span>
+                        <input
+                            type="number"
+                            min="1"
+                            max="3600"
+                            data-testid="seek-secs"
+                            prop:value=move || config.get().seek_secs.to_string()
+                            on:change=move |e| {
+                                if let Some(v) = number(&e) {
+                                    let seek_secs = v.clamp(1, 3600) as u16;
+                                    send.run(LobbyConfig { seek_secs, ..config.get() });
+                                }
                             }
-                        }
-                    />
-                </label>
+                        />
+                    </label>
+                </details>
+            </div>
+        }
+    };
+    let start = move || {
+        view! {
+            <div class="launch">
                 <button
                     class="start"
                     data-testid="start"
@@ -646,28 +673,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                     "Start"
                 </button>
                 <p class="note">{move || blocked().unwrap_or_default()}</p>
-                <p class="note pitch">
-                    "You're Santa. Fly your sleigh round the house and tag the gingerbread men, candy canes, ornaments, teddy bears, stockings, and elves. Each one you tag is frozen under the tree, but the others can sneak up and thaw it. Freeze them all before time runs out!"
-                </p>
             </div>
-        }
-    };
-    let read_only = move || {
-        let c = config.get();
-        let seed = c.seed.map_or_else(|| "random".into(), |s| s.to_string());
-        view! {
-            <p class="readonly" data-testid="config">
-                {format!(
-                    "{} humans, {} {} bots · hide {} s, seek {} s · balance {} · seed {seed}",
-                    c.humans,
-                    c.bots,
-                    ui::skill_name(c.bot_skill).to_lowercase(),
-                    c.hide_secs,
-                    c.seek_secs,
-                    ui::balance_label(c.balance),
-                )}
-            </p>
-            <p class="note">"Waiting for the host to start."</p>
         }
     };
     let benched = move || {
@@ -688,26 +694,27 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
 
     view! {
         <section class="card lobby" data-testid="lobby">
-            <h1>"lightandxmas"</h1>
-            <p class="room">
-                {format!("Room #{room}")}
-                <span class="share">{format!("Share {share}")}</span>
-            </p>
-            <label class="row">
-                <span class="label">"Your name"</span>
-                <input
-                    data-testid="name"
-                    maxlength="24"
-                    prop:value=move || ui.name.get()
-                    on:change=move |e| {
-                        let name = event_target_value(&e).trim().to_owned();
-                        save_name(&name);
-                        ui.name.set(name.clone());
-                        play::rename(&sv.get_value(), name);
-                    }
-                />
-            </label>
-            <h2>"Players"</h2>
+            <p class="eyebrow">{move || if is_host() { "Host a game" } else { "Game lobby" }}</p>
+            <h1>{rooms::title(&room)}</h1>
+            <Show when=move || is_host() && !ui.benched.get()>
+                <label class="row player-name">
+                    <span class="label">"Name"</span>
+                    <input
+                        data-testid="name"
+                        maxlength="24" placeholder="Your name"
+                        prop:value=move || ui.name.get()
+                        on:change=move |e| {
+                            let name = event_target_value(&e).trim().to_owned();
+                            save_name(&name);
+                            ui.name.set(name.clone());
+                            play::rename(&sv.get_value(), name);
+                        }
+                    />
+                </label>
+                {host_controls}
+            </Show>
+            <h2>"Players · "{move || ui.lobby.get().map(|l| format!("{} / {} humans", l.humans, config.get().humans))}</h2>
+
             <ul class="roster" data-testid="roster">
                 {move || {
                     ui.lobby
@@ -723,14 +730,15 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 if ui.benched.get() {
                     benched().into_any()
                 } else if is_host() {
-                    host_controls().into_any()
+                    start().into_any()
                 } else {
-                    read_only().into_any()
+                    view! { <p class="availability">"Waiting for the host to start…"</p> }.into_any()
                 }
             }}
             <p class="refused" data-testid="refused">{move || ui.refused.get()}</p>
-            <div class="row">
-                <button
+            <div class="room-footer">
+                <span class="share">{share}</span>
+                <button class="quiet"
                     data-testid="leave-room"
                     title="Leave this room for the room list"
                     on:click=move |_| play::leave_room(&sv.get_value())
@@ -852,9 +860,9 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                             })}
                         <p class="hint mouse-only">
                             {if seeker {
-                                "W/S or ↑/↓ to drive · A/D or ←/→ to turn · hold Space to fly, let go to glide · tag them all! · click to look with the mouse · M for music"
+                                "Your sleigh flies by itself! · A/D or ←/→ to steer · Space, W, or ↑ to fly up · S or ↓ to swoop down · tag them all! · M for music"
                             } else {
-                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · reach a frozen friend to thaw them · click to look with the mouse · M for music"
+                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · bounce on a pad by the tree to thaw a frozen friend · click to look with the mouse · M for music"
                             }}
                         </p>
                         <p class="hint touch-only">

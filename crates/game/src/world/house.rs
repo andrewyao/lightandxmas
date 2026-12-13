@@ -3,15 +3,18 @@
 //! square room and an avatar stands about 10 cm tall.
 //!
 //! The Christmas tree stands in the middle on its skirt, ringed by
-//! presents, and whatever Santa tags is set down frozen under its lowest
-//! boughs. Along the walls, in an order the seed shuffles, are a fireplace
+//! presents, and whatever Santa tags hangs frozen on its boughs like an
+//! ornament, over a ring of launch pads that throw a rescuer up to it. Along the walls, in an order the seed shuffles, are a fireplace
 //! with a mantel, a sofa with room to crawl under it, a bookcase whose
 //! shelves are a ladder of levels, and a window seat under a snowy
 //! window. Armchairs, a coffee table, a rocking horse, toy blocks, and
-//! sacks of gifts stand about the floor. Launch pads throw you onto the
+//! sacks of gifts stand about the floor, with a crèche and lambs, and
+//! Bible verses and pictures hang on the walls (`faith`). Launch pads throw you onto the
 //! high places, and a garland of lights runs round the top of the walls.
 
 use std::f32::consts::TAU;
+
+mod faith;
 
 use super::{Aabb2, Builder, Footprint, Material, Paint, Shape, Vec2, Vec3, paint};
 
@@ -110,23 +113,33 @@ const HANG_LOW: f32 = 4.5;
 const HANG_HIGH: f32 = 25.5;
 /// The skirt's radius, and the presents' ring outside it.
 const SKIRT_R: f32 = 9.5;
-/// Frozen things are set down this far from the tree's middle, under its
-/// lowest boughs.
-pub(crate) const SLOT_RING: f32 = 4.3;
+/// Frozen things hang in this many columns round the tree, each over a
+/// launch pad.
+pub const HANG_COLUMNS: usize = 16;
+/// Feet of the lowest hanging tier, and the rise from one tier to the next:
+/// more than twice `CATCH_HEIGHT`, so tiers are told apart.
+const HANG_LOW_TIER: f32 = 4.5;
+const HANG_TIER_RISE: f32 = 2.1;
+/// The tiers a column's pad throws a rescuer past.
+const HANG_TIERS: usize = 3;
 /// No furniture is placed nearer the middle than this.
 const CLEARING: f32 = 15.0;
 
-/// Where the `i`th frozen thing is set down: round the tree's middle at
-/// `SLOT_RING`, the first sixteen evenly, then a second ring between them.
-pub fn tree_slot(i: usize) -> Vec2 {
-    let ring = i / TREE_SLOTS;
-    let k = (i % TREE_SLOTS) as f32 + 0.5 * ring as f32;
-    let a = k / TREE_SLOTS as f32 * TAU;
-    Vec2::new(a.cos(), a.sin()) * (SLOT_RING + ring as f32 * 0.6)
+/// Where the `i`th frozen thing hangs on the tree, its feet at `y`: the
+/// lowest tier round every column first, then the next tier up. A column
+/// hangs straight over its pad, among the baubles.
+pub fn tree_slot(i: usize) -> Vec3 {
+    let (column, tier) = (i % HANG_COLUMNS, i / HANG_COLUMNS);
+    let p = hang_column(column);
+    Vec3::new(p.x, HANG_LOW_TIER + tier as f32 * HANG_TIER_RISE, p.y)
 }
 
-/// Slots in one ring round the tree.
-pub const TREE_SLOTS: usize = 16;
+/// The ground under the `column`th column of hanging slots.
+fn hang_column(column: usize) -> Vec2 {
+    let a = column as f32 / HANG_COLUMNS as f32 * TAU;
+    let middle = HANG_LOW_TIER + (HANG_TIERS - 1) as f32 * HANG_TIER_RISE / 2.0;
+    Vec2::new(a.cos(), a.sin()) * (cone_at(middle) * 0.85)
+}
 
 pub(super) fn build(b: &mut Builder) {
     b.perimeter(WALL_HEIGHT, WALL);
@@ -163,6 +176,7 @@ pub(super) fn build(b: &mut Builder) {
 
     for turn in 0..4 {
         corner(&mut Kit { b, turn }, h);
+        faith::walls(&mut Kit { b, turn }, h);
     }
 
     let k = &mut Kit { b, turn: 0 };
@@ -175,6 +189,15 @@ pub(super) fn build(b: &mut Builder) {
     for _ in 0..k.b.count(1, 2) {
         if let Some(c) = k.scatter_clear(room, Vec2::new(7.0, 4.0), 2.0) {
             coffee_table(k, Aabb2::centered(c, Vec2::new(7.0, 4.0)));
+        }
+    }
+    if let Some(c) = k.scatter_clear(room, Vec2::new(7.0, 5.5), 2.0) {
+        faith::creche(k, c);
+    }
+    for _ in 0..k.b.count(2, 3) {
+        if let Some(c) = k.scatter_clear(room, Vec2::new(1.8, 1.4), 1.2) {
+            let face = if k.b.rng.chance(0.5) { 1.0 } else { -1.0 };
+            faith::lamb(k, c, face, false);
         }
     }
     for _ in 0..k.b.count(2, 3) {
@@ -348,6 +371,12 @@ fn tree(b: &mut Builder) {
             );
         }
     }
+    // A pad under each column of hanging slots throws a rescuer up past
+    // its top tier.
+    let top = HANG_LOW_TIER + (HANG_TIERS - 1) as f32 * HANG_TIER_RISE;
+    for column in 0..HANG_COLUMNS {
+        b.pad(hang_column(column), 0.0, top + 0.5);
+    }
     for size in [Vec3::new(1.0, 2.6, 1.0), Vec3::new(2.6, 1.0, 1.0)] {
         b.deco(
             Shape::Rounded,
@@ -371,13 +400,13 @@ fn cone_at(y: f32) -> f32 {
     BOUGH_SPREAD * (1.0 - t)
 }
 
-/// Wrapped boxes round the skirt, some stacked into stairs, with gaps
-/// between them to slip through to the tree.
+/// Wrapped boxes round the skirt, outside the ring of pads, some stacked
+/// into stairs, with gaps between them to slip through to the tree.
 fn presents(b: &mut Builder) {
     let n = 9;
     for i in 0..n {
         let a = (i as f32 + b.rng.range(-0.2, 0.2)) / n as f32 * TAU;
-        let r = SKIRT_R + b.rng.range(-0.5, 2.0);
+        let r = SKIRT_R + b.rng.range(0.5, 2.5);
         let c = Vec2::new(a.cos(), a.sin()) * r;
         let half = Vec2::new(b.rng.range(1.2, 2.2), b.rng.range(1.2, 2.2));
         let tall = b.rng.range(1.4, 3.4);

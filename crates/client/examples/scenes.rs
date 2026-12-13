@@ -1,7 +1,8 @@
 //! Renders the living room with a few avatars to PNGs, from above, from
 //! afar, and through Santa's follow camera on the ground and aloft; his
 //! sleigh up close, landed and flying; and every hider costume in a row,
-//! one frozen, up close and from behind one of them.
+//! one frozen, up close and from behind one of them; and frozen hiders
+//! hanging on the tree over its ring of pads.
 //!
 //! cargo run -p client --example scenes -- [out-dir]
 
@@ -74,6 +75,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let flying = draw::scene(&world, &avatars, None, &gaits);
     let view = follow(avatars[0].body);
     save(&mut off, &dir, "scene-house-flying-follow", &view, &flying)?;
+
+    let mut hung: Vec<AvatarView> = (0..20)
+        .map(|i| {
+            let mut a = avatar(10 + i, 0.0, 0.0, Role::Hider, Control::Bot);
+            a.body = game::rules::hung_on_tree(game::tree_slot(i as usize));
+            a.status = Status::Frozen;
+            a
+        })
+        .collect();
+    hung.push(avatars[0]);
+    let gaits = posed(&hung, &[]);
+    let scene = draw::scene(&world, &hung, None, &gaits);
+    for (name, yaw, pitch) in [("low", 0.4, 0.15), ("high", 2.0, 0.45)] {
+        let mut cam = OrbitCamera::new(Vec3::new(0.0, 6.0, 0.0));
+        cam.yaw = yaw;
+        cam.pitch = pitch;
+        cam.distance = 22.0;
+        let view = cam.view(off.aspect());
+        save(&mut off, &dir, &format!("scene-tree-{name}"), &view, &scene)?;
+    }
 
     for (name, yaw, close) in [
         ("side", 2.2, false),

@@ -409,6 +409,7 @@ fn a_seeker_who_resumes_within_grace_keeps_the_round_going() {
             mv: Vec2::new(1.0, 0.0),
             yaw: 0.0,
             jump: false,
+            dive: false,
         }),
     );
     net.tick();
@@ -508,6 +509,7 @@ fn walk(per_tick: u32) -> Vec<Vec2> {
                 mv: Vec2::new(1.0, 0.0),
                 yaw,
                 jump: false,
+                dive: false,
             };
             net.send(1, &ClientMsg::Input(input));
             next += 1;
@@ -579,6 +581,7 @@ fn oversized_moves_are_clamped_to_unit_speed() {
         mv: Vec2::new(30.0, 40.0),
         yaw: 1.0,
         jump: false,
+        dive: false,
     };
     net.send(1, &ClientMsg::Input(input));
     net.tick();
@@ -858,6 +861,16 @@ fn place(net: &mut Net, id: PlayerId, pos: Vec2) {
     };
 }
 
+/// `id` in the air at `at`, level with feet at `y`.
+fn place_up(net: &mut Net, id: PlayerId, at: Body) {
+    let a = round(net).avatars.get_mut(&id).expect("it plays");
+    a.state.body = Body {
+        pos: at.pos,
+        y: at.y,
+        ..Body::default()
+    };
+}
+
 fn thaws(msgs: &[ServerMsg]) -> Vec<(PlayerId, PlayerId)> {
     msgs.iter()
         .filter_map(|m| match m {
@@ -909,15 +922,22 @@ fn a_caught_hider_freezes_until_a_teammate_reaches_it() {
 
     place(&mut net, seeker, far);
     net.take(1);
-    let frozen_at = round(&mut net).avatars[&a].state.body.pos;
-    place(&mut net, b, frozen_at + Vec2::new(0.8, 0.0));
+    let frozen_at = round(&mut net).avatars[&a].state.body;
+    let beside = Body {
+        pos: frozen_at.pos + Vec2::new(0.8, 0.0),
+        ..frozen_at
+    };
+    place(&mut net, b, beside.pos);
+    net.tick();
+    assert_eq!(status(&net, a), Status::Frozen, "out of reach below it");
+    place_up(&mut net, b, beside);
     net.tick();
     assert_eq!(status(&net, a), Status::Active);
     assert_eq!(thaws(&net.take(1)), [(a, b)]);
 }
 
 #[test]
-fn a_tag_sets_the_hider_down_frozen_under_the_tree_in_the_next_free_slot() {
+fn a_tag_hangs_the_hider_frozen_on_the_tree_in_the_next_free_slot() {
     let (mut net, seeker, [a, b]) = three();
     let spot = open_spot(&mut net);
     place(&mut net, seeker, spot);
@@ -925,17 +945,56 @@ fn a_tag_sets_the_hider_down_frozen_under_the_tree_in_the_next_free_slot() {
     net.tick();
     let body = |net: &mut Net, id| round(net).avatars[&id].state.body;
     assert_eq!(status(&net, a), Status::Frozen);
-    assert_eq!(body(&mut net, a).pos, crate::world::tree_slot(0));
-    assert_eq!(body(&mut net, a).y, 0.0);
+    assert_eq!(body(&mut net, a), rules::hung_on_tree(crate::world::tree_slot(0)));
+    assert!(body(&mut net, a).y > 4.0, "up on the boughs");
+    for _ in 0..20 {
+        net.tick();
+    }
+    assert_eq!(
+        body(&mut net, a),
+        rules::hung_on_tree(crate::world::tree_slot(0)),
+        "it hangs there and does not fall"
+    );
 
     place(&mut net, b, spot + Vec2::new(0.0, 1.0));
     net.tick();
     assert_eq!(status(&net, b), Status::Frozen);
     assert_eq!(
-        body(&mut net, b).pos,
-        crate::world::tree_slot(1),
+        body(&mut net, b),
+        rules::hung_on_tree(crate::world::tree_slot(1)),
         "the first slot is taken"
     );
+}
+
+#[test]
+fn a_hider_rides_the_pad_under_a_frozen_one_up_and_thaws_it() {
+    let (mut net, seeker, [a, b]) = three();
+    let spot = open_spot(&mut net);
+    place(&mut net, seeker, spot);
+    place(&mut net, a, spot + Vec2::new(0.0, 1.0));
+    net.tick();
+    assert_eq!(status(&net, a), Status::Frozen);
+    let hung = round(&mut net).avatars[&a].state.body;
+    let far = far_from(&mut net, &[hung.pos, spot]);
+    place(&mut net, seeker, far);
+    let pad = round(&mut net)
+        .world
+        .pads
+        .iter()
+        .find(|d| d.y == 0.0 && d.center.distance(hung.pos) < 0.01)
+        .map(|d| d.center)
+        .expect("a pad right under the slot");
+    place(&mut net, b, pad);
+    let mut thawed = false;
+    for _ in 0..secs(2) {
+        net.tick();
+        if status(&net, a) == Status::Active {
+            thawed = true;
+            break;
+        }
+    }
+    assert!(thawed, "the pad throws b up past a");
+    assert_eq!(thaws(&net.take(1)), [(a, b)]);
 }
 
 #[test]
@@ -945,30 +1004,34 @@ fn a_thawed_hider_is_safe_from_santa_for_a_moment() {
     place(&mut net, seeker, spot);
     place(&mut net, a, spot + Vec2::new(0.0, 1.0));
     net.tick();
-    let at = round(&mut net).avatars[&a].state.body.pos;
+    let hung = round(&mut net).avatars[&a].state.body;
+    let at = hung.pos;
 
-    // Santa waits beside the tree, facing the frozen hider, when b
+    // Santa hovers beside the tree, facing the frozen hider, when b
     // thaws it.
     let r = round(&mut net);
     let guard = at - Vec2::new(0.0, 1.0);
     let body = |pos| Body {
         pos,
+        y: hung.y,
         ..Body::default()
     };
     assert!(can_catch(body(guard), body(at), &r.world, r.tuning));
-    place(&mut net, seeker, guard);
-    place(&mut net, b, at + Vec2::new(0.8, 0.0));
+    place_up(&mut net, seeker, body(guard));
+    place_up(&mut net, b, body(at + Vec2::new(0.8, 0.0)));
     net.tick();
     assert_eq!(status(&net, a), Status::Active, "thawed, and not tagged");
     // b stands in reach too, so keep it out of the way.
     let far = far_from(&mut net, &[at]);
     place(&mut net, b, far);
     for _ in 1..secs(rules::THAW_GRACE_SECS) {
-        place(&mut net, a, at);
+        place_up(&mut net, seeker, body(guard));
+        place_up(&mut net, a, body(at));
         net.tick();
         assert_eq!(status(&net, a), Status::Active, "still safe");
     }
-    place(&mut net, a, at);
+    place_up(&mut net, seeker, body(guard));
+    place_up(&mut net, a, body(at));
     net.tick();
     net.tick();
     assert_eq!(
@@ -1022,10 +1085,11 @@ fn bot_round(seed: u64, seeker: Difficulty, hider: Difficulty) -> (usize, usize)
     (r.frozen, r.hiders)
 }
 
-/// How a bot round went: hiders frozen at the end, hiders in all, and the
-/// seconds the seek lasted.
+/// How a bot round went: hiders frozen at the end, tags made, hiders in
+/// all, and the seconds the seek lasted.
 struct BotRound {
     frozen: usize,
+    tags: usize,
     hiders: usize,
     seek_secs: f32,
 }
@@ -1058,11 +1122,17 @@ fn timed_bot_round(
         a.driver = Driver::Bot(Box::new(Brain::new(role, level)));
     }
     net.tick_until(20 * 20, |p| matches!(p, Phase::Seeking { .. }));
-    let mut ticks = 0u32;
+    net.take(1);
+    let (mut ticks, mut tags) = (0u32, 0);
     while !matches!(net.room.phase(), Phase::Results { .. }) {
         assert!(ticks <= 20 * u32::from(seek_secs) + 20, "the seek ends");
         net.tick();
         ticks += 1;
+        let msgs = net.take(1);
+        tags += msgs
+            .iter()
+            .filter(|m| matches!(m, ServerMsg::Caught { .. }))
+            .count();
     }
     let frozen = net
         .room
@@ -1072,6 +1142,7 @@ fn timed_bot_round(
         .count();
     BotRound {
         frozen,
+        tags,
         hiders,
         seek_secs: ticks as f32 / 20.0,
     }
@@ -1141,11 +1212,15 @@ fn cleverer_bots_catch_more_and_hide_better() {
     let rate = |seeker, hider| catch_rate(0..4, seeker, hider);
     let (easy, extreme) = (rate(Easy, Easy), rate(Extreme, Easy));
     assert!(easy < extreme, "Santas: {easy} {extreme}");
-    let (plain, sly) = (rate(Medium, Easy), rate(Medium, Hard));
-    assert!(
-        sly < plain,
-        "hard hiders get caught at {sly}, easy ones at {plain}"
-    );
+    // Rescues on the tree's pads undo most tags, so how well hiders hide
+    // shows in how often they are tagged at all.
+    let tags = |hider| {
+        (0..4)
+            .map(|seed| timed_bot_round(seed, (Medium, hider), 5, 90).tags)
+            .sum::<usize>()
+    };
+    let (plain, sly) = (tags(Easy), tags(Hard));
+    assert!(sly < plain, "hard hiders tagged {sly} times, easy ones {plain}");
 }
 
 #[test]
@@ -1222,4 +1297,51 @@ fn sitting_out_in_the_lobby_is_refused() {
     net.join(1, None);
     net.send(1, &ClientMsg::SitOut);
     assert_eq!(refusals(&net.take(1)), [Refusal::NotInRound]);
+}
+
+#[test]
+fn numbered_room_reserves_human_seats_and_rejects_stale_requests() {
+    use crate::Replica;
+    let mut room = Room::new(42);
+    let rejected = |step: Step, conn| {
+        assert_eq!(step.close, [ConnId(conn)]);
+        assert_eq!(step.send.len(), 1);
+        assert!(rooms::is_unavailable(step.send[0].1.as_bytes()));
+    };
+    let create = Replica::create("Anna");
+    let join = Replica::join("Ben");
+    rejected(room.join(ConnId(2), join.as_bytes()).unwrap(), 2);
+    room.join(ConnId(1), create.as_bytes()).unwrap();
+    rejected(room.join(ConnId(2), create.as_bytes()).unwrap(), 2);
+    rejected(room.join(ConnId(2), join.as_bytes()).unwrap(), 2);
+    room.frame(ConnId(1), Replica::configure(config(2, 1)).as_bytes())
+        .unwrap();
+    assert_eq!(room.summary().capacity, 2);
+    room.join(ConnId(2), join.as_bytes()).unwrap();
+    rejected(room.join(ConnId(3), join.as_bytes()).unwrap(), 3);
+    let guest = room.roster()[1].id;
+    room.leave(ConnId(2));
+    rejected(room.join(ConnId(4), join.as_bytes()).unwrap(), 4);
+    room.join(ConnId(5), Replica::hello("Ben", Some(guest)).as_bytes())
+        .unwrap();
+    room.frame(ConnId(1), Replica::rename("Ada").as_bytes())
+        .unwrap();
+    assert_eq!(room.summary().host.as_deref(), Some("Ada"));
+    room.frame(ConnId(1), Replica::start().as_bytes()).unwrap();
+    room.frame(ConnId(5), Replica::leave().as_bytes()).unwrap();
+    assert_eq!(room.summary().stage, rooms::Stage::Playing);
+    rejected(room.join(ConnId(6), join.as_bytes()).unwrap(), 6);
+    assert_eq!(room.summary().players, 1);
+}
+
+#[test]
+fn santa_waits_three_seconds_by_default() {
+    let mut net = Net::new(5);
+    net.join(1, None);
+    net.send(1, &ClientMsg::Start);
+    for _ in 0..secs(3) {
+        assert!(matches!(net.room.phase(), Phase::Hiding { .. }));
+        net.tick();
+    }
+    assert!(matches!(net.room.phase(), Phase::Seeking { .. }));
 }

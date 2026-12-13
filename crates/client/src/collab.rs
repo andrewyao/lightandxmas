@@ -32,6 +32,7 @@ pub enum Got {
     Welcome,
     /// The server runs its limit of rooms and would not start this one.
     Full,
+    Unavailable,
     Event(Option<Event>),
 }
 
@@ -43,15 +44,25 @@ pub struct Session {
     replica: Option<Replica>,
     /// The player the next Hello asks to resume.
     resume: Option<PlayerId>,
+    create: bool,
     link: Link,
     /// Leaving the room for good: a closed socket is not reopened.
     pub leaving: bool,
 }
 
+pub fn has_resume(room: &str) -> bool {
+    Resume::new(APP, room).load().is_some()
+}
+
 impl Session {
-    pub fn new(room: String, name: String) -> Session {
+    pub fn new(room: String, name: String, create: bool) -> Session {
         Session {
-            resume: Resume::new(APP, &room).load().map(PlayerId),
+            create,
+            resume: if create {
+                None
+            } else {
+                Resume::new(APP, &room).load().map(PlayerId)
+            },
             room,
             name,
             replica: None,
@@ -75,18 +86,29 @@ impl Session {
 
     pub fn opened(&self) {
         if let Some(s) = self.link.socket() {
-            s.send(Replica::hello(&self.name, self.resume).as_bytes());
+            let frame = match self.resume {
+                Some(id) => Replica::hello(&self.name, Some(id)),
+                None if self.create => Replica::create(&self.name),
+                None => Replica::join(&self.name),
+            };
+            s.send(frame.as_bytes());
         }
     }
 
     pub fn receive(&mut self, bytes: &[u8], now_ms: f64) -> Result<Got, WireError> {
         match &mut self.replica {
+            None if game::rooms::is_unavailable(bytes) => {
+                self.leaving = true;
+                Resume::new(APP, &self.room).forget();
+                Ok(Got::Unavailable)
+            }
             None if game::rooms::is_full(bytes) => {
                 self.leaving = true;
                 Ok(Got::Full)
             }
             None => {
                 let r = Replica::new(bytes)?;
+                self.create = false;
                 self.resume = Some(r.you());
                 Resume::new(APP, &self.room).save(r.you().0);
                 self.replica = Some(r);

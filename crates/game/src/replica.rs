@@ -19,8 +19,7 @@ use crate::model::{
     AvatarState, Body, Control, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Status,
     Tick,
 };
-use crate::physics;
-use crate::rules::{TICK_HZ, Tuning, mobility};
+use crate::rules::{TICK_HZ, Tuning, advance};
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
 
@@ -137,6 +136,20 @@ impl Replica {
         })
     }
 
+    /// Claim an empty room or fail if another host got there first.
+    pub fn create(name: &str) -> Frame {
+        wire::frame(&ClientMsg::Create(name.into()))
+    }
+
+    /// Request a human seat in an existing room.
+    pub fn join(name: &str) -> Frame {
+        wire::frame(&ClientMsg::Join(name.into()))
+    }
+
+    pub fn rename(name: &str) -> Frame {
+        wire::frame(&ClientMsg::Rename(name.into()))
+    }
+
     pub fn configure(config: LobbyConfig) -> Frame {
         wire::frame(&ClientMsg::Configure(config))
     }
@@ -194,7 +207,9 @@ impl Replica {
     /// the render loop, so a throttled tab still tracks the room.
     pub fn receive(&mut self, bytes: &[u8], now_ms: f64) -> Result<Option<Event>, WireError> {
         Ok(match wire::decode_server(bytes)? {
-            ServerMsg::Welcome { .. } | ServerMsg::Full => return Err(WireError::Unexpected),
+            ServerMsg::Welcome { .. } | ServerMsg::Unavailable | ServerMsg::Full => {
+                return Err(WireError::Unexpected);
+            }
             ServerMsg::Roster {
                 host,
                 config,
@@ -244,10 +259,11 @@ impl Replica {
     }
 
     /// One client tick of intent: `mv.x` forward, `mv.y` strafe-right, both
-    /// clamped to unit length, and whether Jump was pressed. Moves the
+    /// clamped to unit length, whether Jump was pressed, and whether a
+    /// flyer dives. Moves the
     /// prediction and returns the frame to send, or `None` when you have no
     /// avatar.
-    pub fn input(&mut self, mv: Vec2, yaw: f32, jump: bool) -> Option<Frame> {
+    pub fn input(&mut self, mv: Vec2, yaw: f32, jump: bool, dive: bool) -> Option<Frame> {
         let me = self.predicted?;
         let world = &self.round.as_ref()?.world;
         let input = Input {
@@ -255,14 +271,14 @@ impl Replica {
             mv,
             yaw,
             jump,
+            dive,
         }
         .clamped();
         self.next_input += 1;
         let tuning = Tuning::new(self.config.balance);
-        let body = match mobility(self.phase, me.role, me.status, tuning) {
-            Some(stride) => physics::step(me.body, &input, stride, world),
-            None => physics::fall(me.body, world),
-        };
+        let body = advance(
+            self.phase, me.role, me.status, tuning, me.body, &input, world,
+        );
         self.predicted = Some(AvatarState { body, ..me });
         if self.pending.len() == MAX_PENDING {
             self.pending.pop_front();
@@ -284,12 +300,16 @@ impl Replica {
         };
         let mut body = server.body;
         let tuning = Tuning::new(self.config.balance);
-        let speed = mobility(self.phase, server.role, server.status, tuning);
         for input in &self.pending {
-            body = match speed {
-                Some(stride) => physics::step(body, input, stride, &round.world),
-                None => physics::fall(body, &round.world),
-            };
+            body = advance(
+                self.phase,
+                server.role,
+                server.status,
+                tuning,
+                body,
+                input,
+                &round.world,
+            );
         }
         self.predicted = Some(AvatarState { body, ..server });
     }

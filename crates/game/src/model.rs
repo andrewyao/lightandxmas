@@ -72,6 +72,8 @@ pub struct Input {
     pub yaw: f32,
     /// Jump if standing. Holding it hops again on landing.
     pub jump: bool,
+    /// A flyer drops fast instead of gliding. Walkers ignore it.
+    pub dive: bool,
 }
 
 impl Input {
@@ -150,7 +152,7 @@ impl Default for LobbyConfig {
             humans: 1,
             bots: 3,
             seed: None,
-            hide_secs: 15,
+            hide_secs: 3,
             seek_secs: 180,
             balance: 0,
             bot_skill: Difficulty::Medium,

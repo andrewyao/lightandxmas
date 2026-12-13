@@ -6,7 +6,7 @@
 
 mod house;
 
-pub use house::tree_slot;
+pub use house::{HANG_COLUMNS, tree_slot};
 pub(crate) mod nav;
 
 use serde::{Deserialize, Serialize};
@@ -519,6 +519,13 @@ mod tests {
     fn the_house_has_pads_that_reach_the_top_of_what_they_stand_by() {
         for seed in 0..6 {
             let w = World::generate(seed);
+            for i in 0..HANG_COLUMNS {
+                let p = tree_slot(i);
+                assert!(
+                    w.pads.iter().any(|d| d.center.distance(Vec2::new(p.x, p.z)) < 0.01),
+                    "{seed}: a pad under slot {i}"
+                );
+            }
             assert!(w.pads.len() >= 3, "{seed}: {} pads", w.pads.len());
             for d in &w.pads {
                 assert!(
@@ -530,6 +537,19 @@ mod tests {
                     d.center
                 );
                 let apex = d.y + d.boost * d.boost / (2.0 * crate::physics::GRAVITY);
+                let under_slots = (0..3 * HANG_COLUMNS)
+                    .map(tree_slot)
+                    .filter(|p| Vec2::new(p.x, p.z).distance(d.center) < 0.01)
+                    .collect::<Vec<_>>();
+                if !under_slots.is_empty() {
+                    // Round the tree: it throws a rescuer past every slot
+                    // it stands under.
+                    assert_eq!(under_slots.len(), 3, "{seed}: three tiers over it");
+                    for p in under_slots {
+                        assert!(apex > p.y, "{seed}: apex {apex} under slot {p:?}");
+                    }
+                    continue;
+                }
                 // What it stands by, short of a shelf it passes under.
                 let beside = w
                     .solids

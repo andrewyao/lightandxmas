@@ -16,6 +16,10 @@ pub fn is_full(bytes: &[u8]) -> bool {
     matches!(wire::decode::<ServerMsg>(bytes), Ok(ServerMsg::Full))
 }
 
+pub fn is_unavailable(bytes: &[u8]) -> bool {
+    matches!(wire::decode::<ServerMsg>(bytes), Ok(ServerMsg::Unavailable))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

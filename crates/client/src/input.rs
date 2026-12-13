@@ -2,6 +2,9 @@
 //! and A/D or Left/Right turn `yaw`, Space jumps, and a fixed 50 ms clock
 //! says how many ticks are due.
 //!
+//! Santa is simpler, for children: the sleigh always flies forward, A/D or
+//! Left/Right steer, Space, W, or Up climb, and S or Down drop fast.
+//!
 //! `mv.x` is forward and `mv.y` strafe-right, as `game::Input` reads them.
 
 use std::f32::consts::{PI, TAU};
@@ -62,9 +65,16 @@ pub struct Controls {
     /// When `spin` last ran.
     spun_ms: Option<f64>,
     script: Option<Script>,
+    /// Steering Santa's sleigh: see the module docs.
+    santa: bool,
 }
 
 impl Controls {
+    /// Whether the keys steer Santa's sleigh rather than walk.
+    pub fn set_santa(&mut self, santa: bool) {
+        self.santa = santa;
+    }
+
     pub fn key(&mut self, dir: Dir, down: bool) {
         self.held[dir as usize] = down;
     }
@@ -89,9 +99,15 @@ impl Controls {
         if let Some(s) = self.script {
             return s.jump;
         }
-        let jump = self.jump_held || self.jump_queued;
+        let climb = self.santa && self.held[Dir::Forward as usize];
+        let jump = self.jump_held || self.jump_queued || climb;
         self.jump_queued = false;
         jump
+    }
+
+    /// Whether Santa's sleigh dives this tick: S or Down is held.
+    pub fn dive(&self) -> bool {
+        self.script.is_none() && self.santa && self.held[Dir::Back as usize]
     }
 
     /// Turns by the held A/D or Left/Right keys for the time since the last
@@ -151,7 +167,8 @@ impl Controls {
     }
 
     /// This tick's `(mv, yaw)`: a script's, else the touch stick's, else the
-    /// keys'. The keys only move forward and back; A/D turn, by `spin`.
+    /// keys'. The keys only move forward and back, and Santa always
+    /// forward; A/D turn, by `spin`.
     pub fn intent(&self) -> (Vec2, f32) {
         if let Some(s) = self.script {
             return (s.mv, s.yaw);
@@ -159,7 +176,12 @@ impl Controls {
         if let Some(mv) = self.stick {
             return (mv, self.yaw);
         }
-        (Vec2::new(self.axis(Dir::Forward, Dir::Back), 0.0), self.yaw)
+        let ahead = if self.santa {
+            1.0
+        } else {
+            self.axis(Dir::Forward, Dir::Back)
+        };
+        (Vec2::new(ahead, 0.0), self.yaw)
     }
 }
 
@@ -211,6 +233,34 @@ mod tests {
         assert_eq!(Dir::of_code("KeyD"), Some(Dir::Right));
         assert_eq!(Dir::of_code("ArrowUp"), Some(Dir::Forward));
         assert_eq!(Dir::of_code("KeyQ"), None);
+    }
+
+    #[test]
+    fn santa_always_flies_forward_w_climbs_s_dives_and_a_d_still_steer() {
+        let mut c = Controls::default();
+        c.set_santa(true);
+        assert_eq!(c.intent().0, Vec2::new(1.0, 0.0), "no key needed to fly");
+        assert!(!c.take_jump() && !c.dive());
+        c.key(Dir::Forward, true);
+        assert_eq!(c.intent().0, Vec2::new(1.0, 0.0));
+        assert!(c.take_jump(), "W climbs like Space");
+        c.key(Dir::Forward, false);
+        c.key(Dir::Back, true);
+        assert_eq!(c.intent().0, Vec2::new(1.0, 0.0), "S does not reverse");
+        assert!(c.dive(), "S drops fast");
+        assert!(!c.take_jump());
+        c.key(Dir::Back, false);
+        c.key(Dir::Right, true);
+        c.spin(0.0);
+        c.spin(500.0);
+        assert!(c.intent().1 < 0.0, "D steers right");
+
+        c.set_santa(false);
+        c.release_keys();
+        assert_eq!(c.intent().0, Vec2::ZERO, "a hider stands until W");
+        c.key(Dir::Back, true);
+        assert!(!c.dive());
+        assert_eq!(c.intent().0, Vec2::new(-1.0, 0.0));
     }
 
     #[test]

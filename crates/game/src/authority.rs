@@ -18,12 +18,11 @@ use crate::model::{
     AvatarState, Body, ConnId, Control, Input, Link, LobbyConfig, Member, Phase, PlayerId, Refusal,
     Role, Seat, Status, Tick,
 };
-use crate::physics;
 use crate::rng::Rng;
 use crate::rooms;
 use crate::rules::{
     self as rules, GRACE_TICKS, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, THAW_GRACE_SECS, Tuning,
-    can_catch, can_thaw, free_slot, mobility, secs, under_tree, valid_balance,
+    advance, can_catch, can_thaw, free_slot, hung_on_tree, secs, valid_balance,
 };
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
@@ -169,6 +168,8 @@ pub struct Room {
     now: Tick,
     /// Never reused.
     next_id: u32,
+    numbered: bool,
+    initial_id: u32,
     config: LobbyConfig,
     host: Option<PlayerId>,
     humans: BTreeMap<PlayerId, Human>,
@@ -187,6 +188,9 @@ impl Room {
             rng: Rng::new(seed),
             now: Tick(0),
             next_id: 1,
+            numbered: false,
+            // Reused room numbers must not reclaim a previous host's tab.
+            initial_id: 1 + (seed as u32 & 0x7fff_ffff),
             config: LobbyConfig::default(),
             host: None,
             humans: BTreeMap::new(),
@@ -196,15 +200,36 @@ impl Room {
         }
     }
 
-    /// Handles a socket's first frame, which must be `Hello`. A `resume` of a
+    /// Create an empty room, request a seat, or resume via Hello. A resume of a
     /// known player reclaims it under the hello's name, and if that player
     /// still had a socket the step closes it.
     pub fn join(&mut self, conn: ConnId, hello: &[u8]) -> Result<Step, WireError> {
-        let ClientMsg::Hello { name, resume } = wire::decode(hello)? else {
-            return Err(WireError::Unexpected);
-        };
         let mut step = Step::default();
-        let resumed = resume.filter(|id| self.humans.contains_key(id));
+        let open = !self.is_empty()
+            && self.humans.len() < usize::from(self.config.humans)
+            && !matches!(self.phase(), Phase::Hiding { .. } | Phase::Seeking { .. });
+        let (name, resumed) = match wire::decode(hello)? {
+            ClientMsg::Create(name) if self.is_empty() => {
+                self.numbered = true;
+                self.next_id = self.initial_id;
+                (name, None)
+            }
+            ClientMsg::Join(name) if open => (name, None),
+            ClientMsg::Hello {
+                name,
+                resume: Some(id),
+            } if self.humans.contains_key(&id) => (name, Some(id)),
+            // Existing unnumbered clients use Hello for both creation and spectating.
+            ClientMsg::Hello { name, resume: None } if !self.numbered => (name, None),
+            ClientMsg::Create(_) | ClientMsg::Join(_) | ClientMsg::Hello { .. } => {
+                step.push(To::One(conn), &ServerMsg::Unavailable);
+                step.close.push(conn);
+                return Ok(step);
+            }
+            _ => return Err(WireError::Unexpected),
+        };
+        // Keep the fallback name short even when the room uses a random ID base.
+        let offset = self.id_offset();
         let you = match resumed {
             Some(id) => {
                 let human = self.humans.get_mut(&id).expect("checked above");
@@ -213,7 +238,7 @@ impl Room {
                     step.close.push(old);
                 }
                 human.presence = Presence::Connected(conn);
-                human.name = clean_name(&name, id);
+                human.name = clean_name(&name, id.0 - offset);
                 if let Some(inputs) = self.inputs_mut(id) {
                     inputs.restart();
                 }
@@ -221,7 +246,7 @@ impl Room {
             }
             None => {
                 let id = self.mint();
-                let name = clean_name(&name, id);
+                let name = clean_name(&name, id.0 - offset);
                 self.humans.insert(
                     id,
                     Human {
@@ -263,7 +288,14 @@ impl Room {
         let from = self.player_of(conn).ok_or(WireError::Unexpected)?;
         let mut step = Step::default();
         match wire::decode(bytes)? {
-            ClientMsg::Hello { .. } => return Err(WireError::Unexpected),
+            ClientMsg::Hello { .. } | ClientMsg::Create(_) | ClientMsg::Join(_) => {
+                return Err(WireError::Unexpected);
+            }
+            ClientMsg::Rename(name) => {
+                self.humans.get_mut(&from).expect("connected").name =
+                    clean_name(&name, from.0 - self.id_offset());
+                self.push_roster(&mut step);
+            }
             ClientMsg::Input(input) => {
                 if let Some(inputs) = self.inputs_mut(from) {
                     inputs.push(input.clamped());
@@ -369,6 +401,7 @@ impl Room {
     /// The room as the room list shows it.
     pub fn summary(&self) -> rooms::Summary {
         rooms::Summary {
+            capacity: self.config.humans,
             players: self.humans.len().min(u8::MAX as usize) as u8,
             host: self
                 .host
@@ -447,6 +480,14 @@ impl Room {
             }
         }
         out
+    }
+
+    fn id_offset(&self) -> u32 {
+        if self.numbered {
+            self.initial_id - 1
+        } else {
+            0
+        }
     }
 
     fn mint(&mut self) -> PlayerId {
@@ -737,7 +778,7 @@ impl Round {
     }
 
     /// Every active seeker tags the active hiders in its reach that are
-    /// not fresh from a thaw, and each is set down frozen under the tree.
+    /// not fresh from a thaw, and each hangs frozen on the tree.
     fn catch(&mut self, now: Tick, step: &mut Step) {
         let seekers: Vec<AvatarState> = self
             .avatars
@@ -745,11 +786,11 @@ impl Round {
             .map(|a| a.state)
             .filter(|s| s.role == Role::Seeker && s.status == Status::Active)
             .collect();
-        let mut frozen: Vec<Vec2> = self
+        let mut frozen: Vec<Body> = self
             .avatars
             .values()
             .filter(|a| a.state.status == Status::Frozen)
-            .map(|a| a.state.body.pos)
+            .map(|a| a.state.body)
             .collect();
         for a in self.avatars.values_mut() {
             if a.state.role != Role::Hider || a.state.status != Status::Active || now < a.safe_until
@@ -763,8 +804,8 @@ impl Round {
                 continue;
             };
             a.state.status = Status::Frozen;
-            a.state.body = under_tree(free_slot(&frozen));
-            frozen.push(a.state.body.pos);
+            a.state.body = hung_on_tree(free_slot(&frozen));
+            frozen.push(a.state.body);
             let msg = ServerMsg::Caught {
                 hider: a.state.id,
                 by: by.id,
@@ -807,10 +848,15 @@ impl Round {
                 }
             };
             let s = &mut a.state;
-            s.body = match mobility(phase, s.role, s.status, self.tuning) {
-                Some(stride) => physics::step(s.body, &input, stride, &self.world),
-                None => physics::fall(s.body, &self.world),
-            };
+            s.body = advance(
+                phase,
+                s.role,
+                s.status,
+                self.tuning,
+                s.body,
+                &input,
+                &self.world,
+            );
         }
         self.intel.extend(told);
         self.intel.retain(|_, (_, at)| at.plus(INTEL_TICKS) > now);
@@ -879,7 +925,7 @@ fn valid(c: &LobbyConfig) -> bool {
         && valid_balance(c.balance)
 }
 
-fn clean_name(raw: &str, id: PlayerId) -> String {
+fn clean_name(raw: &str, number: u32) -> String {
     let name: String = raw
         .trim()
         .chars()
@@ -887,7 +933,7 @@ fn clean_name(raw: &str, id: PlayerId) -> String {
         .take(MAX_NAME)
         .collect();
     if name.is_empty() {
-        format!("Player {}", id.0)
+        format!("Player {number}")
     } else {
         name
     }

@@ -64,6 +64,9 @@ pub(crate) enum ClientMsg {
     /// The player leaves the running round but stays in the room, and
     /// takes a seat again next round.
     SitOut,
+    Create(String),
+    Join(String),
+    Rename(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -116,6 +119,7 @@ pub(crate) enum ServerMsg {
     /// Sent instead of a welcome when the hello would start a room past
     /// `rooms::MAX_ROOMS`. The socket closes after it.
     Full,
+    Unavailable,
 }
 
 pub(crate) fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
@@ -171,6 +175,7 @@ mod tests {
             mv,
             yaw,
             jump: true,
+            dive: false,
         })
     }
 
