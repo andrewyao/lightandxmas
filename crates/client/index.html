@@ -41,7 +41,7 @@
       .hud { z-index: 1; }
       .app { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
       .touch-only { display: none; }
-      @media (pointer: coarse) {
+      @media (any-pointer: coarse) {
         .mouse-only { display: none; }
         .touch-only { display: block; }
       }
@@ -63,7 +63,7 @@
       .pad.lift span + span { border-top: 1px solid rgba(255, 255, 255, 0.3); }
       .pad.turn { right: 18px; flex-direction: row; }
       .pad.turn span + span { border-left: 1px solid rgba(255, 255, 255, 0.3); }
-      @media (pointer: coarse) {
+      @media (any-pointer: coarse) {
         .pad { display: flex; }
         .minimap { bottom: auto; top: 96px; width: 104px; height: 104px; }
         .hud { gap: 10px; padding: 6px 12px; font-size: 13px; }
