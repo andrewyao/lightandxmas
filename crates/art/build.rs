@@ -23,6 +23,10 @@ fn main() {
         ("FIGURES", figures),
         ("BEASTS", "beasts.bin"),
         ("PROPS", "props.bin"),
+        ("MUSIC_LOBBY", "music/lobby.mp3"),
+        ("MUSIC_HIDING", "music/hiding.mp3"),
+        ("MUSIC_SEEKING", "music/seeking.mp3"),
+        ("MUSIC_RESULTS", "music/results.mp3"),
     ] {
         let path = dir.join(file);
         println!("cargo::rerun-if-changed={}", path.display());

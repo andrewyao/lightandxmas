@@ -79,3 +79,23 @@ cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far crates/art/
 ```
 
 lightrender's `src/model.rs` describes the byte layout.
+
+## music/
+
+The recorded carols, one for each stretch of a round, by Kevin MacLeod
+(incompetech.com), licensed under Creative Commons Attribution 3.0
+(<https://creativecommons.org/licenses/by/3.0/>). The game credits him in
+the corner of the screen. Each was taken from Wikimedia Commons as Ogg
+Vorbis and converted to 128 kbps MP3 with its tags stripped, nothing else
+changed.
+
+| File | Recording | Commons file |
+|---|---|---|
+| `lobby.mp3` | Jingle Bells (90bpm) | `Jingle_Bells_(90bpm)_(Kevin_MacLeod)_(ISRC_USUAN1100187).oga` |
+| `hiding.mp3` | Jingle Bells (Calm) | `Jingle_Bells_(Calm)_(Kevin_MacLeod)_(ISRC_USUAN1100188).oga` |
+| `seeking.mp3` | We Wish You a Merry Christmas | `We_Wish_you_a_Merry_Christmas_(Kevin_MacLeod_)_(ISRC_USUAN1100369).oga` |
+| `results.mp3` | Silent Night | `Silent_Night_(Kevin_MacLeod)_(ISRC_USUAN1100075).oga` |
+
+Each Commons file is at `https://commons.wikimedia.org/wiki/File:` plus its
+name. The tense end of a chase plays `seeking.mp3` 15% faster.
+

@@ -68,7 +68,55 @@ impl Mood {
     pub fn bpm(self) -> f32 {
         self.arrangement().bpm
     }
+
+    /// The recording this mood plays, and how fast: the chase turns tense
+    /// by playing its own carol quicker, so it carries on from where it was.
+    pub fn track(self) -> (Track, f64) {
+        match self {
+            Mood::Lobby => (Track::Lobby, 1.0),
+            Mood::Hiding => (Track::Hiding, 1.0),
+            Mood::Seeking => (Track::Seeking, 1.0),
+            Mood::Tense => (Track::Seeking, TENSE_RATE),
+            Mood::Results => (Track::Results, 1.0),
+        }
+    }
 }
+
+/// How much faster the chase's carol plays when it turns tense.
+pub const TENSE_RATE: f64 = 1.15;
+const _: () = assert!(TENSE_RATE > 1.05, "fast enough to hear");
+
+/// A recorded carol, looped while its moods last.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Track {
+    /// Jingle Bells, bouncy.
+    Lobby,
+    /// Jingle Bells, slow and hushed.
+    Hiding,
+    /// We Wish You a Merry Christmas, building as it goes.
+    Seeking,
+    /// Silent Night on the piano.
+    Results,
+}
+
+impl Track {
+    pub const ALL: [Track; 4] = [Track::Lobby, Track::Hiding, Track::Seeking, Track::Results];
+
+    /// Where the page streams it from.
+    pub fn url(self) -> &'static str {
+        match self {
+            Track::Lobby => art::MUSIC.lobby,
+            Track::Hiding => art::MUSIC.hiding,
+            Track::Seeking => art::MUSIC.seeking,
+            Track::Results => art::MUSIC.results,
+        }
+    }
+}
+
+/// Whose recordings the music is, as the corner credits them.
+pub const CREDIT: &str = "Music: Kevin MacLeod (incompetech.com), CC BY 3.0";
+/// The licence the credit names.
+pub const LICENCE_URL: &str = "https://creativecommons.org/licenses/by/3.0/";
 
 /// Waiting for a round: Deck the Halls, unhurried.
 const LOBBY: Arrangement = Arrangement {
@@ -238,5 +286,42 @@ mod tests {
             .map(|n| tones(&n, beat_s));
         let bar_s = BEATS_PER_BAR * beat_s;
         assert!(pad.is_some_and(|t| t.iter().all(|t| t.at_s + t.dur_s > bar_s)));
+    }
+
+    /// Every mood plays a recording; the tense chase keeps the chase's carol,
+    /// only quicker, and each recording is a versioned mp3 the page ships.
+    #[test]
+    fn every_mood_plays_a_shipped_recording_and_tension_speeds_the_chase() {
+        let moods = [
+            Mood::Lobby,
+            Mood::Hiding,
+            Mood::Seeking,
+            Mood::Tense,
+            Mood::Results,
+        ];
+        for m in moods {
+            let (track, rate) = m.track();
+            assert!(Track::ALL.contains(&track), "{m:?}");
+            assert!(rate >= 1.0, "{m:?} at {rate}");
+        }
+        assert_eq!(Mood::Tense.track(), (Track::Seeking, TENSE_RATE));
+        let heard: std::collections::BTreeSet<Track> = moods.iter().map(|m| m.track().0).collect();
+        assert_eq!(heard.len(), Track::ALL.len(), "no recording goes unplayed");
+        for t in Track::ALL {
+            let url = t.url();
+            assert!(
+                url.starts_with("assets/music/") && url.contains(".mp3?v="),
+                "{t:?}: {url}"
+            );
+            let file = url
+                .trim_start_matches("assets/")
+                .split('?')
+                .next()
+                .unwrap_or_default();
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../art/assets")
+                .join(file);
+            assert!(path.is_file(), "{t:?}: {}", path.display());
+        }
     }
 }

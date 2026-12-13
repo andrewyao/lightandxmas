@@ -27,6 +27,25 @@ pub const URLS: Files<&str> = Files {
     props: env!("LIGHTXMAS_URL_PROPS"),
 };
 
+/// The recorded carols, one for each stretch of a round.
+#[derive(Clone, Copy, Debug)]
+pub struct Music<T> {
+    pub lobby: T,
+    pub hiding: T,
+    pub seeking: T,
+    pub results: T,
+}
+
+/// Where the web client streams each recording, relative to the page:
+/// Kevin MacLeod's carols (incompetech.com), CC BY 3.0, as
+/// `assets/README.md` credits them.
+pub const MUSIC: Music<&str> = Music {
+    lobby: env!("LIGHTXMAS_URL_MUSIC_LOBBY"),
+    hiding: env!("LIGHTXMAS_URL_MUSIC_HIDING"),
+    seeking: env!("LIGHTXMAS_URL_MUSIC_SEEKING"),
+    results: env!("LIGHTXMAS_URL_MUSIC_RESULTS"),
+};
+
 /// The web client's downloads, in `ready`'s order.
 #[cfg(target_arch = "wasm32")]
 const ORDER: [&str; 3] = [URLS.figures, URLS.beasts, URLS.props];
