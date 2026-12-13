@@ -1,0 +1,12 @@
+target/
+dist/
+.DS_Store
+node_modules/
+.claude/
+.playwright-mcp/
+.tools/
+.wrangler/
+crates/cloudflare/build/
+crates/art/assets/elves.bin
+# `just link`'s local lightrender override.
+.cargo/config.toml

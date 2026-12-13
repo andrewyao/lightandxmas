@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/game", "crates/server", "crates/art", "crates/client", "crates/cloudflare"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# The shared renderer, room shells, geometry, and audio, at v0.7.0. `just link` builds against a sibling
+# checkout instead, for working on both at once.
+lightrender = { git = "https://github.com/andrewyao/lightrender", rev = "840e60eb67fe43d7790e0b2c1ba5062560b66a53" }
+lightrooms = { git = "https://github.com/andrewyao/lightrender", rev = "840e60eb67fe43d7790e0b2c1ba5062560b66a53" }
+lightmath = { git = "https://github.com/andrewyao/lightrender", rev = "840e60eb67fe43d7790e0b2c1ba5062560b66a53" }
+lightaudio = { git = "https://github.com/andrewyao/lightrender", rev = "840e60eb67fe43d7790e0b2c1ba5062560b66a53" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
