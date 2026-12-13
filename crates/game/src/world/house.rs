@@ -1,0 +1,956 @@
+//! A living room on Christmas Eve, seen by something the size of a toy:
+//! 10 u to the metre, like the kitchen, so a 120 u play area is a 12 m
+//! square room and an avatar stands about 10 cm tall.
+//!
+//! The Christmas tree stands in the middle on its skirt, ringed by
+//! presents, and whatever Santa tags is set down frozen under its lowest
+//! boughs. Along the walls, in an order the seed shuffles, are a fireplace
+//! with a mantel, a sofa with room to crawl under it, a bookcase whose
+//! shelves are a ladder of levels, and a window seat under a snowy
+//! window. Armchairs, a coffee table, a rocking horse, toy blocks, and
+//! sacks of gifts stand about the floor. Launch pads throw you onto the
+//! high places, and a garland of lights runs round the top of the walls.
+
+use std::f32::consts::TAU;
+
+use super::{Aabb2, Builder, Footprint, Material, Paint, Shape, Vec2, Vec3, paint};
+
+const WALL: Paint = paint([214, 196, 168], Material::Plaster);
+const PLANK: [Paint; 2] = [
+    paint([128, 84, 52], Material::Wood),
+    paint([112, 72, 44], Material::Wood),
+];
+const TRIM: Paint = paint([244, 238, 226], Material::Wood);
+const BRICK: Paint = paint([150, 62, 48], Material::Brick);
+const HEARTH: Paint = paint([92, 88, 86], Material::Stone);
+const SOOT: Paint = paint([26, 22, 22], Material::Plain);
+const LOG: Paint = paint([96, 60, 36], Material::Bark);
+const FIRE: [Paint; 2] = [
+    paint([255, 140, 40], Material::Glow),
+    paint([255, 210, 90], Material::Glow),
+];
+const DARK_WOOD: Paint = paint([84, 52, 34], Material::Wood);
+const SOFA: Paint = paint([150, 34, 40], Material::Fabric);
+const CUSHION: Paint = paint([232, 220, 196], Material::Fabric);
+const PLAID: Paint = paint([40, 96, 60], Material::Fabric);
+const NIGHT: Paint = paint([34, 52, 96], Material::Glow);
+const SNOW: Paint = paint([240, 246, 255], Material::Glow);
+const NEEDLES: [Paint; 2] = [
+    paint([30, 92, 52], Material::Foliage),
+    paint([24, 78, 44], Material::Foliage),
+];
+const BARK: Paint = paint([92, 62, 40], Material::Bark);
+const SKIRT: Paint = paint([176, 30, 40], Material::Fabric);
+const SKIRT_TRIM: Paint = paint([246, 244, 238], Material::Fabric);
+const STAR: Paint = paint([255, 214, 90], Material::Glow);
+const BULBS: [Paint; 5] = [
+    paint([255, 70, 60], Material::Glow),
+    paint([255, 196, 70], Material::Glow),
+    paint([90, 220, 110], Material::Glow),
+    paint([90, 150, 255], Material::Glow),
+    paint([255, 120, 220], Material::Glow),
+];
+const BAUBLES: [Paint; 4] = [
+    paint([200, 30, 40], Material::Metal),
+    paint([220, 180, 60], Material::Metal),
+    paint([40, 90, 180], Material::Metal),
+    paint([210, 210, 220], Material::Metal),
+];
+const WRAP: [Paint; 5] = [
+    paint([196, 36, 44], Material::Plain),
+    paint([36, 120, 64], Material::Plain),
+    paint([40, 90, 176], Material::Plain),
+    paint([236, 214, 120], Material::Plain),
+    paint([236, 236, 232], Material::Plain),
+];
+const RIBBON: [Paint; 3] = [
+    paint([250, 214, 80], Material::Fabric),
+    paint([220, 30, 40], Material::Fabric),
+    paint([250, 250, 250], Material::Fabric),
+];
+const BOOKS: [Paint; 4] = [
+    paint([150, 44, 40], Material::Fabric),
+    paint([44, 76, 128], Material::Fabric),
+    paint([210, 176, 90], Material::Fabric),
+    paint([50, 110, 70], Material::Fabric),
+];
+const TOY: [Paint; 4] = [
+    paint([220, 50, 50], Material::Wood),
+    paint([60, 120, 210], Material::Wood),
+    paint([250, 200, 60], Material::Wood),
+    paint([70, 170, 90], Material::Wood),
+];
+const SACK: Paint = paint([176, 140, 96], Material::Fabric);
+
+pub(crate) const WALL_HEIGHT: f32 = 40.0;
+/// The mantel shelf's top.
+pub(crate) const MANTEL: f32 = 12.0;
+/// The bookcase's shelves, from the lowest; the last is its top.
+pub(crate) const SHELVES: [f32; 3] = [6.0, 12.0, 18.0];
+const SHELF_THICK: f32 = 0.4;
+/// The sofa's seat and the top of its back.
+const SEAT: f32 = 4.2;
+const SOFA_BACK: f32 = 9.5;
+/// The gap under the sofa and the armchairs: room to crawl.
+const LEGS: f32 = 1.3;
+const COFFEE_TABLE: f32 = 5.5;
+const WINDOW_SEAT: f32 = 5.0;
+
+/// The tree's core: it blocks out to here and up to `TREE_TOP`. Its boughs
+/// are drawn wider and start at `BOUGHS`, so things fit under them.
+pub(crate) const TREE_CORE: f32 = 2.2;
+pub(crate) const TREE_TOP: f32 = 28.0;
+pub(crate) const BOUGHS: f32 = 2.6;
+const BOUGH_SPREAD: f32 = 7.5;
+/// The skirt's radius, and the presents' ring outside it.
+const SKIRT_R: f32 = 9.5;
+/// Frozen things are set down this far from the tree's middle, under its
+/// lowest boughs.
+pub(crate) const SLOT_RING: f32 = 4.3;
+/// No furniture is placed nearer the middle than this.
+const CLEARING: f32 = 15.0;
+
+/// Where the `i`th frozen thing is set down: round the tree's middle at
+/// `SLOT_RING`, the first sixteen evenly, then a second ring between them.
+pub fn tree_slot(i: usize) -> Vec2 {
+    let ring = i / TREE_SLOTS;
+    let k = (i % TREE_SLOTS) as f32 + 0.5 * ring as f32;
+    let a = k / TREE_SLOTS as f32 * TAU;
+    Vec2::new(a.cos(), a.sin()) * (SLOT_RING + ring as f32 * 0.6)
+}
+
+/// Slots in one ring round the tree.
+pub const TREE_SLOTS: usize = 16;
+
+pub(super) fn build(b: &mut Builder) {
+    b.perimeter(WALL_HEIGHT, WALL);
+    let h = b.bounds.max.x;
+    floor(b, h);
+    trim(b, h);
+    garland(b, h);
+    tree(b);
+    presents(b);
+
+    // The four walls each get one piece, in a shuffled order.
+    let mut pieces = [
+        Piece::Fireplace,
+        Piece::Sofa,
+        Piece::Bookcase,
+        Piece::WindowSeat,
+    ];
+    for i in (1..pieces.len()).rev() {
+        pieces.swap(i, b.rng.below(i + 1));
+    }
+    for (turn, piece) in pieces.into_iter().enumerate() {
+        let k = &mut Kit {
+            b,
+            turn: turn as u8,
+        };
+        let along = k.b.rng.range(-14.0, 14.0);
+        match piece {
+            Piece::Fireplace => fireplace(k, h, along),
+            Piece::Sofa => sofa(k, h, along),
+            Piece::Bookcase => bookcase(k, h, along),
+            Piece::WindowSeat => window_seat(k, h, along),
+        }
+    }
+
+    for turn in 0..4 {
+        corner(&mut Kit { b, turn }, h);
+    }
+
+    let k = &mut Kit { b, turn: 0 };
+    let room = rect(-h + 10.0, -h + 10.0, h - 10.0, h - 10.0);
+    for _ in 0..k.b.count(2, 3) {
+        if let Some(c) = k.scatter_clear(room, Vec2::new(4.5, 4.5), 2.0) {
+            armchair(k, c);
+        }
+    }
+    for _ in 0..k.b.count(1, 2) {
+        if let Some(c) = k.scatter_clear(room, Vec2::new(7.0, 4.0), 2.0) {
+            coffee_table(k, Aabb2::centered(c, Vec2::new(7.0, 4.0)));
+        }
+    }
+    for _ in 0..k.b.count(2, 3) {
+        if let Some(c) = k.scatter_clear(room, Vec2::new(3.0, 1.2), 1.5) {
+            rocking_horse(k, c);
+        }
+    }
+
+    for _ in 0..k.b.count(2, 4) {
+        if let Some(c) = k.scatter_clear(room, Vec2::new(2.0, 2.0), 1.2) {
+            gift_sack(k, c);
+        }
+    }
+    // Toys and presents in every third of the room each way, so there is
+    // cover to dash between wherever you are.
+    for i in 0..3 {
+        for j in 0..3 {
+            let lo = Vec2::new(-h + 40.0 * i as f32, -h + 40.0 * j as f32);
+            let area = rect(
+                lo.x.max(room.min.x),
+                lo.y.max(room.min.y),
+                (lo.x + 40.0).min(room.max.x),
+                (lo.y + 40.0).min(room.max.y),
+            );
+            for _ in 0..2 {
+                if let Some(c) = k.scatter_clear(area, Vec2::new(2.4, 1.0), 1.2) {
+                    toy_blocks(k, c);
+                }
+                if let Some(c) = k.scatter_clear(area, Vec2::new(2.6, 2.6), 1.2) {
+                    present_pile(k, c);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
+enum Piece {
+    Fireplace,
+    Sofa,
+    Bookcase,
+    WindowSeat,
+}
+
+/// Warm planks running east to west.
+fn floor(b: &mut Builder, h: f32) {
+    let wide = 3.0;
+    let n = (2.0 * h / wide).ceil() as i32;
+    for i in 0..n {
+        let y = -h + i as f32 * wide;
+        let r = rect(-h, y, h, (y + wide).min(h));
+        let c = r.center();
+        let p = PLANK[(i % 2) as usize];
+        b.deco(
+            Shape::Box,
+            Vec3::new(c.x, 0.01, c.y),
+            Vec3::new(r.max.x - r.min.x, 0.02, r.max.y - r.min.y - 0.05),
+            p,
+        );
+    }
+}
+
+/// Skirting boards and a picture rail.
+fn trim(b: &mut Builder, h: f32) {
+    for (y0, y1) in [(0.0, 1.2), (26.0, 26.4)] {
+        for r in [
+            rect(-h, -h, h, -h + 0.1),
+            rect(-h, h - 0.1, h, h),
+            rect(-h, -h, -h + 0.1, h),
+            rect(h - 0.1, -h, h, h),
+        ] {
+            let c = r.center();
+            b.deco(
+                Shape::Box,
+                Vec3::new(c.x, (y0 + y1) / 2.0, c.y),
+                Vec3::new(r.max.x - r.min.x, y1 - y0, r.max.y - r.min.y),
+                TRIM,
+            );
+        }
+    }
+}
+
+/// Fir garland in swags along the top of every wall, a light at each dip.
+fn garland(b: &mut Builder, h: f32) {
+    let top = 30.0;
+    let swag = 12.0;
+    let n = (2.0 * h / swag) as i32;
+    for side in 0..4 {
+        for i in 0..n {
+            for j in 0..6 {
+                let t = (i as f32 + j as f32 / 6.0) * swag - h + swag / 12.0;
+                let sag = (std::f32::consts::PI * j as f32 / 6.0).sin() * 2.0;
+                let along = Vec2::new(t, -h + 0.6);
+                let p = turned(along, side);
+                b.deco(
+                    Shape::Sphere,
+                    Vec3::new(p.x, top - sag, p.y),
+                    ball(1.3),
+                    NEEDLES[(j % 2) as usize],
+                );
+                if j == 3 {
+                    let bulb = BULBS[((i + side) as usize) % BULBS.len()];
+                    b.deco(
+                        Shape::Sphere,
+                        Vec3::new(p.x, top - sag - 1.0, p.y),
+                        ball(0.6),
+                        bulb,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The tree: a trunk in a red stand, five tiers of boughs hung with lights
+/// and baubles, and a star on top, over a skirt.
+fn tree(b: &mut Builder) {
+    let o = Vec2::ZERO;
+    b.deco(
+        Shape::Cylinder,
+        Vec3::new(0.0, 0.03, 0.0),
+        Vec3::new(SKIRT_R * 2.0, 0.06, SKIRT_R * 2.0),
+        SKIRT,
+    );
+    b.deco(
+        Shape::Cylinder,
+        Vec3::new(0.0, 0.02, 0.0),
+        Vec3::new(SKIRT_R * 2.0 + 0.8, 0.04, SKIRT_R * 2.0 + 0.8),
+        SKIRT_TRIM,
+    );
+    // The core blocks movement and sight; it is taller than the sleigh
+    // can fly, so nothing stands on it.
+    b.solid(
+        Footprint::Circle {
+            center: o,
+            radius: TREE_CORE,
+        },
+        TREE_TOP,
+    );
+    b.deco(
+        Shape::Cylinder,
+        Vec3::new(0.0, 0.8, 0.0),
+        Vec3::new(3.2, 1.6, 3.2),
+        SKIRT,
+    );
+    b.deco(
+        Shape::Cylinder,
+        Vec3::new(0.0, BOUGHS, 0.0),
+        Vec3::new(1.4, BOUGHS * 2.0, 1.4),
+        BARK,
+    );
+    let tiers = 5;
+    let tier_h = (TREE_TOP - BOUGHS) / tiers as f32;
+    for t in 0..tiers {
+        let base = BOUGHS + t as f32 * tier_h * 0.9;
+        let spread = BOUGH_SPREAD * (1.0 - t as f32 / (tiers as f32 + 0.6));
+        let tall = tier_h * 1.6;
+        b.deco(
+            Shape::Cone,
+            Vec3::new(0.0, base + tall / 2.0, 0.0),
+            Vec3::new(spread * 2.0, tall, spread * 2.0),
+            NEEDLES[t % 2],
+        );
+        // Lights and baubles round the tier's lower edge.
+        let ring = spread * 0.86;
+        let n = 10 + 2 * (tiers - t);
+        for i in 0..n {
+            let a = (i as f32 + 0.5 * (t % 2) as f32) / n as f32 * TAU;
+            let p = Vec2::new(a.cos(), a.sin()) * ring;
+            let y = base + 0.9;
+            if i % 2 == 0 {
+                let bulb = BULBS[(i / 2 + t) % BULBS.len()];
+                b.deco(Shape::Sphere, Vec3::new(p.x, y, p.y), ball(0.55), bulb);
+            } else {
+                let bauble = BAUBLES[(i / 2 + t) % BAUBLES.len()];
+                let q = p * 0.95;
+                b.deco(
+                    Shape::Sphere,
+                    Vec3::new(q.x, y - 0.4, q.y),
+                    ball(1.0),
+                    bauble,
+                );
+            }
+        }
+    }
+    let top = BOUGHS + (tiers - 1) as f32 * tier_h * 0.9 + tier_h * 1.6;
+    for (size, at) in [
+        (Vec3::new(1.0, 2.6, 1.0), 0.0),
+        (Vec3::new(2.6, 1.0, 1.0), 0.0),
+    ] {
+        b.deco(Shape::Box, Vec3::new(0.0, top + 0.8 + at, 0.0), size, STAR);
+    }
+    b.deco(
+        Shape::Sphere,
+        Vec3::new(0.0, top + 0.8, 0.0),
+        ball(1.4),
+        STAR,
+    );
+}
+
+/// Wrapped boxes round the skirt, some stacked into stairs, with gaps
+/// between them to slip through to the tree.
+fn presents(b: &mut Builder) {
+    let n = 9;
+    for i in 0..n {
+        let a = (i as f32 + b.rng.range(-0.2, 0.2)) / n as f32 * TAU;
+        let r = SKIRT_R + b.rng.range(-0.5, 2.0);
+        let c = Vec2::new(a.cos(), a.sin()) * r;
+        let half = Vec2::new(b.rng.range(1.2, 2.2), b.rng.range(1.2, 2.2));
+        let tall = b.rng.range(1.4, 3.4);
+        let wrap = b.pick(&WRAP);
+        let ribbon = b.pick(&RIBBON);
+        let box_ = Aabb2::centered(c, half);
+        b.block(box_, tall, wrap);
+        ribbons(b, box_, 0.0, tall, ribbon);
+        if i % 3 == 0 {
+            // A smaller one on top, a step up.
+            let top = Aabb2::centered(c, half * 0.6);
+            let more = tall + b.rng.range(1.0, 1.8);
+            let wrap = b.pick(&WRAP);
+            b.platform(Shape::Box, top, tall, more, wrap);
+            ribbons(b, top, tall, more, ribbon);
+        }
+    }
+}
+
+/// A ribbon round `r` each way from `y0` to `y1`, and a bow on top.
+fn ribbons(b: &mut Builder, r: Aabb2, y0: f32, y1: f32, ribbon: Paint) {
+    let c = r.center();
+    let (w, d) = (r.max.x - r.min.x, r.max.y - r.min.y);
+    let mid = Vec3::new(c.x, (y0 + y1) / 2.0, c.y);
+    let tall = y1 - y0 + 0.04;
+    b.deco(Shape::Box, mid, Vec3::new(w + 0.04, tall, 0.3), ribbon);
+    b.deco(Shape::Box, mid, Vec3::new(0.3, tall, d + 0.04), ribbon);
+    for dx in [-0.35, 0.35] {
+        b.deco(
+            Shape::Sphere,
+            Vec3::new(c.x + dx, y1 + 0.2, c.y),
+            Vec3::new(0.6, 0.4, 0.4),
+            ribbon,
+        );
+    }
+}
+
+/// A brick chimney breast on the north wall at `along`: a hearth you can
+/// walk into with a fire in it, a mantel above with candles, and stockings
+/// hung from its front.
+fn fireplace(k: &mut Kit, h: f32, along: f32) {
+    let wall = -h;
+    let (half, deep) = (13.0, 5.0);
+    let (x0, x1) = (along - half, along + half);
+    let open = 5.0;
+    let open_top = 8.0;
+    // The breast either side of the opening, and over it.
+    k.block(
+        rect(x0, wall, along - open, wall + deep),
+        MANTEL - 1.0,
+        BRICK,
+    );
+    k.block(
+        rect(along + open, wall, x1, wall + deep),
+        MANTEL - 1.0,
+        BRICK,
+    );
+    k.platform(
+        rect(along - open, wall, along + open, wall + deep),
+        open_top,
+        MANTEL - 1.0,
+        BRICK,
+    );
+    k.platform(
+        rect(x0 + 1.0, wall, x1 - 1.0, wall + deep - 0.8),
+        MANTEL,
+        WALL_HEIGHT,
+        BRICK,
+    );
+    // The firebox's sooty back, and the fire.
+    k.slab(
+        rect(along - open, wall, along + open, wall + 0.5),
+        0.0,
+        open_top,
+        SOOT,
+    );
+    for dx in [-2.0, 0.0, 2.0] {
+        k.slab(
+            rect(along + dx - 1.6, wall + 1.6, along + dx + 1.6, wall + 2.4),
+            0.0,
+            0.8,
+            LOG,
+        );
+    }
+    for (i, dx) in [-1.8, -0.6, 0.6, 1.8].into_iter().enumerate() {
+        let tall = [2.6, 3.6, 3.2, 2.2][i];
+        k.cone(
+            Vec2::new(along + dx, wall + 2.0),
+            1.0,
+            0.6,
+            0.6 + tall,
+            FIRE[i % 2],
+        );
+    }
+    // The hearth stone in front, and the mantel shelf.
+    k.slab(
+        rect(x0 - 1.0, wall + deep, x1 + 1.0, wall + deep + 4.0),
+        0.0,
+        0.25,
+        HEARTH,
+    );
+    k.platform(
+        rect(x0 - 1.0, wall, x1 + 1.0, wall + deep + 1.5),
+        MANTEL - 1.0,
+        MANTEL,
+        DARK_WOOD,
+    );
+    // Candles on the mantel.
+    for dx in [-10.0, -7.5, 7.5, 10.0] {
+        k.pillar_on(
+            Vec2::new(along + dx, wall + 3.0),
+            0.4,
+            MANTEL,
+            MANTEL + 2.0,
+            CUSHION,
+        );
+        k.cone(
+            Vec2::new(along + dx, wall + 3.0),
+            0.25,
+            MANTEL + 2.0,
+            MANTEL + 2.7,
+            FIRE[1],
+        );
+    }
+    // Stockings hung from the mantel's front, either side of the fire.
+    let front = wall + deep + 1.6;
+    for (i, dx) in [-10.5, -7.5, 7.5, 10.5].into_iter().enumerate() {
+        let x = along + dx;
+        let red = if i % 2 == 0 { SOFA } else { PLAID };
+        k.slab(
+            rect(x - 0.7, front, x + 0.7, front + 0.6),
+            MANTEL - 5.0,
+            MANTEL - 1.6,
+            red,
+        );
+        k.slab(
+            rect(x - 0.7, front, x + 1.6, front + 0.6),
+            MANTEL - 5.8,
+            MANTEL - 4.6,
+            red,
+        );
+        k.slab(
+            rect(x - 0.8, front - 0.05, x + 0.8, front + 0.7),
+            MANTEL - 2.4,
+            MANTEL - 1.2,
+            CUSHION,
+        );
+    }
+    // A pad to the mantel from the floor beside the hearth, clear of it.
+    k.pad(Vec2::new(x1 + 2.3, wall + deep), 0.0, MANTEL + 3.0);
+}
+
+/// A sofa against the north wall at `along`, on legs with room to crawl
+/// under it, cushions on its seat, a throw over one arm, and pads up onto
+/// its seat and its back.
+fn sofa(k: &mut Kit, h: f32, along: f32) {
+    let wall = -h;
+    let (half, deep) = (15.0, 9.0);
+    let r = rect(along - half, wall + 0.5, along + half, wall + 0.5 + deep);
+    for (x, y) in [
+        (r.min.x + 0.8, r.min.y + 0.8),
+        (r.max.x - 0.8, r.min.y + 0.8),
+        (r.min.x + 0.8, r.max.y - 0.8),
+        (r.max.x - 0.8, r.max.y - 0.8),
+    ] {
+        k.pillar(Vec2::new(x, y), 0.4, LEGS, DARK_WOOD);
+    }
+    k.platform(r, LEGS, SEAT, SOFA);
+    let back = rect(r.min.x, r.min.y, r.max.x, r.min.y + 2.6);
+    k.platform(back, SEAT, SOFA_BACK, SOFA);
+    for x in [r.min.x, r.max.x - 2.2] {
+        k.platform(rect(x, r.min.y, x + 2.2, r.max.y), SEAT, SEAT + 3.0, SOFA);
+    }
+    for i in 0..3 {
+        let x = r.min.x + 2.6 + i as f32 * 8.6;
+        k.slab(
+            rect(x, r.min.y + 2.6, x + 8.4, r.max.y - 0.2),
+            SEAT,
+            SEAT + 0.8,
+            CUSHION,
+        );
+    }
+    k.slab(
+        rect(r.max.x - 2.3, r.min.y + 2.0, r.max.x + 0.1, r.max.y + 0.1),
+        SEAT,
+        SEAT + 3.1,
+        PLAID,
+    );
+    k.pad(
+        Vec2::new(along - half * 0.4, r.max.y + 1.3),
+        0.0,
+        SEAT + 3.0,
+    );
+    k.pad(
+        Vec2::new(along + half * 0.4, r.min.y + 3.6),
+        SEAT,
+        SOFA_BACK + 3.0,
+    );
+}
+
+/// A bookcase against the north wall at `along`: three shelves of books,
+/// each reached from the one below by a pad on its front edge.
+fn bookcase(k: &mut Kit, h: f32, along: f32) {
+    let wall = -h;
+    let (half, deep) = (12.0, 4.5);
+    let r = rect(along - half, wall, along + half, wall + deep);
+    k.block(
+        rect(r.min.x, r.min.y, r.min.x + 0.8, r.max.y),
+        SHELVES[2],
+        DARK_WOOD,
+    );
+    k.block(
+        rect(r.max.x - 0.8, r.min.y, r.max.x, r.max.y),
+        SHELVES[2],
+        DARK_WOOD,
+    );
+    k.slab(
+        rect(r.min.x, r.min.y, r.max.x, r.min.y + 0.3),
+        0.0,
+        SHELVES[2],
+        DARK_WOOD,
+    );
+    let mut below = 0.0;
+    for (i, &y) in SHELVES.iter().enumerate() {
+        k.platform(
+            rect(r.min.x + 0.8, r.min.y, r.max.x - 0.8, r.max.y),
+            y - SHELF_THICK,
+            y,
+            DARK_WOOD,
+        );
+        // Books along the back of the level below, with gaps to hide in.
+        let mut x = r.min.x + 1.0;
+        while x < r.max.x - 2.0 {
+            let w = k.b.rng.range(0.4, 0.9);
+            if k.b.rng.chance(0.12) {
+                x += 2.6;
+                continue;
+            }
+            let tall = k.b.rng.range(3.0, 4.8).min(y - SHELF_THICK - below - 0.2);
+            let book = k.b.pick(&BOOKS);
+            k.slab(
+                rect(x, r.min.y + 0.3, x + w, r.min.y + 3.2),
+                below,
+                below + tall,
+                book,
+            );
+            x += w + 0.05;
+        }
+        let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let pad_at = Vec2::new(
+            along + side * half * 0.55,
+            r.max.y + if i == 0 { 1.3 } else { -1.2 },
+        );
+        let from = if i == 0 { 0.0 } else { SHELVES[i - 1] };
+        k.pad(pad_at, from, y + 3.0);
+        below = y;
+    }
+}
+
+/// A cushioned seat under a tall window on the north wall at `along`,
+/// snow falling past the night outside.
+fn window_seat(k: &mut Kit, h: f32, along: f32) {
+    let wall = -h;
+    let (half, deep) = (12.0, 6.0);
+    let r = rect(along - half, wall, along + half, wall + deep);
+    k.block(r, WINDOW_SEAT - 0.8, TRIM);
+    k.platform(r, WINDOW_SEAT - 0.8, WINDOW_SEAT, PLAID);
+    for x in [along - half + 2.5, along + half - 2.5] {
+        k.slab(
+            rect(x - 1.6, wall + 0.4, x + 1.6, wall + 1.6),
+            WINDOW_SEAT,
+            WINDOW_SEAT + 3.0,
+            CUSHION,
+        );
+    }
+    let (w0, w1) = (along - half + 1.0, along + half - 1.0);
+    let (y0, y1) = (WINDOW_SEAT + 3.0, 26.0);
+    k.slab(rect(w0, wall, w1, wall + 0.05), y0, y1, NIGHT);
+    for i in 0..40 {
+        let x = k.b.rng.range(w0 + 0.4, w1 - 0.4);
+        let y = k.b.rng.range(y0 + 0.4, y1 - 0.4);
+        let s = if i % 5 == 0 { 0.35 } else { 0.2 };
+        k.ball(Vec3::new(x, y, wall + 0.1), s, SNOW);
+    }
+    // Snow piled on the sill outside, then the frame.
+    k.slab(rect(w0, wall, w1, wall + 0.08), y0, y0 + 1.0, SNOW);
+    for x in [w0 - 0.4, along - 0.2, w1] {
+        k.slab(rect(x, wall, x + 0.4, wall + 0.3), y0, y1, TRIM);
+    }
+    for y in [y0 - 0.4, (y0 + y1) / 2.0, y1] {
+        k.slab(rect(w0 - 0.4, wall, w1 + 0.4, wall + 0.3), y, y + 0.4, TRIM);
+    }
+    k.pad(Vec2::new(along, r.max.y + 1.3), 0.0, WINDOW_SEAT + 3.0);
+}
+
+/// A deep armchair on short legs, its back to the room's nearer wall.
+fn armchair(k: &mut Kit, c: Vec2) {
+    let r = Aabb2::centered(c, Vec2::new(4.5, 4.5));
+    for (x, y) in [
+        (r.min.x + 0.6, r.min.y + 0.6),
+        (r.max.x - 0.6, r.min.y + 0.6),
+        (r.min.x + 0.6, r.max.y - 0.6),
+        (r.max.x - 0.6, r.max.y - 0.6),
+    ] {
+        k.pillar(Vec2::new(x, y), 0.35, LEGS, DARK_WOOD);
+    }
+    k.platform(r, LEGS, SEAT, PLAID);
+    let out = if c.y.abs() > c.x.abs() {
+        Vec2::new(0.0, c.y.signum())
+    } else {
+        Vec2::new(c.x.signum(), 0.0)
+    };
+    let back_c = c + out * 3.6;
+    let span = if out.x == 0.0 {
+        Vec2::new(4.5, 0.9)
+    } else {
+        Vec2::new(0.9, 4.5)
+    };
+    k.platform(Aabb2::centered(back_c, span), SEAT, SEAT + 5.0, PLAID);
+    k.slab(
+        Aabb2::centered(c - out * 0.6, Vec2::new(3.0, 3.0)),
+        SEAT,
+        SEAT + 0.6,
+        CUSHION,
+    );
+}
+
+/// A low table on four legs, a bowl of candy canes on it.
+fn coffee_table(k: &mut Kit, r: Aabb2) {
+    k.platform(r, COFFEE_TABLE - 0.5, COFFEE_TABLE, DARK_WOOD);
+    for (x, y) in [
+        (r.min.x + 0.6, r.min.y + 0.6),
+        (r.max.x - 0.6, r.min.y + 0.6),
+        (r.min.x + 0.6, r.max.y - 0.6),
+        (r.max.x - 0.6, r.max.y - 0.6),
+    ] {
+        k.pillar(Vec2::new(x, y), 0.3, COFFEE_TABLE - 0.5, DARK_WOOD);
+    }
+    let c = r.center();
+    k.disc(c, 1.6, COFFEE_TABLE, COFFEE_TABLE + 0.6, CUSHION);
+    for (i, dx) in [-0.6, 0.0, 0.6].into_iter().enumerate() {
+        let p = if i % 2 == 0 { RIBBON[1] } else { RIBBON[2] };
+        k.slab(
+            Aabb2::centered(c + Vec2::new(dx, 0.0), Vec2::new(0.15, 0.15)),
+            COFFEE_TABLE + 0.6,
+            COFFEE_TABLE + 2.0,
+            p,
+        );
+    }
+    k.pad(Vec2::new(r.max.x + 1.3, c.y), 0.0, COFFEE_TABLE + 3.0);
+}
+
+/// A painted rocking horse on its rockers: the body blocks, low enough to
+/// hop onto from a toy block.
+fn rocking_horse(k: &mut Kit, c: Vec2) {
+    let paint_ = k.b.pick(&TOY);
+    k.block(Aabb2::centered(c, Vec2::new(2.6, 0.6)), 0.5, DARK_WOOD);
+    k.platform(Aabb2::centered(c, Vec2::new(2.0, 0.6)), 1.6, 3.0, paint_);
+    for dx in [-1.4, 1.4] {
+        k.slab(
+            Aabb2::centered(c + Vec2::new(dx, 0.0), Vec2::new(0.2, 0.3)),
+            0.5,
+            1.6,
+            paint_,
+        );
+    }
+    k.slab(
+        Aabb2::centered(c + Vec2::new(2.0, 0.0), Vec2::new(0.5, 0.45)),
+        3.0,
+        5.0,
+        paint_,
+    );
+    k.slab(
+        Aabb2::centered(c + Vec2::new(2.6, 0.0), Vec2::new(0.6, 0.4)),
+        4.2,
+        5.0,
+        paint_,
+    );
+    k.slab(
+        Aabb2::centered(c + Vec2::new(-2.2, 0.0), Vec2::new(0.4, 0.15)),
+        1.8,
+        3.0,
+        CUSHION,
+    );
+    let step = k.b.pick(&TOY);
+    k.block(
+        Aabb2::centered(c + Vec2::new(0.0, 2.0), Vec2::new(0.7, 0.7)),
+        1.4,
+        step,
+    );
+}
+
+/// Wooden letter blocks: a stair of three.
+fn toy_blocks(k: &mut Kit, c: Vec2) {
+    for (i, tall) in [1.2, 2.4].into_iter().enumerate() {
+        let x = c.x - 1.6 + i as f32 * 1.6;
+        let p = k.b.pick(&TOY);
+        k.block(rect(x - 0.7, c.y - 0.7, x + 0.7, c.y + 0.7), tall, p);
+    }
+    let p = k.b.pick(&TOY);
+    k.block(rect(c.x + 1.0, c.y - 0.7, c.x + 2.4, c.y + 0.7), 1.2, p);
+}
+
+/// The north-west corner: a poinsettia in a pot tucked in it, and a toy
+/// chest with a gap behind it, stood on by way of a toy block.
+fn corner(k: &mut Kit, h: f32) {
+    let pot = Vec2::new(-h + 3.0, -h + 3.0);
+    k.pillar(pot, 2.0, 3.5, BRICK);
+    for i in 0..7 {
+        let a = i as f32 / 7.0 * TAU;
+        let leaf = pot + Vec2::new(a.cos(), a.sin()) * 1.6;
+        let red = if i % 2 == 0 { SOFA } else { SKIRT };
+        k.ball(Vec3::new(leaf.x, 4.4, leaf.y), 1.8, red);
+    }
+    k.ball(Vec3::new(pot.x, 4.8, pot.y), 2.4, NEEDLES[0]);
+    let chest = rect(-h + 8.0, -h + 1.5, -h + 16.0, -h + 6.5);
+    let wood = k.b.pick(&TOY);
+    k.block(chest, 4.5, wood);
+    k.slab(chest.grow(0.15), 4.5, 5.0, DARK_WOOD);
+    let c = chest.center();
+    k.block(
+        Aabb2::centered(Vec2::new(c.x, chest.max.y + 1.5), Vec2::new(0.8, 0.8)),
+        2.4,
+        wood,
+    );
+}
+
+/// Two or three wrapped boxes leaning together, a gap behind them.
+fn present_pile(k: &mut Kit, c: Vec2) {
+    let n = 2 + k.b.rng.below(2);
+    for i in 0..n {
+        let a = i as f32 / n as f32 * TAU + k.b.rng.range(0.0, 1.0);
+        let at = c + Vec2::new(a.cos(), a.sin()) * 1.2;
+        let half = Vec2::new(k.b.rng.range(0.7, 1.3), k.b.rng.range(0.7, 1.3));
+        let tall = k.b.rng.range(1.2, 2.6);
+        let wrap = k.b.pick(&WRAP);
+        let ribbon = k.b.pick(&RIBBON);
+        let r = Aabb2::centered(at, half);
+        k.block(r, tall, wrap);
+        ribbons(k.b, k.rect(r), 0.0, tall, ribbon);
+    }
+}
+
+/// A sack of gifts, tied at the neck, presents poking out.
+fn gift_sack(k: &mut Kit, c: Vec2) {
+    k.b.solid(
+        Footprint::Circle {
+            center: c,
+            radius: 1.8,
+        },
+        3.2,
+    );
+    k.ball(Vec3::new(c.x, 1.6, c.y), 3.6, SACK);
+    k.ball(Vec3::new(c.x, 3.4, c.y), 1.2, SACK);
+    let wrap = k.b.pick(&WRAP);
+    k.slab(
+        Aabb2::centered(c + Vec2::new(0.4, 0.0), Vec2::new(0.5, 0.5)),
+        3.2,
+        4.2,
+        wrap,
+    );
+}
+
+fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Aabb2 {
+    Aabb2 {
+        min: Vec2::new(x0.min(x1), y0.min(y1)),
+        max: Vec2::new(x0.max(x1), y0.max(y1)),
+    }
+}
+
+/// `p` turned `turn` quarters anticlockwise about the middle.
+fn turned(p: Vec2, turn: i32) -> Vec2 {
+    (0..turn).fold(p, |p, _| Vec2::new(-p.y, p.x))
+}
+
+/// Places furniture in plan coordinates, laid out along the north wall and
+/// turned `turn` quarters anticlockwise into place.
+struct Kit<'a, 'b> {
+    b: &'a mut Builder<'b>,
+    turn: u8,
+}
+
+impl Kit<'_, '_> {
+    fn pt(&self, p: Vec2) -> Vec2 {
+        turned(p, i32::from(self.turn))
+    }
+
+    fn rect(&self, r: Aabb2) -> Aabb2 {
+        let (a, b) = (self.pt(r.min), self.pt(r.max));
+        rect(a.x, a.y, b.x, b.y)
+    }
+
+    fn block(&mut self, r: Aabb2, height: f32, paint: Paint) {
+        self.b.block(self.rect(r), height, paint);
+    }
+
+    fn pillar(&mut self, c: Vec2, radius: f32, height: f32, paint: Paint) {
+        self.b.pillar(self.pt(c), radius, height, paint);
+    }
+
+    /// A box that blocks from `y0` to `y1`.
+    fn platform(&mut self, r: Aabb2, y0: f32, y1: f32, paint: Paint) {
+        self.b.platform(Shape::Box, self.rect(r), y0, y1, paint);
+    }
+
+    /// A cylinder that blocks from `y0` to `y1`.
+    fn pillar_on(&mut self, c: Vec2, radius: f32, y0: f32, y1: f32, paint: Paint) {
+        let r = Aabb2::centered(self.pt(c), Vec2::new(radius, radius));
+        self.b.platform(Shape::Cylinder, r, y0, y1, paint);
+    }
+
+    fn pad(&mut self, c: Vec2, y: f32, apex: f32) {
+        self.b.pad(self.pt(c), y, apex);
+    }
+
+    /// A drawn box over `r` from `y0` to `y1`.
+    fn slab(&mut self, r: Aabb2, y0: f32, y1: f32, paint: Paint) {
+        let r = self.rect(r);
+        let c = r.center();
+        self.b.deco(
+            Shape::Box,
+            Vec3::new(c.x, (y0 + y1) / 2.0, c.y),
+            Vec3::new(r.max.x - r.min.x, y1 - y0, r.max.y - r.min.y),
+            paint,
+        );
+    }
+
+    /// A drawn cylinder from `y0` to `y1`.
+    fn disc(&mut self, c: Vec2, radius: f32, y0: f32, y1: f32, paint: Paint) {
+        let c = self.pt(c);
+        self.b.deco(
+            Shape::Cylinder,
+            Vec3::new(c.x, (y0 + y1) / 2.0, c.y),
+            Vec3::new(radius * 2.0, y1 - y0, radius * 2.0),
+            paint,
+        );
+    }
+
+    /// A drawn cone from its base at `y0` to its tip at `y1`.
+    fn cone(&mut self, c: Vec2, radius: f32, y0: f32, y1: f32, paint: Paint) {
+        let c = self.pt(c);
+        self.b.deco(
+            Shape::Cone,
+            Vec3::new(c.x, (y0 + y1) / 2.0, c.y),
+            Vec3::new(radius * 2.0, y1 - y0, radius * 2.0),
+            paint,
+        );
+    }
+
+    /// A drawn ball `size` across, centred on `at` in plan coordinates.
+    fn ball(&mut self, at: Vec3, size: f32, paint: Paint) {
+        let p = self.pt(Vec2::new(at.x, at.z));
+        self.b
+            .deco(Shape::Sphere, Vec3::new(p.x, at.y, p.y), ball(size), paint);
+    }
+
+    /// A centre in `room`, outside the clearing round the tree, where a box
+    /// of `half` extents stays `gap` from everything else, if one turns up.
+    fn scatter_clear(&mut self, room: Aabb2, half: Vec2, gap: f32) -> Option<Vec2> {
+        for _ in 0..60 {
+            let c = Vec2::new(
+                self.b.rng.range(room.min.x + half.x, room.max.x - half.x),
+                self.b.rng.range(room.min.y + half.y, room.max.y - half.y),
+            );
+            if c.length() > CLEARING + half.length()
+                && self.b.fits(self.rect(Aabb2::centered(c, half)), gap)
+            {
+                return Some(c);
+            }
+        }
+        None
+    }
+}
+
+/// A size `d` across every way.
+fn ball(d: f32) -> Vec3 {
+    Vec3::new(d, d, d)
+}

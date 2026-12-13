@@ -881,6 +881,68 @@ fn a_caught_hider_freezes_until_a_teammate_reaches_it() {
 }
 
 #[test]
+fn a_tag_sets_the_hider_down_frozen_under_the_tree_in_the_next_free_slot() {
+    let (mut net, seeker, [a, b]) = three();
+    let spot = open_spot(&mut net);
+    place(&mut net, seeker, spot);
+    place(&mut net, a, spot + Vec2::new(0.0, 1.0));
+    net.tick();
+    let body = |net: &mut Net, id| round(net).avatars[&id].state.body;
+    assert_eq!(status(&net, a), Status::Frozen);
+    assert_eq!(body(&mut net, a).pos, crate::world::tree_slot(0));
+    assert_eq!(body(&mut net, a).y, 0.0);
+
+    place(&mut net, b, spot + Vec2::new(0.0, 1.0));
+    net.tick();
+    assert_eq!(status(&net, b), Status::Frozen);
+    assert_eq!(
+        body(&mut net, b).pos,
+        crate::world::tree_slot(1),
+        "the first slot is taken"
+    );
+}
+
+#[test]
+fn a_thawed_hider_is_safe_from_santa_for_a_moment() {
+    let (mut net, seeker, [a, b]) = three();
+    let spot = open_spot(&mut net);
+    place(&mut net, seeker, spot);
+    place(&mut net, a, spot + Vec2::new(0.0, 1.0));
+    net.tick();
+    let at = round(&mut net).avatars[&a].state.body.pos;
+
+    // Santa waits beside the tree, facing the frozen hider, when b
+    // thaws it.
+    let r = round(&mut net);
+    let guard = at - Vec2::new(0.0, 1.0);
+    let body = |pos| Body {
+        pos,
+        ..Body::default()
+    };
+    assert!(can_catch(body(guard), body(at), &r.world, r.tuning));
+    place(&mut net, seeker, guard);
+    place(&mut net, b, at + Vec2::new(0.8, 0.0));
+    net.tick();
+    assert_eq!(status(&net, a), Status::Active, "thawed, and not tagged");
+    // b stands in reach too, so keep it out of the way.
+    let far = far_from(&mut net, &[at]);
+    place(&mut net, b, far);
+    for _ in 1..secs(rules::THAW_GRACE_SECS) {
+        place(&mut net, a, at);
+        net.tick();
+        assert_eq!(status(&net, a), Status::Active, "still safe");
+    }
+    place(&mut net, a, at);
+    net.tick();
+    net.tick();
+    assert_eq!(
+        status(&net, a),
+        Status::Frozen,
+        "tagged once the grace ends"
+    );
+}
+
+#[test]
 fn the_seeker_wins_once_every_hider_is_frozen() {
     let (mut net, seeker, [a, b]) = three();
     let spot = open_spot(&mut net);
@@ -1036,17 +1098,16 @@ fn bot_benchmark() {
 
 #[test]
 fn cleverer_bots_catch_more_and_hide_better() {
-    use Difficulty::{Easy, Hard, Medium};
-    let rate = |seeker, hider| catch_rate(0..2, seeker, hider);
-    let (easy, medium, hard) = (rate(Easy, Medium), rate(Medium, Medium), rate(Hard, Medium));
+    use Difficulty::{Easy, Extreme};
+    // Hiders thaw each other at the tree, so neighbouring levels are close;
+    // the ends of the scale are far enough apart to tell in a few rounds.
+    let rate = |seeker, hider| catch_rate(0..3, seeker, hider);
+    let (easy, extreme) = (rate(Easy, Easy), rate(Extreme, Easy));
+    assert!(easy < extreme, "seekers: {easy} {extreme}");
+    let sly = rate(Extreme, Extreme);
     assert!(
-        easy < medium && medium < hard,
-        "seekers: {easy} {medium} {hard}"
-    );
-    let sly = rate(Medium, Hard);
-    assert!(
-        sly < medium,
-        "hard hiders get caught at {sly}, medium at {medium}"
+        sly < extreme,
+        "extreme hiders get caught at {sly}, easy at {extreme}"
     );
 }
 

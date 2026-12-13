@@ -260,7 +260,7 @@ impl Replica {
         self.next_input += 1;
         let tuning = Tuning::new(self.config.balance);
         let body = match mobility(self.phase, me.role, me.status, tuning) {
-            Some(speed) => physics::step(me.body, &input, speed, world),
+            Some(stride) => physics::step(me.body, &input, stride, world),
             None => physics::fall(me.body, world),
         };
         self.predicted = Some(AvatarState { body, ..me });
@@ -287,7 +287,7 @@ impl Replica {
         let speed = mobility(self.phase, server.role, server.status, tuning);
         for input in &self.pending {
             body = match speed {
-                Some(speed) => physics::step(body, input, speed, &round.world),
+                Some(stride) => physics::step(body, input, stride, &round.world),
                 None => physics::fall(body, &round.world),
             };
         }

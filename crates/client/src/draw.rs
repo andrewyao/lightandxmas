@@ -1,6 +1,6 @@
 //! A frame of the game as the engine draws it: props and avatars as lit
 //! shapes, the seeker's catch wedge, frozen hiders in ice, and the
-//! kitchen's light.
+//! living room's lamplight.
 //!
 //! `game::Vec2(x, y)` is world `(x, 0, y)`; both crates put yaw 0 on +Z.
 
@@ -8,7 +8,9 @@ use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE};
 use game::{AvatarView, Body, PlayerId, Role, Status, Vec2, ViewState, World};
 use glam::Vec3;
 use lightrender::figure::{Character, Figure, Outfit, Paint};
-use lightrender::{Environment, FollowCamera, Grade, Instance, Material, SceneDraw, View, Wedge};
+use lightrender::{
+    Environment, FollowCamera, Grade, Instance, Material, PointLight, SceneDraw, View, Wedge,
+};
 
 use crate::gait::Gaits;
 use crate::scenery;
@@ -57,27 +59,28 @@ pub fn feet(body: Body) -> Vec3 {
     Vec3::new(body.pos.x, body.y, body.pos.y)
 }
 
-/// The kitchen's ceiling-cream sky, concrete floor, high sun, and warm
-/// indoor grade. Sunlight and horizon haze are lightrender's defaults.
+/// Christmas Eve in the living room: a warm lamplit ceiling for a sky, a
+/// plank floor, a low golden overhead light, and a cosy grade with deep,
+/// slightly blue shadows.
 pub fn environment() -> Environment {
     Environment {
-        // Ambient light mixes sky and ground, so a bright ceiling-cream
-        // sky keeps the shaded side of the walls from going brown.
-        sky: [0.8, 0.74, 0.66],
-        ground: [0.74, 0.74, 0.72],
+        // Ambient light mixes sky and ground; a warm, dimmer ceiling
+        // keeps the room lamplit without going muddy.
+        sky: [0.62, 0.5, 0.4],
+        ground: [0.5, 0.36, 0.26],
         // Near overhead, so 40 u walls do not shade the whole floor.
-        sun: Vec3::new(0.1, 1.0, 0.15),
-        ground_material: Material::Concrete,
-        fog: [60.0, 140.0],
-        // Warm indoor light, soft contrast.
+        sun: Vec3::new(0.15, 1.0, 0.2),
+        sun_color: [1.0, 0.84, 0.62],
+        haze: [0.9, 0.7, 0.5, 0.08],
+        ground_material: Material::Wood,
+        fog: [150.0, 320.0],
         grade: Grade {
-            gain: [1.05, 1.0, 0.92],
-            saturation: 1.0,
-            contrast: 0.98,
-            shadows: [1.0, 0.96, 0.9],
+            gain: [1.08, 0.98, 0.86],
+            saturation: 1.08,
+            contrast: 1.05,
+            shadows: [0.9, 0.9, 1.04],
             ..Grade::NONE
         },
-        ..Environment::default()
     }
 }
 
@@ -90,6 +93,11 @@ pub(crate) fn material(m: game::Material) -> Material {
         game::Material::Tile => Material::Tile,
         game::Material::Fabric => Material::Fabric,
         game::Material::Metal => Material::Metal,
+        game::Material::Brick => Material::Brick,
+        game::Material::Foliage => Material::Foliage,
+        game::Material::Bark => Material::Bark,
+        game::Material::Stone => Material::Stone,
+        game::Material::Glow => Material::Glow,
     }
 }
 
@@ -100,6 +108,7 @@ pub struct Scene {
     pub instances: Vec<Instance>,
     pub figures: Vec<Figure>,
     pub wedges: Vec<Wedge>,
+    pub lights: Vec<PointLight>,
     pub env: Environment,
     /// The clock water ripples by, in seconds.
     pub seconds: f32,
@@ -122,7 +131,7 @@ impl Scene {
             figures: &self.figures,
             wedges: &self.wedges,
             veils: &[],
-            lights: &[],
+            lights: &self.lights,
             env: self.env,
             seconds: self.seconds,
         }
@@ -184,6 +193,7 @@ pub fn scene(
         instances,
         figures,
         wedges,
+        lights: scenery::lights(world),
         env: environment(),
         // Wrapped, so f32 keeps sub-frame precision in a long session.
         seconds: (gaits.at_ms() / 1000.0 % 3600.0) as f32,

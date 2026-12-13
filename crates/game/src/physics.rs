@@ -32,6 +32,36 @@ const STANDING: f32 = 1e-3;
 const SUBSTEPS: usize = 2;
 const PUSH_ROUNDS: usize = 4;
 
+/// How an avatar may move this step: its speed, and whether it flies.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Stride {
+    pub speed: f32,
+    /// Santa's sleigh: holding jump climbs at `RISE` up to `FLY_TOP`, and
+    /// letting go glides down no faster than `GLIDE`.
+    pub flies: bool,
+}
+
+impl Stride {
+    pub fn walk(speed: f32) -> Stride {
+        Stride {
+            speed,
+            flies: false,
+        }
+    }
+
+    pub fn fly(speed: f32) -> Stride {
+        Stride { speed, flies: true }
+    }
+}
+
+/// A flying sleigh climbs this fast, in u/s, while jump is held.
+pub const RISE: f32 = 7.0;
+/// And sinks no faster than this when it is let go.
+pub const GLIDE: f32 = 4.0;
+/// Feet never fly higher than this: above the mantel and the bookcase,
+/// below the top of the tree.
+pub const FLY_TOP: f32 = 22.0;
+
 /// The upward speed that lifts the feet `apex` above where they leave.
 pub fn launch_speed(apex: f32) -> f32 {
     (2.0 * GRAVITY * apex.max(0.0)).sqrt()
@@ -46,17 +76,17 @@ pub(crate) fn blocks(s: &Solid, y: f32) -> bool {
 /// clamped) sliding along whatever blocks at the avatar's height, then
 /// falls, lands, or jumps `JUMP_APEX` high. Never ends inside a solid: a
 /// substep whose push-out cannot settle keeps the previous position.
-pub fn step(body: Body, input: &Input, speed: f32, world: &World) -> Body {
+pub fn step(body: Body, input: &Input, stride: Stride, world: &World) -> Body {
     let yaw = input.yaw;
     let dir = facing(yaw) * input.mv.x + right(yaw) * input.mv.y;
-    let delta = dir * (speed * DT / SUBSTEPS as f32);
+    let delta = dir * (stride.speed * DT / SUBSTEPS as f32);
     let mut pos = body.pos;
     for _ in 0..SUBSTEPS {
         if let Some(next) = settle(pos + delta, body.y, world) {
             pos = next;
         }
     }
-    let (y, vy) = vertical(pos, body.y, body.vy, input.jump, world);
+    let (y, vy) = vertical(pos, body.y, body.vy, input.jump, stride.flies, world);
     Body { pos, yaw, y, vy }
 }
 
@@ -67,7 +97,7 @@ pub fn fall(body: Body, world: &World) -> Body {
         yaw: body.yaw,
         ..Input::default()
     };
-    step(body, &input, 0.0, world)
+    step(body, &input, Stride::walk(0.0), world)
 }
 
 /// The circle at `p` overlaps `s`'s footprint.
@@ -75,8 +105,8 @@ fn over(s: &Solid, p: Vec2) -> bool {
     s.shape.distance(p) < RADIUS
 }
 
-/// `jump` asks for a jump this step.
-fn vertical(p: Vec2, y: f32, vy: f32, jump: bool, world: &World) -> (f32, f32) {
+/// `jump` asks for a jump this step, or for a flyer to climb.
+fn vertical(p: Vec2, y: f32, vy: f32, jump: bool, flies: bool, world: &World) -> (f32, f32) {
     let under = world.solids.iter().filter(|s| over(s, p));
     let floor = under
         .clone()
@@ -86,7 +116,10 @@ fn vertical(p: Vec2, y: f32, vy: f32, jump: bool, world: &World) -> (f32, f32) {
     let ceiling = under
         .filter(|s| s.base > y + STEP_UP)
         .map(|s| s.base - HEIGHT)
-        .fold(f32::INFINITY, f32::min);
+        .fold(if flies { FLY_TOP } else { f32::INFINITY }, f32::min);
+    if flies && jump && vy <= RISE {
+        return ((y + RISE * DT).min(ceiling).max(floor), 0.0);
+    }
     let mut vy = vy;
     if y <= floor + STANDING && vy <= 0.0 {
         let pad = world
@@ -100,8 +133,15 @@ fn vertical(p: Vec2, y: f32, vy: f32, jump: bool, world: &World) -> (f32, f32) {
         };
     }
     // Exact for constant gravity, so the apex is the same at any tick rate.
-    let mut y = y + vy * DT - 0.5 * GRAVITY * DT * DT;
-    vy = (vy - GRAVITY * DT).max(-MAX_FALL);
+    // A sleigh past its glide speed sinks at it.
+    let (mut y, mut vy) = if flies && vy - GRAVITY * DT < -GLIDE {
+        (y - GLIDE * DT, -GLIDE)
+    } else {
+        (
+            y + vy * DT - 0.5 * GRAVITY * DT * DT,
+            (vy - GRAVITY * DT).max(-MAX_FALL),
+        )
+    };
     if y > ceiling {
         (y, vy) = (ceiling.max(floor), vy.min(0.0));
     }
@@ -183,10 +223,51 @@ mod tests {
     fn heights(mut body: Body, input: &Input, ticks: usize, world: &World) -> Vec<Body> {
         (0..ticks)
             .map(|_| {
-                body = step(body, input, HIDER_SPEED, world);
+                body = step(body, input, Stride::walk(HIDER_SPEED), world);
                 body
             })
             .collect()
+    }
+
+    #[test]
+    fn a_sleigh_climbs_while_jump_is_held_up_to_its_ceiling_and_glides_down() {
+        let world = World::open();
+        let fly = Stride::fly(SEEKER_SPEED);
+        let mut body = Body::default();
+        for _ in 0..20 {
+            body = step(body, &jump(), fly, &world);
+        }
+        assert!(
+            (body.y - RISE).abs() < 0.2,
+            "a second of climbing: {}",
+            body.y
+        );
+        for _ in 0..200 {
+            body = step(body, &jump(), fly, &world);
+        }
+        assert_eq!(body.y, FLY_TOP, "capped");
+        let let_go = Input::default();
+        let mut last = body.y;
+        for _ in 0..40 {
+            body = step(body, &let_go, fly, &world);
+            assert!(last - body.y <= GLIDE * DT + 1e-4, "glides, not falls");
+            last = body.y;
+        }
+        assert!(body.y < FLY_TOP - 5.0);
+        for _ in 0..200 {
+            body = step(body, &let_go, fly, &world);
+        }
+        assert_eq!(body.y, 0.0, "lands");
+    }
+
+    #[test]
+    fn a_walker_holding_jump_only_hops() {
+        let world = World::open();
+        let peak = heights(Body::default(), &jump(), 60, &world)
+            .iter()
+            .map(|b| b.y)
+            .fold(0.0, f32::max);
+        assert!(peak <= JUMP_APEX + 0.01, "{peak}");
     }
 
     fn touches_blocking(world: &World, body: Body) -> Option<Solid> {
@@ -218,7 +299,7 @@ mod tests {
                     ..walk(Vec2::new(1.0, rng.range(-1.0, 1.0)), body.yaw)
                 }
                 .clamped();
-                body = step(body, &input, SEEKER_SPEED, &world);
+                body = step(body, &input, Stride::walk(SEEKER_SPEED), &world);
                 assert_eq!(touches_blocking(&world, body), None, "at {body:?}");
                 assert!(body.y >= 0.0, "under the floor: {body:?}");
                 assert!(world.bounds.grow(-RADIUS + 1e-4).contains(body.pos));
@@ -267,7 +348,7 @@ mod tests {
                     jump: t == 0,
                     ..walk(Vec2::new(1.0, 0.0), 0.0)
                 };
-                body = step(body, &input, HIDER_SPEED, &world);
+                body = step(body, &input, Stride::walk(HIDER_SPEED), &world);
             }
             if lands {
                 assert_eq!(body.y, height, "on top: {body:?}");
@@ -285,7 +366,7 @@ mod tests {
         let mut body = Body::default();
         let fwd = walk(Vec2::new(1.0, 0.0), 0.0);
         for _ in 0..10 {
-            body = step(body, &fwd, HIDER_SPEED, &world);
+            body = step(body, &fwd, Stride::walk(HIDER_SPEED), &world);
         }
         assert_eq!(body.y, STEP_UP * 0.8, "stepped up: {body:?}");
         let world = ahead(0.0, 2.0);
@@ -326,7 +407,7 @@ mod tests {
             pos: Vec2::new(0.0, 2.0),
             ..Body::default()
         };
-        let first = step(start, &jump(), HIDER_SPEED, &world);
+        let first = step(start, &jump(), Stride::walk(HIDER_SPEED), &world);
         let path = heights(first, &Input::default(), 30, &world);
         let top = path.iter().map(|b| b.y).fold(first.y, f32::max);
         assert!(top + HEIGHT <= base + 1e-4, "head stays under: {top}");
@@ -352,7 +433,12 @@ mod tests {
         for t in 0..60 {
             // Rise clear of the counter's face, then steer over its middle.
             let fwd = if t > 3 && body.pos.y < 2.0 { 1.0 } else { 0.0 };
-            body = step(body, &walk(Vec2::new(fwd, 0.0), 0.0), HIDER_SPEED, &world);
+            body = step(
+                body,
+                &walk(Vec2::new(fwd, 0.0), 0.0),
+                Stride::walk(HIDER_SPEED),
+                &world,
+            );
             if body.y == 9.0 && body.vy == 0.0 {
                 top = body;
                 break;
@@ -375,7 +461,12 @@ mod tests {
         let mut body = Body::default();
         let yaw = std::f32::consts::FRAC_PI_4;
         for _ in 0..40 {
-            body = step(body, &walk(Vec2::new(1.0, 0.0), yaw), HIDER_SPEED, &world);
+            body = step(
+                body,
+                &walk(Vec2::new(1.0, 0.0), yaw),
+                Stride::walk(HIDER_SPEED),
+                &world,
+            );
         }
         assert!(
             (body.pos.y - (1.0 - RADIUS)).abs() < 0.01,
@@ -390,8 +481,8 @@ mod tests {
         let input = walk(Vec2::new(1.0, 0.0), 0.0);
         let (mut h, mut s) = (Body::default(), Body::default());
         for _ in 0..20 {
-            h = step(h, &input, HIDER_SPEED, &world);
-            s = step(s, &input, SEEKER_SPEED, &world);
+            h = step(h, &input, Stride::walk(HIDER_SPEED), &world);
+            s = step(s, &input, Stride::walk(SEEKER_SPEED), &world);
         }
         assert!((h.pos.y - 4.0).abs() < 1e-4, "hider makes 4 u/s: {h:?}");
         assert!((s.pos.y / h.pos.y - 1.1).abs() < 1e-5, "{s:?} vs {h:?}");
@@ -403,8 +494,13 @@ mod tests {
         let world = World::open();
         let diag = walk(Vec2::new(1.0, 1.0), 0.3).clamped();
         let straight = walk(Vec2::new(1.0, 0.0), 0.3);
-        let a = step(Body::default(), &diag, HIDER_SPEED, &world);
-        let b = step(Body::default(), &straight, HIDER_SPEED, &world);
+        let a = step(Body::default(), &diag, Stride::walk(HIDER_SPEED), &world);
+        let b = step(
+            Body::default(),
+            &straight,
+            Stride::walk(HIDER_SPEED),
+            &world,
+        );
         assert!((a.pos.length() - b.pos.length()).abs() < 1e-5);
     }
 }

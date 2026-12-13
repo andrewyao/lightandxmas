@@ -22,8 +22,8 @@ use crate::physics;
 use crate::rng::Rng;
 use crate::rooms;
 use crate::rules::{
-    self as rules, GRACE_TICKS, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, Tuning, can_catch, can_thaw,
-    mobility, secs, valid_balance,
+    self as rules, GRACE_TICKS, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, THAW_GRACE_SECS, Tuning,
+    can_catch, can_thaw, free_slot, mobility, secs, under_tree, valid_balance,
 };
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
@@ -102,6 +102,9 @@ impl Clock {
 struct Avatar {
     state: AvatarState,
     driver: Driver,
+    /// Santa cannot tag this one again before this tick: it was just
+    /// thawed.
+    safe_until: Tick,
 }
 
 #[derive(Debug)]
@@ -539,7 +542,14 @@ impl Room {
                 role,
                 status: Status::Active,
             };
-            avatars.insert(id, Avatar { state, driver });
+            avatars.insert(
+                id,
+                Avatar {
+                    state,
+                    driver,
+                    safe_until: Tick(0),
+                },
+            );
         }
         let until = self.now.plus(secs(self.config.hide_secs.into()));
         let sent = world.clone();
@@ -632,8 +642,8 @@ impl Room {
         }
         r.simulate(now, &mut self.rng);
         if let Clock::Seeking { .. } = r.clock {
-            r.thaw(step);
-            r.catch(step);
+            r.thaw(now, step);
+            r.catch(now, step);
         }
         // A catch on the deadline tick wins for the seeker, so settle first.
         self.settle(step);
@@ -698,8 +708,8 @@ impl Room {
 
 impl Round {
     /// Each frozen hider that an active hider has reached, in id order,
-    /// stands free again.
-    fn thaw(&mut self, step: &mut Step) {
+    /// stands free again, safe from Santa for `THAW_GRACE_SECS`.
+    fn thaw(&mut self, now: Tick, step: &mut Step) {
         let rescuers: Vec<AvatarState> = self
             .avatars
             .values()
@@ -707,16 +717,16 @@ impl Round {
             .filter(|s| s.role == Role::Hider && s.status == Status::Active)
             .collect();
         for a in self.avatars.values_mut() {
-            let s = &mut a.state;
-            if s.status != Status::Frozen {
+            if a.state.status != Status::Frozen {
                 continue;
             }
-            if let Some(by) = rescuers.iter().find(|r| can_thaw(r.body, s.body)) {
-                s.status = Status::Active;
+            if let Some(by) = rescuers.iter().find(|r| can_thaw(r.body, a.state.body)) {
+                a.state.status = Status::Active;
+                a.safe_until = now.plus(secs(THAW_GRACE_SECS));
                 step.push(
                     To::All,
                     &ServerMsg::Thawed {
-                        hider: s.id,
+                        hider: a.state.id,
                         by: by.id,
                     },
                 );
@@ -724,16 +734,24 @@ impl Round {
         }
     }
 
-    /// Every active seeker freezes the active hiders in its reach.
-    fn catch(&mut self, step: &mut Step) {
+    /// Every active seeker tags the active hiders in its reach that are
+    /// not fresh from a thaw, and each is set down frozen under the tree.
+    fn catch(&mut self, now: Tick, step: &mut Step) {
         let seekers: Vec<AvatarState> = self
             .avatars
             .values()
             .map(|a| a.state)
             .filter(|s| s.role == Role::Seeker && s.status == Status::Active)
             .collect();
+        let mut frozen: Vec<Vec2> = self
+            .avatars
+            .values()
+            .filter(|a| a.state.status == Status::Frozen)
+            .map(|a| a.state.body.pos)
+            .collect();
         for a in self.avatars.values_mut() {
-            if a.state.role != Role::Hider || a.state.status != Status::Active {
+            if a.state.role != Role::Hider || a.state.status != Status::Active || now < a.safe_until
+            {
                 continue;
             }
             let Some(by) = seekers
@@ -743,6 +761,8 @@ impl Round {
                 continue;
             };
             a.state.status = Status::Frozen;
+            a.state.body = under_tree(free_slot(&frozen));
+            frozen.push(a.state.body.pos);
             let msg = ServerMsg::Caught {
                 hider: a.state.id,
                 by: by.id,
@@ -786,7 +806,7 @@ impl Round {
             };
             let s = &mut a.state;
             s.body = match mobility(phase, s.role, s.status, self.tuning) {
-                Some(speed) => physics::step(s.body, &input, speed, &self.world),
+                Some(stride) => physics::step(s.body, &input, stride, &self.world),
                 None => physics::fall(s.body, &self.world),
             };
         }

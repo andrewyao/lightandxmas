@@ -1,8 +1,9 @@
 //! The game's numbers, and who may move and catch.
 
-use crate::geom::{Vec3, facing};
+use crate::geom::{Vec2, Vec3, facing};
 use crate::model::{Body, Phase, Role, Status};
-use crate::world::World;
+use crate::physics::Stride;
+use crate::world::{World, tree_slot};
 
 pub const TICK_HZ: u32 = 20;
 /// Seconds per tick. Every step in the game is exactly this long.
@@ -89,13 +90,17 @@ pub fn secs(s: u32) -> u32 {
 
 /// The speed an avatar moves at in `phase` under `tuning`, or `None`
 /// while it is held still: frozen, or a seeker while the hiders hide.
-pub fn mobility(phase: Phase, role: Role, status: Status, tuning: Tuning) -> Option<f32> {
+pub fn mobility(phase: Phase, role: Role, status: Status, tuning: Tuning) -> Option<Stride> {
     let moving = status == Status::Active
         && matches!(
             (phase, role),
             (Phase::Hiding { .. }, Role::Hider) | (Phase::Seeking { .. }, _)
         );
-    moving.then(|| tuning.speed(role))
+    let speed = tuning.speed(role);
+    moving.then_some(match role {
+        Role::Seeker => Stride::fly(speed),
+        Role::Hider => Stride::walk(speed),
+    })
 }
 
 /// How many seekers a round of `players` starts with: one for every
@@ -118,6 +123,26 @@ pub fn in_sight(a: Body, b: Body, world: &World) -> bool {
 
 /// How close a hider must come to a frozen one to thaw it.
 pub const THAW_DIST: f32 = 1.2;
+/// How long a thawed hider is safe from being tagged again.
+pub const THAW_GRACE_SECS: u32 = 3;
+
+/// The first slot under the tree that no frozen hider at `frozen` holds.
+pub fn free_slot(frozen: &[Vec2]) -> Vec2 {
+    (0..)
+        .map(tree_slot)
+        .find(|&p| frozen.iter().all(|f| f.distance(p) > 0.1))
+        .expect("an endless run of slots has one free")
+}
+
+/// Standing at `slot` under the tree, facing out.
+pub fn under_tree(slot: Vec2) -> Body {
+    Body {
+        pos: slot,
+        yaw: slot.x.atan2(slot.y),
+        y: 0.0,
+        vy: 0.0,
+    }
+}
 
 /// Whether `rescuer` stands close enough, across and up, to thaw `frozen`.
 pub fn can_thaw(rescuer: Body, frozen: Body) -> bool {
@@ -142,22 +167,22 @@ mod tests {
     use crate::model::Tick;
 
     #[test]
-    fn only_an_active_avatar_moves_and_the_seeker_waits_out_the_hide() {
+    fn only_an_active_avatar_moves_the_seeker_waits_out_the_hide_and_flies() {
         let seek = Phase::Seeking { until: Tick(9) };
         let hide = Phase::Hiding { until: Tick(9) };
         let t = Tuning::default();
         assert_eq!(
             mobility(seek, Role::Hider, Status::Active, t),
-            Some(HIDER_SPEED)
+            Some(Stride::walk(HIDER_SPEED))
         );
         assert_eq!(mobility(seek, Role::Hider, Status::Frozen, t), None);
         assert_eq!(
             mobility(seek, Role::Seeker, Status::Active, t),
-            Some(SEEKER_SPEED)
+            Some(Stride::fly(SEEKER_SPEED))
         );
         assert_eq!(
             mobility(hide, Role::Hider, Status::Active, t),
-            Some(HIDER_SPEED)
+            Some(Stride::walk(HIDER_SPEED))
         );
         assert_eq!(mobility(hide, Role::Seeker, Status::Active, t), None);
         assert_eq!(mobility(Phase::Lobby, Role::Hider, Status::Active, t), None);
@@ -198,8 +223,14 @@ mod tests {
 
         let seek = Phase::Seeking { until: Tick(9) };
         let stride = |role, t| mobility(seek, role, Status::Active, t);
-        assert_eq!(stride(Role::Seeker, seekers), Some(seekers.seeker_speed));
-        assert_eq!(stride(Role::Hider, seekers), Some(HIDER_SPEED));
+        assert_eq!(
+            stride(Role::Seeker, seekers),
+            Some(Stride::fly(seekers.seeker_speed))
+        );
+        assert_eq!(
+            stride(Role::Hider, seekers),
+            Some(Stride::walk(HIDER_SPEED))
+        );
 
         let reach = |t: Tuning| {
             let world = World::open();

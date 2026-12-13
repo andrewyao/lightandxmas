@@ -99,11 +99,13 @@ async fn two_clients_and_a_bot_play_a_round_to_the_end() {
 }
 
 #[tokio::test]
-async fn a_seeker_that_reaches_and_faces_a_hider_catches_it() {
+async fn a_sleigh_flies_over_the_room_and_catches_a_hider_where_it_lands() {
     let server = common::start().await;
     let mut a = Client::connect(server.addr(), "a").await;
     let mut b = Client::connect(server.addr(), "b").await;
-    host_starts(&mut a, config(2, 0, 20, 30)).await;
+    // Seed 7 stands the hider in the open, with clear air between it and
+    // the sleigh once the sleigh is up and goes round the tree.
+    host_starts(&mut a, config(2, 0, 3, 60)).await;
 
     play(&mut [&mut a, &mut b], 5, |cs| {
         cs.iter().all(|c| c.view().me.is_some())
@@ -117,38 +119,35 @@ async fn a_seeker_that_reaches_and_faces_a_hider_catches_it() {
     };
     let (sid, hid) = (s.rep.you(), h.rep.you());
 
-    // The hider parks a metre behind the frozen seeker, outside its catch
-    // wedge, so only the seeker's own turn can catch it. Spawns on a big map
-    // lie far apart, so the hiding phase is long enough to walk there.
+    // The hider stands still. The sleigh climbs to the top of its flight,
+    // flies there by way of a point beside the tree if the tree is in the
+    // way, and lets go over the hider to glide down onto it.
+    let mut way: Option<Vec2> = None;
     play(&mut [&mut *s, &mut *h], 60, |cs| {
-        let (s, h) = (&cs[0], &cs[1]);
-        let hiding = matches!(h.view().phase, Phase::Hiding { .. });
-        let hmove = {
-            let hv = h.view();
-            let me = hv.me.unwrap().body.pos;
-            let them = hv.others.iter().find(|o| o.id == sid).unwrap().body;
-            let to = them.pos - facing(them.yaw) - me;
-            (hiding && to.length() > 0.3).then(|| yaw_toward(to))
-        };
-        let smove = {
-            let sv = s.view();
-            let me = sv.me.unwrap().body.pos;
-            let hider = sv.others.iter().find(|o| o.id == hid).map(|o| o.body.pos);
-            hider.map(|p| {
-                let to = p - me;
-                let mv = if to.length() > 1.5 {
-                    FORWARD
-                } else {
-                    Vec2::ZERO
-                };
-                (mv, yaw_toward(to))
-            })
-        };
-        if let Some(yaw) = hmove {
-            cs[1].input(FORWARD, yaw);
-        }
-        if let Some((mv, yaw)) = smove {
-            cs[0].input(mv, yaw);
+        let sv = cs[0].view();
+        let seeking = matches!(sv.phase, Phase::Seeking { .. });
+        let me = sv.me.unwrap().body;
+        let hider = sv.others.iter().find(|o| o.id == hid).map(|o| o.body.pos);
+        let steer = hider.filter(|_| seeking).map(|target| {
+            let w = *way.get_or_insert_with(|| {
+                let mid = (me.pos + target) * 0.5;
+                let side = Vec2::new(me.pos.y - target.y, target.x - me.pos.x).normalize_or_zero();
+                if mid.length() < 6.0 { side * 8.0 } else { mid }
+            });
+            let high = me.y > game::physics::FLY_TOP - 1.0;
+            let goal = if me.pos.distance(w) > 1.0 && w != target {
+                w
+            } else {
+                way = Some(target);
+                target
+            };
+            let to = goal - me.pos;
+            let over = goal == target && to.length() < 0.6;
+            let mv = if high && !over { FORWARD } else { Vec2::ZERO };
+            (mv, yaw_toward(to), !over)
+        });
+        if let Some((mv, yaw, jump)) = steer {
+            cs[0].input_jump(mv, yaw, jump);
         }
         cs.iter()
             .all(|c| got(c, |e| matches!(e, Event::RoundEnd { .. })))

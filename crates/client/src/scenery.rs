@@ -1,14 +1,37 @@
-//! How the world's props and pads look. The game describes a prop as a box
-//! or cylinder with a material, which is all physics needs; here each is
+//! How the world's props and pads look. The game describes a prop as a
+//! box, cylinder, cone, or ball with a material, which is all physics needs; here each is
 //! drawn as that shape in its material, and each pad as a sprung plate
 //! with a glowing rim.
 
 use game::Prop;
 use glam::Vec3;
-use lightrender::{Instance, Material, Shape};
+use lightrender::{Instance, Material, PointLight, Shape};
 
 fn shape(shape: Shape, at: Vec3, size: Vec3, yaw: f32, color: [f32; 3], m: Material) -> Instance {
     Instance::new(shape, at, size, yaw, color).with_material(m)
+}
+
+/// The room's lamps: the tree's lights, and the fire, found as the
+/// tallest glowing cone: candle flames are short.
+pub fn lights(world: &game::World) -> Vec<PointLight> {
+    let tree = PointLight {
+        pos: Vec3::new(0.0, 10.0, 0.0),
+        radius: 34.0,
+        color: [1.0, 0.78, 0.5],
+        intensity: 2.2,
+    };
+    let fire = world
+        .props
+        .iter()
+        .filter(|p| p.shape == game::Shape::Cone && p.material == game::Material::Glow)
+        .max_by(|a, b| a.size.y.total_cmp(&b.size.y))
+        .map(|p| PointLight {
+            pos: Vec3::new(p.center.x, p.center.y + 1.5, p.center.z),
+            radius: 30.0,
+            color: [1.0, 0.55, 0.22],
+            intensity: 3.0,
+        });
+    std::iter::once(tree).chain(fire).collect()
 }
 
 /// Appends what `p` looks like to `out`.
@@ -16,6 +39,8 @@ pub fn prop(p: &Prop, out: &mut Vec<Instance>) {
     let s = match p.shape {
         game::Shape::Box => Shape::Box,
         game::Shape::Cylinder => Shape::Cylinder,
+        game::Shape::Cone => Shape::Cone,
+        game::Shape::Sphere => Shape::Sphere,
     };
     out.push(shape(
         s,

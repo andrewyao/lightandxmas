@@ -10,7 +10,7 @@ use crate::rng::Rng;
 use crate::rules::{CATCH_HEIGHT, DT, TICK_HZ, Tuning, in_sight};
 use crate::world::PAD_RADIUS;
 use crate::world::nav::NavGrid;
-use crate::world::{Solid, World};
+use crate::world::{Solid, World, tree_slot};
 
 /// How far a hider goes to thaw a frozen teammate.
 const RESCUE_DIST: f32 = 30.0;
@@ -97,6 +97,9 @@ struct Skill {
     /// when choosing where to search next.
     hide_picks: u32,
     search_picks: u32,
+    /// The chance a seeker with nowhere better to go checks the tree while
+    /// anything is frozen under it, for rescuers.
+    guard: f32,
 }
 
 impl Skill {
@@ -114,6 +117,7 @@ impl Skill {
             share: false,
             hide_picks: 40,
             search_picks: 12,
+            guard: 0.35,
         };
         match level {
             Difficulty::Easy => Skill {
@@ -122,6 +126,7 @@ impl Skill {
                 flee_dist: 4.0,
                 react: 12,
                 hide_picks: 4,
+                guard: 0.15,
                 ..medium
             },
             Difficulty::Medium => medium,
@@ -132,6 +137,7 @@ impl Skill {
                 scan: 0.6,
                 sly: true,
                 search_picks: 24,
+                guard: 0.5,
                 ..medium
             },
             Difficulty::Extreme => Skill {
@@ -452,8 +458,12 @@ impl Brain {
                         .unwrap_or_default();
                 }
                 if self.path.is_empty() {
+                    let jailed = s.avatars.iter().any(|a| a.status == Status::Frozen);
                     self.path = match *hunt {
                         Some(h) => sweep(s, h.near, rng),
+                        None if jailed && rng.chance(skill.guard) => {
+                            sweep(s, tree_slot(rng.below(16)) * 2.5, rng)
+                        }
                         None => explore(s, visited, skill, rng),
                     }
                     .unwrap_or_default();
@@ -958,7 +968,12 @@ mod tests {
             let input = brain
                 .think(&senses(seeker, &avatars, world, &nav, t), &mut rng)
                 .clamped();
-            seeker.body = physics::step(seeker.body, &input, SEEKER_SPEED, world);
+            seeker.body = physics::step(
+                seeker.body,
+                &input,
+                physics::Stride::walk(SEEKER_SPEED),
+                world,
+            );
             can_catch(seeker.body, hider.body, world, Tuning::default())
         })
     }
@@ -1031,7 +1046,12 @@ mod tests {
                     return true;
                 }
                 let before = seeker.body.pos;
-                seeker.body = physics::step(seeker.body, &input, SEEKER_SPEED, &world);
+                seeker.body = physics::step(
+                    seeker.body,
+                    &input,
+                    physics::Stride::walk(SEEKER_SPEED),
+                    &world,
+                );
                 heading = heading + (seeker.body.pos - before);
             }
             // Searching or not, it kept to its path.
@@ -1259,7 +1279,12 @@ mod tests {
                     intel: NO_INTEL,
                 };
                 let input = brain.think(&senses, &mut rng).clamped();
-                seeker.body = physics::step(seeker.body, &input, SEEKER_SPEED, &world);
+                seeker.body = physics::step(
+                    seeker.body,
+                    &input,
+                    physics::Stride::walk(SEEKER_SPEED),
+                    &world,
+                );
                 can_catch(seeker.body, hider.body, &world, Tuning::default())
             });
             assert!(
@@ -1305,7 +1330,12 @@ mod tests {
                 intel: NO_INTEL,
             };
             let input = brain.think(&senses, &mut rng).clamped();
-            seeker.body = physics::step(seeker.body, &input, SEEKER_SPEED, &world);
+            seeker.body = physics::step(
+                seeker.body,
+                &input,
+                physics::Stride::walk(SEEKER_SPEED),
+                &world,
+            );
             can_catch(seeker.body, hider.body, &world, Tuning::default())
         });
         assert!(
@@ -1350,7 +1380,12 @@ mod tests {
             };
             let input = brain.think(&senses, &mut rng).clamped();
             let before = seeker.body.vy;
-            seeker.body = physics::step(seeker.body, &input, SEEKER_SPEED, world);
+            seeker.body = physics::step(
+                seeker.body,
+                &input,
+                physics::Stride::walk(SEEKER_SPEED),
+                world,
+            );
             if before <= 0.0 && seeker.body.vy > physics::launch_speed(JUMP_APEX) + 1.0 {
                 throws += 1;
             }

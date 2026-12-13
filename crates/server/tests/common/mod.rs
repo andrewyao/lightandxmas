@@ -116,7 +116,12 @@ impl Client {
 
     /// Queues one tick of input. A no-op until this client has an avatar.
     pub fn input(&mut self, mv: Vec2, yaw: f32) {
-        if let Some(f) = self.rep.input(mv, yaw, false) {
+        self.input_jump(mv, yaw, false);
+    }
+
+    /// As `input`, holding jump if `jump`: a sleigh climbs while it is held.
+    pub fn input_jump(&mut self, mv: Vec2, yaw: f32, jump: bool) {
+        if let Some(f) = self.rep.input(mv, yaw, jump) {
             self.outbox.push(f);
         }
     }

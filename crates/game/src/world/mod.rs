@@ -1,10 +1,12 @@
 //! The scene: what blocks movement and sight, and what the engine draws.
 //!
-//! The server generates a kitchen `World` once per round and sends it whole
+//! The server generates a house `World` once per round and sends it whole
 //! in `RoundStart`. Clients never run the generators, so native and wasm float
 //! or RNG drift cannot desync the scene.
 
-mod kitchen;
+mod house;
+
+pub use house::tree_slot;
 pub(crate) mod nav;
 
 use serde::{Deserialize, Serialize};
@@ -18,8 +20,6 @@ use nav::NavGrid;
 pub const HALF_EXTENT: f32 = 60.0;
 /// Half the side of `World::open`'s field.
 const OPEN_HALF: f32 = 20.0;
-/// The side of the square whose cover `Builder::dense` counts are for.
-const DENSITY_SIDE: f32 = 40.0;
 /// Every world has this many spawn points, enough for a full room.
 pub const SPAWNS: usize = 48;
 /// The share of walkable cells that must be one connected region.
@@ -39,6 +39,10 @@ pub const MAX_PADS: usize = 64;
 pub enum Shape {
     Box,
     Cylinder,
+    /// Its base at the bottom of its size, its tip at the top.
+    Cone,
+    /// An ellipsoid filling its size.
+    Sphere,
 }
 
 /// What a surface is made of. The renderer draws each as a pattern over
@@ -52,6 +56,14 @@ pub enum Material {
     Tile,
     Fabric,
     Metal,
+    Brick,
+    /// Needles and leaves.
+    Foliage,
+    /// Rough wood: a trunk, a log.
+    Bark,
+    Stone,
+    /// Lit from within: fairy lights, a fire, the night through a window.
+    Glow,
 }
 
 /// One drawable. `center` and `size` are world space with Y up. A cylinder's
@@ -134,7 +146,7 @@ impl World {
         }
     }
 
-    /// A kitchen, deterministic in `seed`. Retries with `seed + 1` until
+    /// A house, deterministic in `seed`. Retries with `seed + 1` until
     /// the walkable area is at least `MIN_CONNECTED` connected.
     pub fn generate(seed: u64) -> World {
         generate_counted(seed).0
@@ -212,7 +224,7 @@ pub(crate) fn generate_counted(seed: u64) -> (World, u64) {
     for attempt in 0..MAX_ATTEMPTS {
         let mut rng = Rng::new(seed.wrapping_add(attempt));
         let mut b = Builder::new(&mut rng);
-        kitchen::build(&mut b);
+        house::build(&mut b);
         let mut world = World {
             bounds: b.bounds,
             solids: b.solids,
@@ -299,7 +311,7 @@ impl<'a> Builder<'a> {
         let c = b.center();
         let footprint = match shape {
             Shape::Box => Footprint::Aabb(b),
-            Shape::Cylinder => Footprint::Circle {
+            Shape::Cylinder | Shape::Cone | Shape::Sphere => Footprint::Circle {
                 center: c,
                 radius: (b.max.x - b.min.x) / 2.0,
             },
@@ -363,15 +375,6 @@ impl<'a> Builder<'a> {
         lo + self.rng.below(hi - lo + 1)
     }
 
-    /// Between `lo` and `hi` for each `DENSITY_SIDE` square of the play
-    /// area, so scattered cover keeps its density on any size of world.
-    fn dense(&mut self, lo: usize, hi: usize) -> usize {
-        let span = self.bounds.max - self.bounds.min;
-        let squares = span.x * span.y / (DENSITY_SIDE * DENSITY_SIDE);
-        let scaled = |n: usize| (n as f32 * squares).round() as usize;
-        self.count(scaled(lo), scaled(hi))
-    }
-
     fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
         xs[self.rng.below(xs.len())]
     }
@@ -409,23 +412,7 @@ mod tests {
     use crate::physics::{RADIUS, blocks};
 
     #[test]
-    fn dense_cover_grows_with_the_play_area() {
-        let mut rng = Rng::new(1);
-        let mut b = Builder::new(&mut rng);
-        b.bounds = Aabb2::centered(Vec2::ZERO, Vec2::new(20.0, 20.0));
-        assert_eq!(b.dense(4, 4), 4);
-        b.bounds = Aabb2::centered(Vec2::ZERO, Vec2::new(60.0, 60.0));
-        assert_eq!(b.dense(4, 4), 36, "nine times the ground");
-        for _ in 0..50 {
-            let n = b.dense(2, 3);
-            assert!((18..=27).contains(&n), "{n}");
-        }
-        b.bounds = Aabb2::centered(Vec2::ZERO, Vec2::new(60.0, 20.0));
-        assert_eq!(b.dense(4, 4), 12, "three times the ground");
-    }
-
-    #[test]
-    fn the_kitchen_is_120_u_across_with_cover_in_every_40_u_square() {
+    fn the_house_is_120_u_across_with_cover_in_every_40_u_square() {
         for seed in 0..3 {
             let w = World::generate(seed);
             assert_eq!(w.bounds, Aabb2::centered(Vec2::ZERO, Vec2::new(60.0, 60.0)));
@@ -474,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn the_kitchen_is_deterministic_connected_and_spawnable_across_20_seeds() {
+    fn the_house_is_deterministic_connected_and_spawnable_across_20_seeds() {
         let mut worst_attempts = 0;
         for seed in 0..20 {
             let (world, attempts) = generate_counted(seed);
@@ -519,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn the_kitchen_has_pads_that_reach_the_top_of_what_they_stand_by() {
+    fn the_house_has_pads_that_reach_the_top_of_what_they_stand_by() {
         for seed in 0..6 {
             let w = World::generate(seed);
             assert!(w.pads.len() >= 3, "{seed}: {} pads", w.pads.len());
@@ -533,26 +520,34 @@ mod tests {
                     d.center
                 );
                 let apex = d.y + d.boost * d.boost / (2.0 * crate::physics::GRAVITY);
+                // What it stands by, short of a shelf it passes under.
                 let beside = w
                     .solids
                     .iter()
-                    .filter(|s| s.shape.distance(d.center) < d.radius + 1.0)
+                    .filter(|s| s.shape.distance(d.center) < d.radius + 1.0 && s.base < apex)
                     .map(|s| s.height)
                     .fold(0.0, f32::max);
-                assert!(beside > d.y, "{seed}: pad stands by something");
+                assert!(
+                    beside > d.y,
+                    "{seed}: pad at {:?} y {} stands by something",
+                    d.center,
+                    d.y
+                );
                 assert!(apex > beside + 1.0, "{seed}: apex {apex} over {beside}");
             }
             for s in &w.spawns {
                 assert!(
-                    w.pads.iter().all(|d| d.center.distance(*s) > d.radius),
-                    "{seed}: spawn {s:?} on a pad"
+                    w.pads
+                        .iter()
+                        .all(|d| d.y > 0.0 || d.center.distance(*s) > d.radius),
+                    "{seed}: spawn {s:?} on a floor pad"
                 );
             }
         }
     }
 
     #[test]
-    fn seeds_produce_different_kitchens() {
+    fn seeds_produce_different_houses() {
         let one = World::generate(1);
         assert_ne!(one, World::generate(2));
         assert!(one.solids.len() > 10, "it has obstacles");

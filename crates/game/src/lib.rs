@@ -4,7 +4,7 @@
 //! - `geom`       ground-plane vectors, footprints, the yaw convention.
 //! - `model`      ids, roles, `Input`, `Phase`, `LobbyConfig`, the roster.
 //! - `rng`        a seeded PCG32. The only source of randomness.
-//! - `world`      the kitchen generator, `World`, `ray_hit`, the server-only nav grid.
+//! - `world`      the house generator, `World`, `ray_hit`, the server-only nav grid.
 //! - `physics`    one fixed step, shared by server, bots, and prediction.
 //! - `rules`      speeds, the catch and thaw tests, phase lengths, limits.
 //! - `bots`       seeker and hider brains that emit `Input`s.
