@@ -550,7 +550,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 <Stepper label="Humans" testid="humans" count=Count::Humans config send/>
                 <Stepper label="Bots" testid="bots" count=Count::Bots config send/>
                 <label class="row balance">
-                    <span class="label">"Hiders ← Balance → Seekers"</span>
+                    <span class="label">"Hiders ← Balance → Santa"</span>
                     <input
                         type="range"
                         min="-100"
@@ -805,7 +805,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
         {move || {
             hud()
                 .map(|h| {
-                    let seeker = h.role == "Seeker";
+                    let seeker = h.role == "Santa";
                     view! {
                         <div class="hud" data-testid="hud">
                             <span class="role" class:seeker=seeker data-testid="role">
@@ -818,7 +818,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 .map(|n| {
                                     view! {
                                         <span data-testid="hiders-left">
-                                            {format!("{n} hiders left")}
+                                            {format!("{n} still free")}
                                         </span>
                                     }
                                 })}
@@ -838,16 +838,16 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                             .then(|| {
                                 view! {
                                     <div class="blind" data-testid="blind">
-                                        <p>{format!("Hiding… {}", h.seconds)}</p>
-                                        <p class="note">"Hiders are hiding. You can look soon."</p>
+                                        <p>{format!("Eyes shut, Santa… {}", h.seconds)}</p>
+                                        <p class="note">"Everyone is hiding round the house. Not yet, Santa!"</p>
                                     </div>
                                 }
                             })}
                         <p class="hint mouse-only">
-                            "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · click to look with the mouse · Esc frees it · M for music"
+                            "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump (Santa: hold to fly) · click to look with the mouse · Esc frees it · M for music"
                         </p>
                         <p class="hint touch-only">
-                            "Left thumb to move · drag on the right to look · Jump to jump"
+                            "Left thumb to move · drag on the right to look · Jump to jump (Santa: hold to fly)"
                         </p>
                         <TouchControls sv ui/>
                     }

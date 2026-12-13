@@ -13,6 +13,9 @@ const HEARD: usize = 32;
 pub struct Audio {
     mixer: Mixer,
     mood: Option<Mood>,
+    /// The mixer's bar on which the current mood began, so each mood's
+    /// carol starts from its first bar.
+    from: Option<u32>,
     heard: VecDeque<&'static str>,
 }
 
@@ -21,6 +24,7 @@ impl Audio {
         Audio {
             mixer: Mixer::new("lightxmas"),
             mood: None,
+            from: None,
             heard: VecDeque::with_capacity(HEARD),
         }
     }
@@ -58,9 +62,16 @@ impl Audio {
     /// Keeps the music scheduled ahead in `mood`; call every frame. No mood
     /// is silence, and the next mood starts its progression over.
     pub fn music(&mut self, mood: Option<Mood>) {
+        if mood != self.mood {
+            self.from = None;
+        }
         self.mood = mood;
+        let from = &mut self.from;
         match mood {
-            Some(m) => self.mixer.music(m.bpm(), |bar| music::bar(m, bar)),
+            Some(m) => self.mixer.music(m.bpm(), |bar| {
+                let first = *from.get_or_insert(bar);
+                music::bar(m, bar.wrapping_sub(first))
+            }),
             None => self.mixer.rest(),
         }
     }

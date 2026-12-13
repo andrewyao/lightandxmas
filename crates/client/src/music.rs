@@ -1,12 +1,12 @@
-//! Background music whose mood follows the game: a bar at a time, made of
-//! notes drawn deterministically from the bar's index, each note a few
+//! Background music whose mood follows the game: Christmas carols, a bar at
+//! a time, each mood with its own carols and arrangement, each note a few
 //! `sound::Tone`s for the shell to play.
 
 use game::{Phase, ViewState};
 
+use crate::carols::{self, Arrangement, DECK_THE_HALLS, JINGLE_CHORUS, JINGLE_VERSE, SILENT_NIGHT};
 use crate::minimap::threatens;
 pub use lightaudio::music::{BEATS_PER_BAR, Conductor, Due, Note, Voice, tones};
-use lightaudio::music::{IN, MAJOR, MINOR};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Mood {
@@ -55,7 +55,7 @@ impl Mood {
         }
     }
 
-    fn style(self) -> &'static Style {
+    fn arrangement(self) -> &'static Arrangement {
         match self {
             Mood::Lobby => &LOBBY,
             Mood::Hiding => &HIDING,
@@ -66,138 +66,54 @@ impl Mood {
     }
 
     pub fn bpm(self) -> f32 {
-        self.style().bpm
+        self.arrangement().bpm
     }
 }
 
-/// How one mood plays: a five-note scale over `root`, a chord per bar
-/// cycling through `chords` (scale degrees), a melody that plays each
-/// eighth with probability `density`, bass on `bass_beats`, and an
-/// eighth-note pulse when `pulse`.
-#[derive(Debug)]
-struct Style {
-    bpm: f32,
-    root: u8,
-    scale: [u8; 5],
-    chords: [u8; 4],
-    density: f32,
-    bass_beats: &'static [f32],
-    pulse: bool,
-}
-
-const LOBBY: Style = Style {
-    bpm: 72.0,
-    root: 62,
-    scale: MAJOR,
-    chords: [0, 2, 3, 1],
-    density: 0.25,
-    bass_beats: &[0.0],
-    pulse: false,
+/// Waiting for a round: Deck the Halls, unhurried.
+const LOBBY: Arrangement = Arrangement {
+    bpm: 108.0,
+    carols: &[&DECK_THE_HALLS],
+    minor: false,
+    bells: false,
+    sparse: false,
 };
-const HIDING: Style = Style {
-    bpm: 84.0,
-    root: 57,
-    scale: MINOR,
-    chords: [0, 3, 2, 4],
-    density: 0.3,
-    bass_beats: &[0.0, 2.5],
-    pulse: false,
+/// Scurrying off to hide: the verse of Jingle Bells, softly.
+const HIDING: Arrangement = Arrangement {
+    bpm: 104.0,
+    carols: &[&JINGLE_VERSE],
+    minor: false,
+    bells: false,
+    sparse: true,
 };
-const SEEKING: Style = Style {
-    bpm: 92.0,
-    root: 62,
-    scale: MINOR,
-    chords: [0, 2, 3, 1],
-    density: 0.35,
-    bass_beats: &[0.0, 2.0],
-    pulse: false,
+/// Santa's out: Jingle Bells with sleigh bells, chorus then verse.
+const SEEKING: Arrangement = Arrangement {
+    bpm: 120.0,
+    carols: &[&JINGLE_CHORUS, &JINGLE_VERSE],
+    minor: false,
+    bells: true,
+    sparse: false,
 };
-const TENSE: Style = Style {
-    bpm: 124.0,
-    root: 52,
-    scale: IN,
-    chords: [0, 0, 1, 3],
-    density: 0.5,
-    bass_beats: &[0.0, 1.0, 2.0, 3.0],
-    pulse: true,
+/// Santa's close, or time is short: the chorus in a minor key, fast.
+const TENSE: Arrangement = Arrangement {
+    bpm: 152.0,
+    carols: &[&JINGLE_CHORUS],
+    minor: true,
+    bells: true,
+    sparse: false,
 };
-const RESULTS: Style = Style {
-    bpm: 66.0,
-    root: 60,
-    scale: MAJOR,
-    chords: [0, 3, 4, 0],
-    density: 0.2,
-    bass_beats: &[0.0],
-    pulse: false,
+/// The round is over: Silent Night, a beat to each dotted quarter.
+const RESULTS: Arrangement = Arrangement {
+    bpm: 54.0,
+    carols: &[&SILENT_NIGHT],
+    minor: false,
+    bells: false,
+    sparse: false,
 };
 
-const PAD_GAIN: f32 = 0.05;
-const PLUCK_GAIN: f32 = 0.06;
-const BASS_GAIN: f32 = 0.08;
-const TICK_GAIN: f32 = 0.025;
-
-/// A small integer hash, so a bar's notes follow from its index alone.
-fn hash(mut x: u32) -> u32 {
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x7feb_352d);
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x846c_a68b);
-    x ^ (x >> 16)
-}
-
-impl Style {
-    /// The midi note `degree` steps up the scale from the root.
-    fn degree(&self, degree: u8) -> u8 {
-        let octave = degree / 5;
-        self.root + self.scale[usize::from(degree % 5)] + 12 * octave
-    }
-}
-
+/// Bar `index` of `mood`'s carols, counted from the first bar of the mood.
 pub fn bar(mood: Mood, index: u32) -> Vec<Note> {
-    let s = mood.style();
-    let chord = s.chords[index as usize % s.chords.len()];
-    let mut notes: Vec<Note> = [0, 2, 4]
-        .into_iter()
-        .map(|step| Note {
-            at_beat: 0.0,
-            beats: BEATS_PER_BAR,
-            midi: s.degree(chord + step),
-            voice: Voice::Pad,
-            gain: PAD_GAIN,
-        })
-        .collect();
-    notes.extend(s.bass_beats.iter().map(|&at_beat| Note {
-        at_beat,
-        beats: 0.5,
-        midi: s.degree(chord) - 12,
-        voice: Voice::Bass,
-        gain: BASS_GAIN,
-    }));
-    let seed = hash(index.wrapping_mul(31).wrapping_add(mood as u32));
-    for eighth in 0..8u8 {
-        let h = hash(seed ^ u32::from(eighth));
-        if (h % 1000) as f32 / 1000.0 < s.density {
-            let step = ((h >> 10) % 5) as u8;
-            notes.push(Note {
-                at_beat: f32::from(eighth) * 0.5,
-                beats: 0.5,
-                midi: s.degree(chord + 5 + step),
-                voice: Voice::Pluck,
-                gain: PLUCK_GAIN,
-            });
-        }
-        if s.pulse {
-            let accent = if eighth % 2 == 0 { 1.0 } else { 0.6 };
-            notes.push(Note {
-                at_beat: f32::from(eighth) * 0.5,
-                beats: 0.25,
-                midi: 0,
-                voice: Voice::Tick,
-                gain: TICK_GAIN * accent,
-            });
-        }
-    }
-    notes
+    carols::bar(mood.arrangement(), index)
 }
 
 #[cfg(test)]
@@ -240,7 +156,7 @@ mod tests {
             for i in 0..64 {
                 for n in bar(mood, i) {
                     assert!((0.0..BEATS_PER_BAR).contains(&n.at_beat));
-                    assert!(n.at_beat + n.beats <= BEATS_PER_BAR);
+                    assert!(n.at_beat + n.beats <= BEATS_PER_BAR + 1e-4);
                     assert!(n.voice == Voice::Tick || (28..=96).contains(&n.midi));
                     assert!(n.gain > 0.0 && n.gain <= 0.1, "quiet under the effects");
                 }
@@ -256,15 +172,33 @@ mod tests {
     }
 
     #[test]
-    fn tension_is_faster_busier_and_pulses() {
+    fn sleigh_bells_ring_only_while_santa_is_out_and_tension_is_faster() {
         assert!(Mood::Tense.bpm() > Mood::Seeking.bpm());
         assert!(Mood::Seeking.bpm() > Mood::Lobby.bpm());
-        assert!(per_bar(Mood::Tense, Voice::Pluck) > per_bar(Mood::Seeking, Voice::Pluck));
-        assert!(per_bar(Mood::Tense, Voice::Bass) > per_bar(Mood::Seeking, Voice::Bass));
-        assert_eq!(per_bar(Mood::Tense, Voice::Tick), 8.0);
-        for calm in [Mood::Lobby, Mood::Hiding, Mood::Seeking, Mood::Results] {
+        assert!(Mood::Results.bpm() < Mood::Lobby.bpm());
+        for out in [Mood::Seeking, Mood::Tense] {
+            assert_eq!(per_bar(out, Voice::Tick), 8.0);
+        }
+        for calm in [Mood::Lobby, Mood::Hiding, Mood::Results] {
             assert_eq!(per_bar(calm, Voice::Tick), 0.0);
         }
+        assert_eq!(per_bar(Mood::Hiding, Voice::Bass), 0.0, "the hide is soft");
+    }
+
+    #[test]
+    fn the_seek_plays_jingle_bells_from_its_first_bar() {
+        let tune: Vec<u8> = bar(Mood::Seeking, 0)
+            .iter()
+            .filter(|n| n.voice == Voice::Pluck && n.midi < 80)
+            .map(|n| n.midi)
+            .collect();
+        assert_eq!(tune, [71, 71, 71], "jin-gle bells");
+        let minor: Vec<u8> = bar(Mood::Tense, 0)
+            .iter()
+            .filter(|n| n.voice == Voice::Pluck && n.midi < 80)
+            .map(|n| n.midi)
+            .collect();
+        assert_eq!(minor, [70, 70, 70], "and darker when Santa is near");
     }
 
     #[test]

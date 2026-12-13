@@ -100,15 +100,15 @@ pub struct Hud {
 
 pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
     let role = match view.me {
-        Some(m) if m.status == Status::Frozen => "Frozen · a teammate can thaw you",
-        Some(m) if m.role == Role::Seeker => "Seeker",
+        Some(m) if m.status == Status::Frozen => "Frozen under the tree · a friend can thaw you",
+        Some(m) if m.role == Role::Seeker => "Santa",
         Some(_) => "Hider",
         None => "Spectating",
     };
     let phase = match view.phase {
         Phase::Lobby => "Lobby",
-        Phase::Hiding { .. } => "Hiding",
-        Phase::Seeking { .. } => "Seeking",
+        Phase::Hiding { .. } => "Hide!",
+        Phase::Seeking { .. } => "Santa's coming",
         Phase::Results { .. } => "Results",
     };
     let watching = match camera {
@@ -128,8 +128,8 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
 /// The results' headline.
 pub fn winner(role: Role) -> &'static str {
     match role {
-        Role::Seeker => "The seeker wins",
-        Role::Hider => "The hiders win",
+        Role::Seeker => "Santa wins! Everyone's under the tree",
+        Role::Hider => "The hiders win! Merry Christmas",
     }
 }
 
@@ -156,12 +156,12 @@ pub fn skill_note(skill: Difficulty) -> &'static str {
 
 /// The toast when `name` is caught.
 pub fn caught(name: &str) -> String {
-    format!("{name} was frozen")
+    format!("{name} is frozen under the tree")
 }
 
 /// The toast when `by` thaws `name`.
 pub fn thawed(name: &str, by: &str) -> String {
-    format!("{by} thawed {name}")
+    format!("{by} thawed {name}!")
 }
 
 pub fn refusal(why: Refusal) -> String {
@@ -225,7 +225,7 @@ pub fn balanced(config: LobbyConfig, value: f64) -> LobbyConfig {
 pub fn balance_label(balance: i8) -> String {
     match balance {
         0 => "Even".into(),
-        b if b > 0 => format!("Seekers +{b}%"),
+        b if b > 0 => format!("Santa +{b}%"),
         b => format!("Hiders +{}%", b.unsigned_abs()),
     }
 }
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(Camera::Spectate(PlayerId(2)).resolve(&v), Camera::Follow);
         assert_eq!(
             hud(&v, Camera::Follow).role,
-            "Frozen · a teammate can thaw you"
+            "Frozen under the tree · a friend can thaw you"
         );
     }
 
@@ -379,10 +379,10 @@ mod tests {
 
     #[test]
     fn the_toasts_name_who_froze_and_who_won() {
-        assert_eq!(caught("Ann"), "Ann was frozen");
-        assert_eq!(thawed("Ann", "Bo"), "Bo thawed Ann");
-        assert_eq!(winner(Role::Seeker), "The seeker wins");
-        assert_eq!(winner(Role::Hider), "The hiders win");
+        assert_eq!(caught("Ann"), "Ann is frozen under the tree");
+        assert_eq!(thawed("Ann", "Bo"), "Bo thawed Ann!");
+        assert_eq!(winner(Role::Seeker), "Santa wins! Everyone's under the tree");
+        assert_eq!(winner(Role::Hider), "The hiders win! Merry Christmas");
     }
 
     #[test]
@@ -446,7 +446,7 @@ mod tests {
         );
         assert_eq!(
             (h.role.as_str(), h.phase, h.seconds, h.hiders_left, h.blind),
-            ("Seeker", "Hiding", 3, None, true)
+            ("Santa", "Hide!", 3, None, true)
         );
         let h = hud(
             &view(&roster, SEEKING, None, Vec::new()),
@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(balanced(c, -1e9).balance, -100);
         assert_eq!(balanced(c, f64::NAN).balance, 0, "a junk value is even");
         assert_eq!(balance_label(0), "Even");
-        assert_eq!(balance_label(30), "Seekers +30%");
+        assert_eq!(balance_label(30), "Santa +30%");
         assert_eq!(balance_label(-100), "Hiders +100%");
     }
 

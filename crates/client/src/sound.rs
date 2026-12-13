@@ -37,30 +37,85 @@ const LAND: &[Tone] = &[
     tone(Noise, 0.0, 0.0, 0.0, 0.08, 0.25).lowpass(400.0),
     tone(Sine, 110.0, 60.0, 0.0, 0.09, 0.20),
 ];
-const CAPTURE: &[Tone] = &[
-    tone(Triangle, 660.0, 660.0, 0.0, 0.10, 0.20),
-    tone(Triangle, 990.0, 990.0, 0.08, 0.16, 0.20),
-];
+/// One shake of sleigh bells at `t`: a hiss and two high rings.
+const fn shake(t: f32, gain: f32) -> [Tone; 3] {
+    [
+        tone(Noise, 0.0, 0.0, t, 0.05, gain * 0.6).lowpass(9000.0),
+        tone(Sine, 2637.0, 2600.0, t, 0.09, gain * 0.5),
+        tone(Sine, 3520.0, 3480.0, t + 0.01, 0.07, gain * 0.4),
+    ]
+}
+
+/// "Ho" at `t`: a low buzzy voice, falling.
+const fn ho(t: f32, gain: f32) -> [Tone; 2] {
+    [
+        tone(Square, 150.0, 118.0, t, 0.2, gain).lowpass(650.0),
+        tone(Sine, 300.0, 236.0, t, 0.2, gain * 0.5),
+    ]
+}
+
+/// `a` then `b`, as one array of `N = A + B` tones.
+const fn cat<const A: usize, const B: usize, const N: usize>(
+    a: [Tone; A],
+    b: [Tone; B],
+) -> [Tone; N] {
+    let mut out = [a[0]; N];
+    let mut i = 0;
+    while i < A {
+        out[i] = a[i];
+        i += 1;
+    }
+    while i < N {
+        out[i] = b[i - A];
+        i += 1;
+    }
+    out
+}
+
+const JINGLE: [Tone; 12] = cat::<6, 6, 12>(
+    cat::<3, 3, 6>(shake(0.0, 0.16), shake(0.08, 0.12)),
+    cat::<3, 3, 6>(shake(0.16, 0.16), shake(0.24, 0.1)),
+);
+
+/// "Ho ho ho", starting at `t`.
+const fn ho_ho_ho(t: f32) -> [Tone; 6] {
+    cat::<4, 2, 6>(
+        cat::<2, 2, 4>(ho(t, 0.2), ho(t + 0.28, 0.2)),
+        ho(t + 0.56, 0.24),
+    )
+}
+
+/// Santa tags someone: bells and a ho ho ho.
+const CAPTURE: &[Tone] = &cat::<12, 6, 18>(JINGLE, ho_ho_ho(0.0));
+/// You are frozen: an icy sweep down through a shimmer.
 const CAUGHT: &[Tone] = &[
-    tone(Triangle, 440.0, 392.0, 0.0, 0.25, 0.22).lowpass(2000.0),
-    tone(Triangle, 330.0, 294.0, 0.22, 0.45, 0.22).lowpass(1500.0),
+    tone(Sine, 2093.0, 523.0, 0.0, 0.5, 0.16),
+    tone(Noise, 0.0, 0.0, 0.0, 0.45, 0.08).lowpass(6000.0),
+    tone(Triangle, 392.0, 330.0, 0.35, 0.5, 0.18).lowpass(1500.0),
 ];
+/// Someone is thawed: a glockenspiel run up.
 const THAW: &[Tone] = &[
-    tone(Sine, 523.0, 523.0, 0.0, 0.15, 0.14),
-    tone(Sine, 659.0, 659.0, 0.06, 0.15, 0.14),
-    tone(Sine, 784.0, 784.0, 0.12, 0.30, 0.14),
+    tone(Sine, 1047.0, 1047.0, 0.0, 0.3, 0.14),
+    tone(Sine, 1319.0, 1319.0, 0.07, 0.3, 0.14),
+    tone(Sine, 1568.0, 1568.0, 0.14, 0.3, 0.14),
+    tone(Sine, 2093.0, 2093.0, 0.21, 0.5, 0.14),
 ];
-const ROUND_START: &[Tone] = &[
-    tone(Triangle, 392.0, 392.0, 0.0, 0.12, 0.18),
-    tone(Triangle, 392.0, 392.0, 0.25, 0.12, 0.18),
-    tone(Triangle, 784.0, 784.0, 0.50, 0.40, 0.22),
-];
+/// Santa sets out: bells, then a ho ho ho.
+const ROUND_START: &[Tone] = &cat::<12, 6, 18>(JINGLE, ho_ho_ho(0.4));
+/// Jin-gle bells, jin-gle bells, on bells.
 const WIN: &[Tone] = &[
-    tone(Triangle, 523.0, 523.0, 0.0, 0.15, 0.20),
-    tone(Triangle, 659.0, 659.0, 0.12, 0.15, 0.20),
-    tone(Triangle, 784.0, 784.0, 0.24, 0.15, 0.20),
-    tone(Triangle, 1047.0, 1047.0, 0.36, 0.70, 0.22),
-    tone(Sine, 262.0, 262.0, 0.36, 0.80, 0.20),
+    tone(Sine, 988.0, 988.0, 0.0, 0.2, 0.18),
+    tone(Sine, 988.0, 988.0, 0.2, 0.2, 0.18),
+    tone(Sine, 988.0, 988.0, 0.4, 0.4, 0.18),
+    tone(Sine, 988.0, 988.0, 0.8, 0.2, 0.18),
+    tone(Sine, 988.0, 988.0, 1.0, 0.2, 0.18),
+    tone(Sine, 988.0, 988.0, 1.2, 0.4, 0.18),
+    tone(Sine, 988.0, 988.0, 1.6, 0.2, 0.18),
+    tone(Sine, 1175.0, 1175.0, 1.8, 0.2, 0.18),
+    tone(Sine, 784.0, 784.0, 2.0, 0.3, 0.18),
+    tone(Sine, 880.0, 880.0, 2.3, 0.1, 0.18),
+    tone(Sine, 988.0, 988.0, 2.4, 0.8, 0.2),
+    tone(Triangle, 196.0, 196.0, 2.4, 0.9, 0.18),
 ];
 const LOSE: &[Tone] = &[
     tone(Triangle, 392.0, 392.0, 0.0, 0.25, 0.20).lowpass(1500.0),
