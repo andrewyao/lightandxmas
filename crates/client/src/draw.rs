@@ -62,6 +62,9 @@ pub fn environment() -> Environment {
             shadows: [0.9, 0.9, 1.04],
             ..Grade::NONE
         },
+        // The room is built 10 u to the metre, so bricks, grain, and
+        // weave are drawn the size they would be in a real room.
+        metres_per_unit: 0.1,
     }
 }
 
