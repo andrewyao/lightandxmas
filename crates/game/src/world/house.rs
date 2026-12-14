@@ -73,9 +73,6 @@ const RIBBON: [Paint; 3] = [
     paint([168, 74, 74], Material::Fabric),
     paint([206, 204, 198], Material::Fabric),
 ];
-/// The share of the gift boxes about the room that glow and can be
-/// carried, rather than stand as dull cover.
-const GLOWING: f32 = 0.2;
 const COOKIE: Paint = paint([156, 92, 46], Material::Plain);
 const ICING: Paint = paint([250, 248, 240], Material::Plain);
 const CANDY_DOOR: Paint = paint([176, 40, 48], Material::Wood);
@@ -434,10 +431,7 @@ fn presents(b: &mut Builder) {
         let a = (i as f32 + b.rng.range(-0.2, 0.2)) / n as f32 * TAU;
         let r = SKIRT_R + b.rng.range(0.5, 2.5);
         let c = Vec2::new(a.cos(), a.sin()) * r;
-        if b.rng.chance(GLOWING) {
-            b.gift_spots.push(Vec3::new(c.x, 0.0, c.y));
-            continue;
-        }
+        b.gift_boxes += 1;
         let half = Vec2::new(b.rng.range(1.2, 2.2), b.rng.range(1.2, 2.2));
         let tall = b.rng.range(1.4, 3.4);
         let wrap = b.pick(&WRAP);
@@ -885,11 +879,7 @@ fn present_pile(k: &mut Kit, c: Vec2) {
     for i in 0..n {
         let a = i as f32 / n as f32 * TAU + k.b.rng.range(0.0, 1.0);
         let at = c + Vec2::new(a.cos(), a.sin()) * 1.2;
-        if k.b.rng.chance(GLOWING) {
-            let p = k.pt(at);
-            k.b.gift_spots.push(Vec3::new(p.x, 0.0, p.y));
-            continue;
-        }
+        k.b.gift_boxes += 1;
         let half = Vec2::new(k.b.rng.range(0.7, 1.3), k.b.rng.range(0.7, 1.3));
         let tall = k.b.rng.range(1.2, 2.6);
         let wrap = k.b.pick(&WRAP);

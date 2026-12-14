@@ -3,6 +3,7 @@
 //!
 //! - `geom`       ground-plane vectors, footprints, the yaw convention.
 //! - `costume`    what each hider wears, and how that lets it move.
+//! - `gifts`      the glowing gifts hiders carry to the Gingerbread Houses.
 //! - `model`      ids, roles, `Input`, `Phase`, `LobbyConfig`, the roster.
 //! - `rng`        a seeded PCG32. The only source of randomness.
 //! - `world`      the house generator, `World`, `ray_hit`, the server-only nav grid.
@@ -23,6 +24,7 @@ mod authority;
 mod bots;
 pub mod costume;
 pub mod geom;
+mod gifts;
 mod model;
 pub mod physics;
 mod replica;
@@ -35,10 +37,11 @@ mod world;
 pub use authority::{Room, Step, To};
 pub use costume::{Build, Costume};
 pub use geom::{Aabb2, Footprint, Vec2, Vec3};
+pub use gifts::{Gift, GiftId, GiftState, Picker};
 pub use model::{
     AvatarState, Body, ConnId, Control, Difficulty, Input, Link, LobbyConfig, Member, Phase,
     PlayerId, Refusal, Role, Seat, Status, Tick,
 };
 pub use replica::{AvatarView, Event, Replica, ViewState};
 pub use wire::{Frame, WireError};
-pub use world::{Material, Pad, Prop, Shape, Solid, World, tree_slot};
+pub use world::{House, Material, Pad, Prop, Shape, Solid, World, tree_slot};

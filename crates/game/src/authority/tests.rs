@@ -1841,3 +1841,143 @@ fn every_socket_learns_of_the_pause_and_so_does_one_that_joins_or_resumes() {
     assert!(!net.room.paused(), "the lobby is never paused");
     assert_eq!(pauses(&net.take(4)), [false]);
 }
+
+/// Where the round's first glowing gift lies, on the floor.
+fn first_gift(net: &mut Net) -> Vec2 {
+    let r = round(net);
+    match r.gifts.all().first().map(|g| g.state) {
+        Some(crate::gifts::GiftState::Loose { at, .. }) => Vec2::new(at.x, at.z),
+        other => panic!("a loose gift, not {other:?}"),
+    }
+}
+
+fn carrier(net: &mut Net) -> Option<PlayerId> {
+    round(net).gifts.all().iter().find_map(|g| g.carrier())
+}
+
+#[test]
+fn a_hider_carries_a_gift_to_a_house_and_a_new_friend_comes_out() {
+    let (mut net, seeker, [a, b]) = three();
+    let gift = first_gift(&mut net);
+    let far = far_from(&mut net, &[gift]);
+    place(&mut net, seeker, far);
+    let away = far_from(&mut net, &[gift, far]);
+    place(&mut net, b, away);
+    place(&mut net, a, gift);
+    net.ticks(secs(rules::PICKUP_SECS) - 1);
+    assert_eq!(carrier(&mut net), None, "not yet");
+    net.ticks(2);
+    assert_eq!(carrier(&mut net), Some(a));
+
+    let door = round(&mut net).world.houses[0].door;
+    let before = net.room.avatars().len();
+    net.take(1);
+    place(&mut net, a, door);
+    net.tick();
+    let msgs = net.take(1);
+    let delivered = msgs
+        .iter()
+        .any(|m| matches!(m, ServerMsg::Delivered { by, house: 0, .. } if *by == a));
+    assert!(delivered, "a delivery is announced");
+    assert_eq!(carrier(&mut net), None, "it unwraps at the house");
+    let away = far_from(&mut net, &[door, far]);
+    place(&mut net, a, away);
+    net.ticks(secs(rules::UNWRAP_SECS) - 1);
+    assert_eq!(net.room.avatars().len(), before, "still unwrapping");
+    net.tick();
+    let msgs = net.take(1);
+    let freed: Vec<PlayerId> = msgs
+        .iter()
+        .filter_map(|m| match m {
+            ServerMsg::Freed { hider, house: 0 } => Some(*hider),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(freed.len(), 1, "one new friend");
+    let new = net
+        .room
+        .avatars()
+        .into_iter()
+        .find(|s| s.id == freed[0])
+        .expect("the friend plays");
+    assert_eq!((new.role, new.status), (Role::Hider, Status::Active));
+    assert!(new.body.pos.distance(door) < 1.0, "out of the door");
+    assert_eq!(net.room.avatars().len(), before + 1);
+    let (_, roster) = last_roster(&msgs);
+    let member = roster
+        .iter()
+        .find(|m| m.id == new.id)
+        .expect("on the roster");
+    assert_eq!(member.control, Control::Bot);
+    let loose = round(&mut net)
+        .gifts
+        .all()
+        .iter()
+        .filter(|g| matches!(g.state, crate::gifts::GiftState::Loose { .. }))
+        .count();
+    let gifts = usize::from(round(&mut net).world.gifts);
+    assert_eq!(loose, gifts, "a fresh gift takes the delivered one's place");
+}
+
+#[test]
+fn santa_tagging_a_carrier_drops_the_gift_where_it_was_caught() {
+    let (mut net, seeker, [a, b]) = three();
+    let gift = first_gift(&mut net);
+    let far = far_from(&mut net, &[gift]);
+    place(&mut net, seeker, far);
+    let away = far_from(&mut net, &[gift, far]);
+    place(&mut net, b, away);
+    place(&mut net, a, gift);
+    net.ticks(secs(rules::PICKUP_SECS) + 1);
+    assert_eq!(carrier(&mut net), Some(a));
+    let spot = open_spot(&mut net);
+    place(&mut net, seeker, spot);
+    place(&mut net, a, spot + Vec2::new(0.0, 1.0));
+    net.tick();
+    assert_eq!(status(&net, a), Status::Frozen);
+    assert_eq!(carrier(&mut net), None, "dropped");
+    let dropped = round(&mut net)
+        .gifts
+        .all()
+        .iter()
+        .find_map(|g| match g.state {
+            crate::gifts::GiftState::Loose { at, .. } => {
+                let p = Vec2::new(at.x, at.z);
+                // Give or take the step that pushed it off a wall.
+                (p.distance(spot + Vec2::new(0.0, 1.0)) < 0.3).then_some(at.y)
+            }
+            _ => None,
+        });
+    assert_eq!(
+        dropped,
+        Some(0.0),
+        "it lies on the floor where the catch was"
+    );
+}
+
+#[test]
+fn a_full_round_lets_no_more_friends_out() {
+    let (mut net, _, [a, _]) = three();
+    let r = round(&mut net);
+    let mut id = 1000;
+    while r.avatars.len() < usize::from(MAX_PLAYERS) {
+        let mut state = r.avatars[&a].state;
+        state.id = PlayerId(id);
+        id += 1;
+        r.avatars.insert(
+            state.id,
+            Avatar {
+                state,
+                driver: Driver::Bot(Box::new(Brain::new(Role::Hider, Difficulty::Easy))),
+                safe_until: Tick(0),
+            },
+        );
+    }
+    r.releases.push(0);
+    net.tick();
+    assert_eq!(net.room.avatars().len(), usize::from(MAX_PLAYERS));
+    assert!(
+        round(&mut net).releases.is_empty(),
+        "the owed friend is let go"
+    );
+}

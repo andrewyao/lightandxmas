@@ -233,6 +233,22 @@ impl Play {
                     until_ms: now + TOAST_MS,
                 });
             }
+            Some(Event::Delivered { by, .. }) => {
+                let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
+                let roster = roster.unwrap_or_default();
+                self.toasts.push(Toast {
+                    text: ui::delivered(&ui::name_of(&roster, by)),
+                    until_ms: now + TOAST_MS,
+                });
+            }
+            Some(Event::Freed { hider, .. }) => {
+                let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
+                let roster = roster.unwrap_or_default();
+                self.toasts.push(Toast {
+                    text: ui::freed(&ui::name_of(&roster, hider)),
+                    until_ms: now + TOAST_MS,
+                });
+            }
             Some(Event::Refused(why)) => self.ui.refused.set(Some(ui::refusal(why))),
             // Keys held into a pause would carry you off on resume.
             Some(Event::Paused(true)) => self.controls.release_keys(),

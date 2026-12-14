@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::gifts::{Gift, GiftId};
 use crate::model::{AvatarState, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Tick};
 use crate::world::World;
 
@@ -99,6 +100,8 @@ pub(crate) enum ServerMsg {
         phase: Phase,
         ack: Tick,
         avatars: Vec<AvatarState>,
+        /// Every gift in the round. Empty for a blind seeker.
+        gifts: Vec<Gift>,
     },
     /// A seeker caught `hider`, who stands frozen until thawed.
     Caught {
@@ -124,7 +127,23 @@ pub(crate) enum ServerMsg {
     /// Whether the host has paused the room. Sent to everyone when it
     /// changes, and to a socket that joins a paused room.
     Paused(bool),
+    /// `by` brought `gift` to the door of `World::houses[house]`, where it
+    /// unwraps.
+    Delivered {
+        gift: GiftId,
+        by: PlayerId,
+        house: u8,
+    },
+    /// A gift finished unwrapping and `hider`, a new bot, came out of
+    /// `World::houses[house]`.
+    Freed {
+        hider: PlayerId,
+        house: u8,
+    },
 }
+
+/// The most gifts a snapshot may carry, well above a round's.
+pub(crate) const MAX_GIFTS: usize = 512;
 
 pub(crate) fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
     let mut out = vec![VERSION];
@@ -154,6 +173,7 @@ pub(crate) fn decode_server(bytes: &[u8]) -> Result<ServerMsg, WireError> {
     let msg: ServerMsg = decode(bytes)?;
     match &msg {
         ServerMsg::RoundStart { world, .. } if !world.within_limits() => Err(WireError::Malformed),
+        ServerMsg::Snapshot { gifts, .. } if gifts.len() > MAX_GIFTS => Err(WireError::Malformed),
         _ => Ok(msg),
     }
 }
@@ -292,6 +312,7 @@ mod tests {
                 status: Status::Frozen,
                 costume: crate::costume::Costume::Angel,
             }],
+            gifts: Vec::new(),
         };
         let Ok(ServerMsg::Snapshot { avatars, .. }) =
             decode::<ServerMsg>(&encode(&snapshot(2.0, -3.0)))
@@ -357,6 +378,7 @@ mod tests {
             phase: starting,
             ack: Tick(0),
             avatars: Vec::new(),
+            gifts: Vec::new(),
         });
         let Ok(ServerMsg::Snapshot { phase, .. }) = decode_server(&bytes) else {
             panic!("a countdown snapshot decodes");
@@ -377,8 +399,8 @@ mod tests {
         let mut bytes = encode(&world);
         assert_eq!(decode::<World>(&bytes), Ok(world));
         // The prop's material is the last byte before the empty spawn,
-        // pad, house, and gift spot lists.
-        let at = bytes.len() - 5;
+        // pad, house, and gift spot lists and the gift count.
+        let at = bytes.len() - 6;
         assert_eq!(bytes[at], Material::Wood as u8);
         bytes[at] = 200;
         assert_eq!(decode::<World>(&bytes).err(), Some(WireError::Malformed));
@@ -406,6 +428,77 @@ mod tests {
         assert_eq!(decode::<Status>(&bytes), Ok(Status::Frozen));
         bytes[1] += 1;
         assert_eq!(decode::<Status>(&bytes).err(), Some(WireError::Malformed));
+    }
+
+    #[test]
+    fn gifts_a_delivery_and_a_freed_friend_round_trip_and_too_many_gifts_are_malformed() {
+        use crate::gifts::{GiftState, Picker};
+        let gift = |n: u16| Gift {
+            id: GiftId(n),
+            state: GiftState::Loose {
+                at: Vec3::new(1.0, 0.0, 2.0),
+                picker: Some(Picker {
+                    by: PlayerId(3),
+                    since: Tick(4),
+                    done: Tick(44),
+                }),
+            },
+        };
+        let snapshot = |n: usize| ServerMsg::Snapshot {
+            tick: Tick(1),
+            phase: crate::model::Phase::Lobby,
+            ack: Tick(0),
+            avatars: Vec::new(),
+            gifts: (0..n).map(|k| gift(k as u16)).collect(),
+        };
+        let Ok(ServerMsg::Snapshot { gifts, .. }) = decode_server(&encode(&snapshot(2))) else {
+            panic!("a snapshot with gifts decodes");
+        };
+        assert_eq!(gifts, [gift(0), gift(1)]);
+        assert_eq!(
+            decode_server(&encode(&snapshot(MAX_GIFTS + 1))).err(),
+            Some(WireError::Malformed)
+        );
+        let bytes = encode(&ServerMsg::Delivered {
+            gift: GiftId(7),
+            by: PlayerId(2),
+            house: 1,
+        });
+        assert!(matches!(
+            decode_server(&bytes),
+            Ok(ServerMsg::Delivered {
+                gift: GiftId(7),
+                by: PlayerId(2),
+                house: 1
+            })
+        ));
+        let bytes = encode(&ServerMsg::Freed {
+            hider: PlayerId(40),
+            house: 2,
+        });
+        assert!(matches!(
+            decode_server(&bytes),
+            Ok(ServerMsg::Freed {
+                hider: PlayerId(40),
+                house: 2
+            })
+        ));
+        let mut nan = gift(0);
+        nan.state = GiftState::Loose {
+            at: Vec3::new(f32::NAN, 0.0, 0.0),
+            picker: None,
+        };
+        let bad = ServerMsg::Snapshot {
+            tick: Tick(1),
+            phase: crate::model::Phase::Lobby,
+            ack: Tick(0),
+            avatars: Vec::new(),
+            gifts: vec![nan],
+        };
+        assert_eq!(
+            decode_server(&encode(&bad)).err(),
+            Some(WireError::Malformed)
+        );
     }
 
     #[test]

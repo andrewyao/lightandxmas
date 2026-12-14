@@ -25,6 +25,16 @@ pub enum Cue {
     RoundStart,
     Win,
     Lose,
+    /// You picked up a gift.
+    PickedUp,
+    /// A gift reached a Gingerbread House.
+    Delivered {
+        near: f32,
+    },
+    /// A new friend came out of a Gingerbread House.
+    Freed {
+        near: f32,
+    },
 }
 
 use Wave::{Noise, Sine, Square, Triangle};
@@ -124,6 +134,29 @@ const LOSE: &[Tone] = &[
     tone(Triangle, 330.0, 300.0, 0.75, 0.80, 0.22).lowpass(1200.0),
 ];
 
+/// You pick up a gift: a quick sparkle up.
+const PICKED_UP: &[Tone] = &[
+    tone(Sine, 784.0, 784.0, 0.0, 0.12, 0.14),
+    tone(Sine, 1175.0, 1175.0, 0.06, 0.12, 0.14),
+    tone(Sine, 1568.0, 1568.0, 0.12, 0.25, 0.14),
+    tone(Noise, 0.0, 0.0, 0.12, 0.15, 0.04).lowpass(9000.0),
+];
+/// A gift reaches a house: bells and a bright chord.
+const DELIVERED: &[Tone] = &cat::<12, 3, 15>(
+    JINGLE,
+    [
+        tone(Triangle, 523.0, 523.0, 0.3, 0.6, 0.14),
+        tone(Sine, 659.0, 659.0, 0.3, 0.6, 0.12),
+        tone(Sine, 784.0, 784.0, 0.3, 0.7, 0.12),
+    ],
+);
+/// The wrapping bursts and a friend hops out: a pop and a rising whistle.
+const FREED: &[Tone] = &[
+    tone(Noise, 0.0, 0.0, 0.0, 0.06, 0.3).lowpass(3000.0),
+    tone(Sine, 180.0, 90.0, 0.0, 0.08, 0.2),
+    tone(Sine, 600.0, 1800.0, 0.06, 0.3, 0.12),
+];
+
 impl Cue {
     pub fn patch(self) -> &'static [Tone] {
         match self {
@@ -135,13 +168,19 @@ impl Cue {
             Cue::RoundStart => ROUND_START,
             Cue::Win => WIN,
             Cue::Lose => LOSE,
+            Cue::PickedUp => PICKED_UP,
+            Cue::Delivered { .. } => DELIVERED,
+            Cue::Freed { .. } => FREED,
         }
     }
 
     /// Scales every tone of the patch.
     pub fn level(self) -> f32 {
         match self {
-            Cue::Capture { near } | Cue::Thaw { near } => near,
+            Cue::Capture { near }
+            | Cue::Thaw { near }
+            | Cue::Delivered { near }
+            | Cue::Freed { near } => near,
             _ => 1.0,
         }
     }
@@ -156,6 +195,9 @@ impl Cue {
             Cue::RoundStart => "round-start",
             Cue::Win => "win",
             Cue::Lose => "lose",
+            Cue::PickedUp => "picked-up",
+            Cue::Delivered { .. } => "delivered",
+            Cue::Freed { .. } => "freed",
         }
     }
 }
@@ -209,6 +251,12 @@ pub fn event(view: &ViewState<'_>, at: Option<Vec2>, e: &Event) -> Option<Cue> {
         Event::Caught { hider, .. } => near_to(view, at, hider).map(|near| Cue::Capture { near }),
         Event::Thawed { hider, by } if hider == you || by == you => Some(Cue::Thaw { near: 1.0 }),
         Event::Thawed { hider, .. } => near_to(view, at, hider).map(|near| Cue::Thaw { near }),
+        Event::Delivered { by, .. } if by == you => Some(Cue::Delivered { near: 1.0 }),
+        Event::Delivered { by, .. } => near_to(view, at, by).map(|near| Cue::Delivered { near }),
+        Event::Freed { house, .. } => {
+            let door = view.world?.houses.get(usize::from(house))?.door;
+            near(at?.distance(door)).map(|near| Cue::Freed { near })
+        }
         Event::Roster | Event::Refused(_) | Event::Replaced | Event::Paused(_) => None,
     }
 }
@@ -226,6 +274,7 @@ struct Sample {
     status: Status,
     phase: std::mem::Discriminant<Phase>,
     body: Body,
+    carrying: bool,
 }
 
 /// What changed in your own avatar from one draw to the next.
@@ -249,6 +298,7 @@ impl Ears {
             status: me.status,
             phase: std::mem::discriminant(&view.phase),
             body: me.body,
+            carrying: view.carrying().is_some(),
         };
         let last = self.last.replace(now);
         let Some(last) = last.filter(|l| {
@@ -263,6 +313,9 @@ impl Ears {
         }
         if last.body.vy < THUD_VY && now.body.vy > THUD_VY / 2.0 {
             cues.push(Cue::Land);
+        }
+        if !last.carrying && now.carrying {
+            cues.push(Cue::PickedUp);
         }
         cues
     }
@@ -309,6 +362,8 @@ pub(crate) mod tests {
             seconds_left: 100.0,
             tuning: game::rules::Tuning::default(),
             paused: false,
+            gifts: &[],
+            tick: Tick(0),
         }
     }
 
@@ -343,6 +398,44 @@ pub(crate) mod tests {
             out.extend(ears.hear(&v));
         }
         out
+    }
+
+    #[test]
+    fn picking_up_a_gift_chimes_and_a_delivery_rings_near_or_far() {
+        use game::{Gift, GiftId, GiftState};
+        let me = avatar(1, Role::Hider, 0.0);
+        let empty = view(SEEKING, Some(me), Vec::new());
+        let mut ears = Ears::default();
+        assert!(ears.hear(&empty).is_empty());
+        let carried = [Gift {
+            id: GiftId(0),
+            state: GiftState::Carried { by: PlayerId(1) },
+        }];
+        let holding = ViewState {
+            gifts: &carried,
+            ..view(SEEKING, Some(me), Vec::new())
+        };
+        assert_eq!(ears.hear(&holding), [Cue::PickedUp]);
+        assert!(ears.hear(&holding).is_empty(), "once");
+
+        let other = avatar(2, Role::Hider, 30.0);
+        let v = view(SEEKING, Some(me), vec![other]);
+        let at = Some(Vec2::ZERO);
+        let mine = Event::Delivered {
+            gift: GiftId(0),
+            by: PlayerId(1),
+            house: 0,
+        };
+        assert_eq!(event(&v, at, &mine), Some(Cue::Delivered { near: 1.0 }));
+        let theirs = Event::Delivered {
+            gift: GiftId(0),
+            by: PlayerId(2),
+            house: 0,
+        };
+        let Some(Cue::Delivered { near }) = event(&v, at, &theirs) else {
+            panic!("a delivery across the room is heard");
+        };
+        assert!(near < 0.5, "{near}");
     }
 
     #[test]

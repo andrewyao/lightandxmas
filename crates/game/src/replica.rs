@@ -16,6 +16,7 @@ use std::collections::VecDeque;
 
 use crate::costume::Costume;
 use crate::geom::Vec2;
+use crate::gifts::{Gift, GiftId};
 use crate::model::{
     AvatarState, Body, Control, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Status,
     Tick,
@@ -55,6 +56,17 @@ pub enum Event {
     },
     /// The host paused the room, or resumed it.
     Paused(bool),
+    /// `by` brought `gift` to the door of `World::houses[house]`.
+    Delivered {
+        gift: GiftId,
+        by: PlayerId,
+        house: u8,
+    },
+    /// A new friend, `hider`, came out of `World::houses[house]`.
+    Freed {
+        hider: PlayerId,
+        house: u8,
+    },
 }
 
 /// One avatar as the engine should draw it.
@@ -90,9 +102,27 @@ pub struct ViewState<'a> {
     pub tuning: Tuning,
     /// The host stopped the room: nothing moves and the clock stands.
     pub paused: bool,
+    /// Every gift in the round, as the newest snapshot has them.
+    pub gifts: &'a [Gift],
+    /// The newest snapshot's tick, to read gift progress against.
+    pub tick: Tick,
 }
 
 impl ViewState<'_> {
+    /// The gift you carry, if any.
+    pub fn carrying(&self) -> Option<&Gift> {
+        self.gifts.iter().find(|g| g.carrier() == Some(self.you))
+    }
+
+    /// How far along you are picking up a gift, 0 to 1, if you are.
+    pub fn picking_up(&self) -> Option<f32> {
+        self.gifts
+            .iter()
+            .filter_map(|g| g.pickup(self.tick))
+            .find(|(by, _)| *by == self.you)
+            .map(|(_, part)| part)
+    }
+
     /// The seeker's screen stays black while hiders hide.
     pub fn blind(&self) -> bool {
         matches!(self.phase, Phase::Hiding { .. })
@@ -104,6 +134,7 @@ impl ViewState<'_> {
 struct Snapshot {
     tick: Tick,
     avatars: Vec<AvatarState>,
+    gifts: Vec<Gift>,
 }
 
 #[derive(Debug)]
@@ -240,6 +271,7 @@ impl Replica {
                 phase,
                 ack,
                 avatars,
+                gifts,
             } => {
                 self.observe_clock(tick, now_ms);
                 self.phase = phase;
@@ -247,7 +279,11 @@ impl Replica {
                     self.world = None;
                 }
                 self.reconcile(ack, &avatars);
-                self.snapshots.push_back(Snapshot { tick, avatars });
+                self.snapshots.push_back(Snapshot {
+                    tick,
+                    avatars,
+                    gifts,
+                });
                 if self.snapshots.len() > KEPT_SNAPSHOTS {
                     self.snapshots.pop_front();
                 }
@@ -262,6 +298,8 @@ impl Replica {
                 self.paused = on;
                 Some(Event::Paused(on))
             }
+            ServerMsg::Delivered { gift, by, house } => Some(Event::Delivered { gift, by, house }),
+            ServerMsg::Freed { hider, house } => Some(Event::Freed { hider, house }),
         })
     }
 
@@ -396,6 +434,8 @@ impl Replica {
             seconds_left,
             tuning: Tuning::new(self.config.balance),
             paused: self.paused,
+            gifts: self.snapshots.back().map_or(&[], |s| s.gifts.as_slice()),
+            tick: self.snapshots.back().map_or(Tick(0), |s| s.tick),
         }
     }
 

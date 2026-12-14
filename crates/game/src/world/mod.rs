@@ -36,6 +36,11 @@ pub const MAX_SPAWNS: usize = 256;
 pub const MAX_PADS: usize = 64;
 pub const MAX_HOUSES: usize = 64;
 pub const MAX_GIFT_SPOTS: usize = 256;
+/// As many glowing gifts lie out at once as this share of the room's gift
+/// boxes.
+pub const GLOWING: f32 = 0.2;
+/// Random floor spots a world offers for glowing gifts to lie on.
+pub const GIFT_POOL: usize = 96;
 /// Gingerbread Houses in a world generated without a count.
 pub const DEFAULT_HOUSES: usize = 2;
 
@@ -162,9 +167,13 @@ pub struct World {
     pub spawns: Vec<Vec2>,
     pub pads: Vec<Pad>,
     pub houses: Vec<House>,
-    /// Where glowing gifts lie on the floor when the round starts, and
-    /// where a new one appears after a delivery.
+    /// Random reachable spots on the floor, anywhere in the room. Each
+    /// round lays its glowing gifts on `gifts` of them drawn at random,
+    /// and a new one appears on a free one after a delivery.
     pub gift_spots: Vec<Vec3>,
+    /// How many glowing gifts lie out at once: a fifth as many as the
+    /// dull gift boxes about the room.
+    pub gifts: u16,
 }
 
 impl World {
@@ -178,6 +187,7 @@ impl World {
             pads: Vec::new(),
             houses: Vec::new(),
             gift_spots: Vec::new(),
+            gifts: 0,
         }
     }
 
@@ -281,11 +291,17 @@ pub(crate) fn generate_counted(seed: u64, houses: usize) -> (World, u64) {
             spawns: Vec::new(),
             pads: b.pads,
             houses: b.houses,
-            gift_spots: b.gift_spots,
+            gift_spots: Vec::new(),
+            gifts: (b.gift_boxes as f32 * GLOWING).round().max(1.0) as u16,
         };
         let grid = NavGrid::new(&world);
         let connected = grid.connectivity();
         world.spawns = grid.spawns(&mut rng, SPAWNS);
+        world.gift_spots = (0..GIFT_POOL)
+            .filter_map(|_| grid.random_reachable(&mut rng))
+            .map(|i| grid.center(i))
+            .map(|p| Vec3::new(p.x, 0.0, p.y))
+            .collect();
         if connected >= MIN_CONNECTED && world.spawns.len() == SPAWNS {
             return (world, attempt + 1);
         }
@@ -307,7 +323,8 @@ struct Builder<'a> {
     props: Vec<Prop>,
     pads: Vec<Pad>,
     houses: Vec<House>,
-    gift_spots: Vec<Vec3>,
+    /// How many wrapped gift boxes stand about the room.
+    gift_boxes: usize,
     /// Regions nothing may be placed in, such as doorways.
     keep_out: Vec<Aabb2>,
     /// `solids[..structure]` are walls. Furniture may sit flush against them.
@@ -323,7 +340,7 @@ impl<'a> Builder<'a> {
             props: Vec::new(),
             pads: Vec::new(),
             houses: Vec::new(),
-            gift_spots: Vec::new(),
+            gift_boxes: 0,
             keep_out: Vec::new(),
             structure: 0,
         }
@@ -577,33 +594,47 @@ mod tests {
     }
 
     #[test]
-    fn about_a_fifth_of_the_gift_boxes_glow_on_the_floor_where_one_can_reach() {
-        let (mut spots, mut boxes) = (0, 0);
+    fn a_fifth_as_many_gifts_glow_as_boxes_stand_and_their_spots_spread_over_the_floor() {
         for seed in 0..10 {
             let w = World::generate(seed);
             let grid = NavGrid::new(&w);
             for g in &w.gift_spots {
                 assert_eq!(g.y, 0.0, "on the floor");
-                let at = Vec2::new(g.x, g.z);
                 assert!(
-                    grid.nearest_walkable(at)
-                        .is_some_and(|c| grid.in_largest(grid.center(c))),
-                    "{seed}: gift at {at:?} reachable"
+                    grid.in_largest(Vec2::new(g.x, g.z)),
+                    "{seed}: {g:?} reachable"
                 );
             }
-            spots += w.gift_spots.len();
-            boxes += w
+            assert!(w.gift_spots.len() >= GIFT_POOL / 2, "{seed}");
+            assert!(
+                usize::from(w.gifts) < w.gift_spots.len(),
+                "{seed}: free spots"
+            );
+            let boxes = w
                 .props
                 .iter()
                 .filter(|p| {
-                    let wrapped = house::WRAP.iter().any(|w| w.color == p.color);
+                    let wrapped = house::WRAP.iter().any(|x| x.color == p.color);
                     wrapped && p.shape == Shape::Rounded && p.center.y * 2.0 == p.size.y
                 })
                 .count();
-            assert!(!w.gift_spots.is_empty(), "{seed}: some gifts glow");
+            let share = f32::from(w.gifts) / boxes as f32;
+            assert!(
+                (0.12..0.28).contains(&share),
+                "{seed}: {} of {boxes}",
+                w.gifts
+            );
+            // Spread over the whole room, not bunched by the furniture.
+            let quarters = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)];
+            for (sx, sz) in quarters {
+                assert!(
+                    w.gift_spots
+                        .iter()
+                        .any(|g| g.x * sx > 0.0 && g.z * sz > 0.0),
+                    "{seed}: spots in every quarter"
+                );
+            }
         }
-        let share = spots as f32 / (spots + boxes) as f32;
-        assert!((0.1..0.3).contains(&share), "{spots} of {}", spots + boxes);
     }
 
     #[test]

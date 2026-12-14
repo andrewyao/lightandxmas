@@ -435,6 +435,8 @@ mod tests {
             seconds_left: 10.0,
             tuning: game::rules::Tuning::default(),
             paused: false,
+            gifts: &[],
+            tick: game::Tick(0),
         }
     }
 

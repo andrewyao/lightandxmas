@@ -248,6 +248,16 @@ pub fn thawed(name: &str, by: &str) -> String {
     format!("{by} thawed {name}!")
 }
 
+/// The toast when `by` brings a gift to a Gingerbread House.
+pub fn delivered(by: &str) -> String {
+    format!("{by} brought a gift to a Gingerbread House! A friend comes out soon…")
+}
+
+/// The toast when a new friend comes out of a Gingerbread House.
+pub fn freed(name: &str) -> String {
+    format!("{name} came out of the Gingerbread House to hide!")
+}
+
 pub fn refusal(why: Refusal) -> String {
     match why {
         Refusal::NotHost => "Only the host can change the game.".into(),
@@ -374,6 +384,8 @@ mod tests {
             seconds_left: 2.2,
             tuning: game::rules::Tuning::default(),
             paused: false,
+            gifts: &[],
+            tick: game::Tick(0),
         }
     }
 

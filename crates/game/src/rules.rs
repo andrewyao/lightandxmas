@@ -4,7 +4,7 @@ use crate::costume::{Build, Costume};
 use crate::geom::{Vec2, Vec3, facing};
 use crate::model::{AvatarState, Body, Difficulty, Input, Phase, Role, Status};
 use crate::physics::{self, Flight, JUMP_APEX, Stride};
-use crate::world::{World, tree_slot};
+use crate::world::{House, World, tree_slot};
 
 pub const TICK_HZ: u32 = 20;
 /// Seconds per tick. Every step in the game is exactly this long.
@@ -208,6 +208,27 @@ pub fn hung_on_tree(slot: Vec3) -> Body {
         y: slot.y,
         vy: 0.0,
     }
+}
+
+/// How long a hider stands by a glowing gift to pick it up.
+pub const PICKUP_SECS: u32 = 2;
+/// How close, across, a hider stands to a gift to pick it up.
+pub const PICKUP_DIST: f32 = 1.0;
+/// How close, across, a carrier comes to a Gingerbread House's door point
+/// to deliver.
+pub const DELIVER_DIST: f32 = 1.2;
+/// How long a delivered gift unwraps before a new friend comes out.
+pub const UNWRAP_SECS: u32 = 5;
+
+/// Whether a hider at `body` is close enough, across and up, to pick up a
+/// gift lying at `at`.
+pub fn can_pick_up(body: Body, at: Vec3) -> bool {
+    body.pos.distance(Vec2::new(at.x, at.z)) < PICKUP_DIST && (body.y - at.y).abs() < CATCH_HEIGHT
+}
+
+/// Whether a carrier at `body` stands at `house`'s door, on the floor.
+pub fn at_door(body: Body, house: &House) -> bool {
+    body.pos.distance(house.door) < DELIVER_DIST && body.y < CATCH_HEIGHT
 }
 
 /// Whether `rescuer` stands close enough, across and up, to thaw `frozen`.

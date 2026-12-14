@@ -155,6 +155,17 @@ pub fn fall(body: Body, world: &World) -> Body {
     step(body, &input, Stride::walk(0.0), world)
 }
 
+/// The highest surface under an avatar at `p` whose feet are at `y`: the
+/// floor, or the top of whatever it stands on or over within a step.
+pub fn ground(p: Vec2, y: f32, world: &World) -> f32 {
+    world
+        .solids
+        .iter()
+        .filter(|s| over(s, p) && s.height <= y + STEP_UP)
+        .map(|s| s.height)
+        .fold(0.0, f32::max)
+}
+
 /// The circle at `p` overlaps `s`'s footprint.
 fn over(s: &Solid, p: Vec2) -> bool {
     s.shape.distance(p) < RADIUS

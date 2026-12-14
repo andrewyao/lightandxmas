@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::bots::{Brain, Senses};
 use crate::costume::Costume;
 use crate::geom::Vec2;
+use crate::gifts::{Gifts, Happened};
 use crate::model::{
     AvatarState, Body, ConnId, Control, Input, Link, LobbyConfig, Member, Phase, PlayerId, Refusal,
     Role, Seat, Status, Tick,
@@ -79,6 +80,9 @@ struct Round {
     clock: Clock,
     avatars: BTreeMap<PlayerId, Avatar>,
     tuning: Tuning,
+    gifts: Gifts,
+    /// Houses whose gift has unwrapped, each owed a new friend.
+    releases: Vec<u8>,
 }
 
 /// A round's phases. `Phase` adds `Lobby` for the wire.
@@ -331,7 +335,7 @@ impl Room {
             }
             ClientMsg::SitOut => {
                 let seated = match &mut self.stage {
-                    Stage::Round(r) => r.avatars.remove(&from).is_some(),
+                    Stage::Round(r) => r.remove(from),
                     Stage::Lobby | Stage::Starting { .. } => false,
                 };
                 if seated {
@@ -608,12 +612,15 @@ impl Room {
         }
         let until = self.now.plus(secs(self.config.hide_secs.into()));
         let sent = world.clone();
+        let gifts = Gifts::new(&world, &mut self.rng);
         self.stage = Stage::Round(Box::new(Round {
             world,
             nav,
             clock: Clock::Hiding { until },
             avatars,
             tuning: Tuning::new(self.config.balance),
+            gifts,
+            releases: Vec::new(),
         }));
         let msg = ServerMsg::RoundStart {
             world: sent,
@@ -643,7 +650,7 @@ impl Room {
         for id in gone {
             self.humans.remove(id);
             if let Stage::Round(r) = &mut self.stage {
-                r.avatars.remove(id);
+                r.remove(*id);
             }
         }
         if self.host.is_some_and(|h| gone.contains(&h)) {
@@ -705,8 +712,10 @@ impl Room {
         r.simulate(now, &mut self.rng);
         if let Clock::Seeking { .. } = r.clock {
             r.thaw(now, step);
+            r.deliver(now, &mut self.rng, step);
             r.catch(now, step);
         }
+        self.release(step);
         // A catch on the deadline tick wins for the seeker, so settle first.
         self.settle(step);
         let Stage::Round(r) = &mut self.stage else {
@@ -721,6 +730,60 @@ impl Room {
             }
             Clock::Seeking { until } if now >= until => r.finish(now, Role::Hider, step),
             _ => {}
+        }
+    }
+
+    /// A new bot hider comes out of each house whose gift has unwrapped,
+    /// in a costume drawn from the room's `rng`, while the round has room
+    /// for it.
+    fn release(&mut self, step: &mut Step) {
+        let Stage::Round(r) = &mut self.stage else {
+            return;
+        };
+        let houses = std::mem::take(&mut r.releases);
+        let mut freed = false;
+        for house in houses {
+            let full = match &self.stage {
+                Stage::Round(r) => r.avatars.len() >= usize::from(MAX_PLAYERS),
+                Stage::Lobby | Stage::Starting { .. } => true,
+            };
+            if full {
+                continue;
+            }
+            let id = self.mint();
+            self.bots.push(id);
+            let costume = Costume::WARDROBE[self.rng.below(Costume::WARDROBE.len())];
+            let difficulty = self.config.difficulty;
+            let Stage::Round(r) = &mut self.stage else {
+                return;
+            };
+            let Some(h) = r.world.houses.get(usize::from(house)).copied() else {
+                continue;
+            };
+            let state = AvatarState {
+                id,
+                body: Body {
+                    pos: h.door,
+                    yaw: h.facing,
+                    ..Body::default()
+                },
+                role: Role::Hider,
+                status: Status::Active,
+                costume,
+            };
+            r.avatars.insert(
+                id,
+                Avatar {
+                    state,
+                    driver: Driver::Bot(Box::new(Brain::new(Role::Hider, difficulty))),
+                    safe_until: Tick(0),
+                },
+            );
+            step.push(To::All, &ServerMsg::Freed { hider: id, house });
+            freed = true;
+        }
+        if freed {
+            self.push_roster(step);
         }
     }
 
@@ -745,6 +808,7 @@ impl Room {
                     | Clock::Seeking { until }
                     | Clock::Results { until, .. } => later(until),
                 }
+                r.gifts.hold();
                 for a in r.avatars.values_mut() {
                     later(&mut a.safe_until);
                     if let Driver::Human(inputs) = &mut a.driver {
@@ -769,8 +833,8 @@ impl Room {
     fn push_snapshots(&self, step: &mut Step) {
         let phase = self.phase();
         for (id, conn) in self.connected() {
-            let (avatars, ack) = match self.round() {
-                None => (Vec::new(), Tick(0)),
+            let (avatars, ack, gifts) = match self.round() {
+                None => (Vec::new(), Tick(0), Vec::new()),
                 Some(r) => {
                     let mine = r.avatars.get(&id);
                     let blind = matches!(phase, Phase::Hiding { .. })
@@ -785,7 +849,12 @@ impl Room {
                         Some(Driver::Human(inputs)) => inputs.last.tick,
                         _ => Tick(0),
                     };
-                    (avatars, ack)
+                    let gifts = if blind {
+                        Vec::new()
+                    } else {
+                        r.gifts.all().to_vec()
+                    };
+                    (avatars, ack, gifts)
                 }
             };
             let msg = ServerMsg::Snapshot {
@@ -793,6 +862,7 @@ impl Room {
                 phase,
                 ack,
                 avatars,
+                gifts,
             };
             step.push(To::One(conn), &msg);
         }
@@ -800,6 +870,31 @@ impl Room {
 }
 
 impl Round {
+    /// Takes `id` out of the round, dropping any gift it carried at its
+    /// feet. Whether it was in it.
+    fn remove(&mut self, id: PlayerId) -> bool {
+        let Some(a) = self.avatars.remove(&id) else {
+            return false;
+        };
+        self.gifts.drop_from(id, a.state.body, &self.world);
+        true
+    }
+
+    /// Gifts picked up, delivered, and unwrapped this tick. A gift that
+    /// unwraps owes its house a new friend, whom `Room::release` mints.
+    fn deliver(&mut self, now: Tick, rng: &mut Rng, step: &mut Step) {
+        let everyone: Vec<AvatarState> = self.avatars.values().map(|a| a.state).collect();
+        for h in self.gifts.tick(now, &everyone, &self.world, rng) {
+            match h {
+                Happened::PickedUp { .. } => {}
+                Happened::Delivered { gift, by, house } => {
+                    step.push(To::All, &ServerMsg::Delivered { gift, by, house });
+                }
+                Happened::Unwrapped { house } => self.releases.push(house),
+            }
+        }
+    }
+
     /// Each frozen hider that an active hider has reached, in id order,
     /// stands free again, safe from Santa for `THAW_GRACE_SECS`.
     fn thaw(&mut self, now: Tick, step: &mut Step) {
@@ -853,6 +948,7 @@ impl Round {
             else {
                 continue;
             };
+            self.gifts.drop_from(a.state.id, a.state.body, &self.world);
             a.state.status = Status::Frozen;
             a.state.body = hung_on_tree(free_slot(&frozen));
             frozen.push(a.state.body);
