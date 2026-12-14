@@ -88,6 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 id: game::GiftId(0),
                 state: game::GiftState::Unwrapping {
                     house: 0,
+                    since: game::Tick(0),
                     until: game::Tick(40),
                 },
             },

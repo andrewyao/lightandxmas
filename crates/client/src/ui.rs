@@ -1,7 +1,7 @@
 //! What the chrome shows, as plain values derived from a `ViewState`: the
 //! screen, the camera mode, the HUD, and the lobby rules.
 
-use game::rules::{BALANCE_STEP, MAX_BALANCE, MAX_PLAYERS, MIN_PLAYERS, players_per_santa, santas};
+use game::rules::{MAX_EASE, MAX_PLAYERS, MIN_PLAYERS, players_per_santa, santas};
 use game::{
     Control, Difficulty, Link, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Status,
     ViewState,
@@ -304,24 +304,21 @@ pub fn players_stepped(config: LobbyConfig, up: bool) -> Option<LobbyConfig> {
         .then_some(LobbyConfig { players, ..config })
 }
 
-/// `config` with the balance slider at `value`, snapped to its steps and
-/// clamped to its range.
-pub fn balanced(config: LobbyConfig, value: f64) -> LobbyConfig {
-    let step = f64::from(BALANCE_STEP);
-    let max = f64::from(MAX_BALANCE);
-    let snapped = ((value / step).round() * step).clamp(-max, max);
-    LobbyConfig {
-        balance: snapped as i8,
-        ..config
+/// A slider's `value` as an ease, rounded and held to its range. A junk
+/// value is even.
+pub fn ease_of(value: f64) -> u8 {
+    if value.is_finite() {
+        value.round().clamp(0.0, f64::from(MAX_EASE)) as u8
+    } else {
+        MAX_EASE / 2
     }
 }
 
-/// Which side the balance favours, and by how much of its full swing.
-pub fn balance_label(balance: i8) -> String {
-    match balance {
-        0 => "Even".into(),
-        b if b > 0 => format!("Santa +{b}%"),
-        b => format!("Hiders +{}%", b.unsigned_abs()),
+/// `config` with the ease slider at `value`.
+pub fn eased(config: LobbyConfig, value: f64) -> LobbyConfig {
+    LobbyConfig {
+        ease: ease_of(value),
+        ..config
     }
 }
 
@@ -682,16 +679,12 @@ mod tests {
     }
 
     #[test]
-    fn the_balance_slider_snaps_to_fives_and_names_the_favoured_side() {
+    fn the_ease_slider_rounds_and_holds_to_its_range() {
         let c = LobbyConfig::default();
-        assert_eq!(balanced(c, 32.0).balance, 30);
-        assert_eq!(balanced(c, -33.0).balance, -35);
-        assert_eq!(balanced(c, 400.0).balance, 100);
-        assert_eq!(balanced(c, -1e9).balance, -100);
-        assert_eq!(balanced(c, f64::NAN).balance, 0, "a junk value is even");
-        assert_eq!(balance_label(0), "Even");
-        assert_eq!(balance_label(30), "Santa +30%");
-        assert_eq!(balance_label(-100), "Hiders +100%");
+        assert_eq!(eased(c, 32.4).ease, 32);
+        assert_eq!(eased(c, 400.0).ease, MAX_EASE);
+        assert_eq!(eased(c, -1e9).ease, 0);
+        assert_eq!(eased(c, f64::NAN).ease, MAX_EASE / 2, "a junk value is even");
     }
 
     #[test]

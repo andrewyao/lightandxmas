@@ -349,31 +349,39 @@ fn the_host_may_call_off_the_countdown() {
     assert_eq!(round_starts(&net.take(1)), 0);
 }
 #[test]
-fn the_room_takes_a_balance_in_range_and_refuses_one_off_its_steps() {
+fn the_room_takes_an_ease_in_range_and_runs_the_round_it_draws() {
     let mut net = Net::new(1);
     net.join(1, None);
-    for bad in [7, 105, -128] {
-        net.configure(
-            1,
-            LobbyConfig {
-                balance: bad,
-                ..config(2)
-            },
-        );
-        assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig], "{bad}");
+    let past = Some(rules::MAX_EASE + 1);
+    for bad in [
+        LobbyConfig {
+            ease: rules::MAX_EASE + 1,
+            ..config(2)
+        },
+        LobbyConfig {
+            pins: rules::Pins([None, None, None, None, past, None]),
+            ..config(2)
+        },
+    ] {
+        net.configure(1, bad);
+        assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig], "{bad:?}");
     }
     let tilted = LobbyConfig {
-        balance: -35,
+        ease: 0,
         ..config(2)
     };
     net.configure(1, tilted);
     assert!(refusals(&net.take(1)).is_empty());
     net.start(1);
-    assert_eq!(
-        round(&mut net).tuning,
-        Tuning::new(-35),
-        "the round runs it"
-    );
+    let santas = rules::santas(2, tilted.difficulty);
+    let tuning = round(&mut net).tuning;
+    assert_eq!(tuning, Tuning::at([0; rules::KNOBS], santas), "the round runs it");
+    assert_eq!(round(&mut net).world.houses.len(), 1, "one house at Santa's end");
+    let sent = net.take(1).into_iter().find_map(|m| match m {
+        ServerMsg::RoundStart { tuning, .. } => Some(tuning),
+        _ => None,
+    });
+    assert_eq!(sent, Some(tuning), "and tells the players");
 }
 
 /// Runs one human (standing still) with seven bots until the first round
@@ -578,6 +586,7 @@ fn a_round_with_two_santas_plays_to_its_end_and_a_bot_santa_tags() {
                 seed: Some(seed),
                 difficulty: Difficulty::Easy,
                 seek_secs: 120,
+                ease: rules::MAX_EASE,
                 ..config(6)
             },
         );
@@ -591,7 +600,7 @@ fn a_round_with_two_santas_plays_to_its_end_and_a_bot_santa_tags() {
             .collect();
         assert_eq!(santas.len(), 2, "seed {seed}");
         let houses = net.room.world().map(|w| w.houses.len());
-        assert_eq!(houses, Some(3), "seed {seed}: one more house than Santas");
+        assert_eq!(houses, Some(3), "seed {seed}: at full ease, one more house than Santas");
         net.tick_until(20 * 150, |p| matches!(p, Phase::Results { .. }));
         let msgs = net.take(1);
         assert_eq!(round_ends(&msgs).len(), 1, "seed {seed}: one RoundEnd");
@@ -1891,7 +1900,8 @@ fn a_hider_carries_a_gift_to_a_house_and_a_new_friend_comes_out() {
     assert_eq!(carrier(&mut net), None, "it unwraps at the house");
     let away = far_from(&mut net, &[door, far]);
     place(&mut net, a, away);
-    net.ticks(secs(rules::UNWRAP_SECS) - 1);
+    let unwrap = secs(round(&mut net).tuning.unwrap_secs.into());
+    net.ticks(unwrap - 1);
     assert_eq!(net.room.avatars().len(), before, "still unwrapping");
     net.tick();
     let msgs = net.take(1);

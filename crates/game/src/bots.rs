@@ -704,7 +704,7 @@ fn intercept(s: &Senses, t: &AvatarState, seen: Option<&Sighting>, lead: f32) ->
     }
     let along = to * (1.0 / dist);
     let side = (seen.vel - along * seen.vel.dot(along)) * lead;
-    let pace = s.tuning.speed(s.me.role);
+    let pace = s.tuning.speed(s.me.role, false);
     let left = pace * pace - side.dot(side);
     if left <= 0.0 {
         return t.body.pos;

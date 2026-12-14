@@ -3,19 +3,23 @@
 use crate::costume::{Build, Costume};
 use crate::geom::{Vec2, Vec3, facing};
 use crate::model::{AvatarState, Body, Difficulty, Input, Phase, Role, Status};
+use crate::geom::finite;
 use crate::physics::{self, Flight, JUMP_APEX, Stride};
+use crate::rng::Rng;
+use serde::{Deserialize, Serialize};
 use crate::world::{House, World, tree_slot};
 
 pub const TICK_HZ: u32 = 20;
 /// Seconds per tick. Every step in the game is exactly this long.
 pub const DT: f32 = 1.0 / TICK_HZ as f32;
 
-/// Speeds at even balance. Rules read `Tuning`.
+/// Santa's speed, the same whatever the lobby's ease.
+pub const SEEKER_SPEED: f32 = 5.6;
+/// A plain hider's speed at even ease. Rules read `Tuning::hider_speed`.
 pub const HIDER_SPEED: f32 = 4.0;
-pub const SEEKER_SPEED: f32 = HIDER_SPEED * 1.4;
 
-/// Horizontal centre-to-centre distance, strictly less than, at even
-/// balance. Rules read `Tuning::catch_dist`.
+/// Horizontal centre-to-centre distance, strictly less than, Santa catches
+/// at with ease 50. Rules read `Tuning::catch_dist`.
 pub const CATCH_DIST: f32 = 2.0;
 /// The hider must be within this many radians of the seeker's yaw.
 pub const CATCH_HALF_ANGLE: f32 = std::f32::consts::PI / 6.0;
@@ -61,61 +65,160 @@ pub fn santas(players: u8, difficulty: Difficulty) -> u8 {
     (players / players_per_santa(difficulty)).clamp(1, most)
 }
 
-/// Gingerbread Houses in a round with `santas` Santas: one more.
-pub fn houses(santas: u8) -> usize {
-    usize::from(santas) + 1
+/// The lobby's ease runs from 0 (easy for Santa) to `MAX_EASE` (easy for
+/// the hiders).
+pub const MAX_EASE: u8 = 100;
+/// How far, in ease, each unpinned knob strays at random from the ease, at
+/// most. It shrinks near the ends so 0 and `MAX_EASE` stay exact.
+pub const EASE_JITTER: u8 = 8;
+
+/// One number the lobby's ease tilts. Each runs from its Santa end, at
+/// ease 0, to its hiders' end, at `MAX_EASE`. Santa's speed never moves.
+/// WIRE STABILITY: append-only, and `KNOBS` grows with it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Knob {
+    /// Every hider's running speed.
+    HiderSpeed,
+    /// How high every hider jumps, and how fast an angel climbs.
+    HiderJump,
+    /// How much of its speed a hider keeps carrying a gift.
+    GiftWeight,
+    /// How long a delivered gift unwraps, in seconds.
+    Unwrap,
+    /// How many Gingerbread Houses stand: 1 up to one more than the Santas.
+    Houses,
+    /// How far Santa's catch reaches.
+    Reach,
 }
 
-/// The lobby's balance runs from -`MAX_BALANCE` (favour the hiders) to
-/// `MAX_BALANCE` (favour the seekers) in steps of `BALANCE_STEP`.
-pub const MAX_BALANCE: i8 = 100;
-pub const BALANCE_STEP: i8 = 5;
+pub const KNOBS: usize = 6;
 
-/// What full balance does to each seeker number, as a share of it: at
-/// balance `b` the number is multiplied by `1 + swing * b / MAX_BALANCE`.
-/// Hider numbers do not move. Retune the game here.
-pub const SEEKER_SPEED_SWING: f32 = 0.15;
-pub const CATCH_DIST_SWING: f32 = 0.25;
+impl Knob {
+    pub const ALL: [Knob; KNOBS] = [
+        Knob::HiderSpeed,
+        Knob::HiderJump,
+        Knob::GiftWeight,
+        Knob::Unwrap,
+        Knob::Houses,
+        Knob::Reach,
+    ];
 
-/// The speeds and catch reach of one round, from the lobby's balance. The
-/// room, the bots, and prediction all read these, never the constants.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct Tuning {
-    pub seeker_speed: f32,
-    pub hider_speed: f32,
-    /// Horizontal centre-to-centre distance a seeker catches at, strictly
-    /// less than.
-    pub catch_dist: f32,
-}
-
-impl Tuning {
-    pub fn new(balance: i8) -> Tuning {
-        let b = f32::from(balance.clamp(-MAX_BALANCE, MAX_BALANCE)) / f32::from(MAX_BALANCE);
-        let swung = |base: f32, swing: f32| base * (1.0 + swing * b);
-        Tuning {
-            seeker_speed: swung(SEEKER_SPEED, SEEKER_SPEED_SWING),
-            hider_speed: HIDER_SPEED,
-            catch_dist: swung(CATCH_DIST, CATCH_DIST_SWING),
+    /// Its number at the Santa end and at the hiders' end, in a round with
+    /// `santas` Santas. Retune the game here.
+    pub fn ends(self, santas: u8) -> (f32, f32) {
+        match self {
+            Knob::HiderSpeed => (3.2, 4.8),
+            Knob::HiderJump => (0.75, 1.25),
+            Knob::GiftWeight => (0.5, 1.0),
+            Knob::Unwrap => (12.0, 3.0),
+            Knob::Houses => (1.0, f32::from(santas.max(1)) + 1.0),
+            Knob::Reach => (2.5, 1.5),
         }
     }
 
-    pub fn speed(self, role: Role) -> f32 {
-        match role {
+    /// Its number at `ease`, in a round with `santas` Santas. Houses come
+    /// whole.
+    pub fn at(self, ease: u8, santas: u8) -> f32 {
+        let (lo, hi) = self.ends(santas);
+        let t = f32::from(ease.min(MAX_EASE)) / f32::from(MAX_EASE);
+        let v = lo + (hi - lo) * t;
+        match self {
+            Knob::Houses => v.round(),
+            _ => v,
+        }
+    }
+}
+
+/// The knobs the host set by hand in Advanced, by `Knob` order. `None`
+/// follows the ease.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pins(pub [Option<u8>; KNOBS]);
+
+impl Pins {
+    pub fn get(self, knob: Knob) -> Option<u8> {
+        self.0[knob as usize]
+    }
+
+    pub fn with(mut self, knob: Knob, ease: Option<u8>) -> Pins {
+        self.0[knob as usize] = ease.map(|e| e.min(MAX_EASE));
+        self
+    }
+
+    pub fn valid(self) -> bool {
+        self.0.iter().flatten().all(|&e| e <= MAX_EASE)
+    }
+}
+
+/// `ease` strayed at random by up to `EASE_JITTER`, never past either end,
+/// and not at all at an end.
+pub fn jittered(ease: u8, rng: &mut Rng) -> u8 {
+    let ease = ease.min(MAX_EASE);
+    let reach = EASE_JITTER.min(ease).min(MAX_EASE - ease);
+    let span = usize::from(reach) * 2 + 1;
+    let off = u8::try_from(rng.below(span)).unwrap_or(reach);
+    (ease + off).saturating_sub(reach)
+}
+
+/// The numbers of one round, drawn from the lobby's ease and pins at
+/// Start. The room, the bots, and prediction all read these, never the
+/// constants.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tuning {
+    #[serde(deserialize_with = "finite")]
+    pub seeker_speed: f32,
+    #[serde(deserialize_with = "finite")]
+    pub hider_speed: f32,
+    /// Each build's jump height, and an angel's climb, times this.
+    #[serde(deserialize_with = "finite")]
+    pub jump: f32,
+    /// A carrier's speed, times this.
+    #[serde(deserialize_with = "finite")]
+    pub carry: f32,
+    /// Horizontal centre-to-centre distance a seeker catches at, strictly
+    /// less than.
+    #[serde(deserialize_with = "finite")]
+    pub catch_dist: f32,
+    pub unwrap_secs: u8,
+    pub houses: u8,
+}
+
+impl Tuning {
+    /// Every knob at its own ease, by `Knob` order.
+    pub fn at(eases: [u8; KNOBS], santas: u8) -> Tuning {
+        let v = |k: Knob| k.at(eases[k as usize], santas);
+        Tuning {
+            seeker_speed: SEEKER_SPEED,
+            hider_speed: v(Knob::HiderSpeed),
+            jump: v(Knob::HiderJump),
+            carry: v(Knob::GiftWeight),
+            catch_dist: v(Knob::Reach),
+            unwrap_secs: v(Knob::Unwrap).round() as u8,
+            houses: v(Knob::Houses) as u8,
+        }
+    }
+
+    /// A round's numbers: each pinned knob where the host set it, the rest
+    /// near `ease`.
+    pub fn draw(ease: u8, pins: Pins, santas: u8, rng: &mut Rng) -> Tuning {
+        let eases = Knob::ALL.map(|k| pins.get(k).unwrap_or_else(|| jittered(ease, rng)));
+        Tuning::at(eases, santas)
+    }
+
+    /// How fast `role` runs, carrying a gift or not.
+    pub fn speed(self, role: Role, carrying: bool) -> f32 {
+        let base = match role {
             Role::Seeker => self.seeker_speed,
             Role::Hider => self.hider_speed,
-        }
+        };
+        if carrying { base * self.carry } else { base }
     }
 }
 
 impl Default for Tuning {
+    /// Every knob at even ease, with one Santa.
     fn default() -> Tuning {
-        Tuning::new(0)
+        Tuning::at([MAX_EASE / 2; KNOBS], 1)
     }
-}
-
-/// Whether the lobby may set `balance`.
-pub fn valid_balance(balance: i8) -> bool {
-    (-MAX_BALANCE..=MAX_BALANCE).contains(&balance) && balance % BALANCE_STEP == 0
 }
 
 pub fn secs(s: u32) -> u32 {
@@ -131,29 +234,30 @@ pub const BOUNCY_JUMP: f32 = 1.9;
 /// An angel rises, glides, and dives at this share of Santa's speeds.
 pub const WINGED_LIFT: f32 = 0.6;
 
-/// How a hider in `costume` moves when hiders run at `speed`.
-pub fn stride(costume: Costume, speed: f32) -> Stride {
+/// How a hider in `costume` moves when hiders run at `speed` and jump
+/// `jump` times their build's height.
+pub fn stride(costume: Costume, speed: f32, jump: f32) -> Stride {
     match costume.build() {
-        Build::Plain => Stride::hop(speed, JUMP_APEX),
-        Build::Speedy => Stride::hop(speed * SPEEDY_SPEED, SPEEDY_JUMP),
-        Build::Bouncy => Stride::hop(speed * BOUNCY_SPEED, BOUNCY_JUMP),
-        Build::Winged => Stride::wings(speed, Flight::SLEIGH.scaled(WINGED_LIFT)),
+        Build::Plain => Stride::hop(speed, JUMP_APEX * jump),
+        Build::Speedy => Stride::hop(speed * SPEEDY_SPEED, SPEEDY_JUMP * jump),
+        Build::Bouncy => Stride::hop(speed * BOUNCY_SPEED, BOUNCY_JUMP * jump),
+        Build::Winged => Stride::wings(speed, Flight::SLEIGH.scaled(WINGED_LIFT * jump)),
     }
 }
 
-/// How `a` moves in `phase` under `tuning`, or `None` while it is held
-/// still: frozen, or a seeker while the hiders hide. Santa flies his
-/// sleigh; a hider moves as its costume does.
-pub fn mobility(phase: Phase, a: &AvatarState, tuning: Tuning) -> Option<Stride> {
+/// How `a` moves in `phase` under `tuning`, slowed if `carrying` a gift,
+/// or `None` while it is held still: frozen, or a seeker while the hiders
+/// hide. Santa flies his sleigh; a hider moves as its costume does.
+pub fn mobility(phase: Phase, a: &AvatarState, tuning: Tuning, carrying: bool) -> Option<Stride> {
     let moving = a.status == Status::Active
         && matches!(
             (phase, a.role),
             (Phase::Hiding { .. }, Role::Hider) | (Phase::Seeking { .. }, _)
         );
-    let speed = tuning.speed(a.role);
+    let speed = tuning.speed(a.role, carrying);
     moving.then(|| match a.role {
         Role::Seeker => Stride::fly(speed),
-        Role::Hider => stride(a.costume, speed),
+        Role::Hider => stride(a.costume, speed, tuning.jump),
     })
 }
 
@@ -163,10 +267,11 @@ pub fn advance(
     phase: Phase,
     a: &AvatarState,
     tuning: Tuning,
+    carrying: bool,
     input: &Input,
     world: &World,
 ) -> Body {
-    match mobility(phase, a, tuning) {
+    match mobility(phase, a, tuning, carrying) {
         Some(stride) => physics::step(a.body, input, stride, world),
         None if a.status == Status::Frozen => a.body,
         None => physics::fall(a.body, world),
@@ -217,8 +322,6 @@ pub const PICKUP_DIST: f32 = 1.0;
 /// How close, across, a carrier comes to a Gingerbread House's door point
 /// to deliver.
 pub const DELIVER_DIST: f32 = 1.2;
-/// How long a delivered gift unwraps before a new friend comes out.
-pub const UNWRAP_SECS: u32 = 5;
 
 /// Whether a hider at `body` is close enough, across and up, to pick up a
 /// gift lying at `at`.
@@ -277,21 +380,21 @@ mod tests {
         let (hider, seeker) = (Role::Hider, Role::Seeker);
         let (active, frozen) = (Status::Active, Status::Frozen);
         let walk = Some(Stride::walk(HIDER_SPEED));
-        assert_eq!(mobility(seek, &plain(hider, active), t), walk);
-        assert_eq!(mobility(seek, &plain(hider, frozen), t), None);
+        assert_eq!(mobility(seek, &plain(hider, active), t, false), walk);
+        assert_eq!(mobility(seek, &plain(hider, frozen), t, false), None);
         assert_eq!(
-            mobility(seek, &plain(seeker, active), t),
+            mobility(seek, &plain(seeker, active), t, false),
             Some(Stride::fly(SEEKER_SPEED))
         );
         let angel_santa = avatar(seeker, active, Costume::Angel);
         assert_eq!(
-            mobility(seek, &angel_santa, t),
+            mobility(seek, &angel_santa, t, false),
             Some(Stride::fly(SEEKER_SPEED)),
             "a seeker is Santa whatever it wears"
         );
-        assert_eq!(mobility(hide, &plain(hider, active), t), walk);
-        assert_eq!(mobility(hide, &plain(seeker, active), t), None);
-        assert_eq!(mobility(Phase::Lobby, &plain(hider, active), t), None);
+        assert_eq!(mobility(hide, &plain(hider, active), t, false), walk);
+        assert_eq!(mobility(hide, &plain(seeker, active), t, false), None);
+        assert_eq!(mobility(Phase::Lobby, &plain(hider, active), t, false), None);
     }
 
     /// Where `costume` ends after `ticks` of running ahead from the
@@ -306,7 +409,7 @@ mod tests {
             ..Input::default()
         };
         for _ in 0..ticks {
-            a.body = advance(seek, &a, t, &run, &world);
+            a.body = advance(seek, &a, t, false, &run, &world);
         }
         let ran = a.body.pos.length();
         let mut a = avatar(Role::Hider, Status::Active, costume);
@@ -317,7 +420,7 @@ mod tests {
         let mut top: f32 = 0.0;
         for i in 0..40 {
             let input = if i == 0 { jump } else { Input::default() };
-            a.body = advance(seek, &a, t, &input, &world);
+            a.body = advance(seek, &a, t, false, &input, &world);
             top = top.max(a.body.y);
         }
         (ran, top)
@@ -360,8 +463,8 @@ mod tests {
         let mut angel = avatar(Role::Hider, Status::Active, Costume::Angel);
         let mut santa = plain(Role::Seeker, Status::Active);
         for _ in 0..20 {
-            angel.body = advance(seek, &angel, t, &climb, &world);
-            santa.body = advance(seek, &santa, t, &climb, &world);
+            angel.body = advance(seek, &angel, t, false, &climb, &world);
+            santa.body = advance(seek, &santa, t, false, &climb, &world);
         }
         assert!(
             (angel.body.y - physics::RISE * WINGED_LIFT).abs() < 0.05,
@@ -370,7 +473,7 @@ mod tests {
         );
         assert!((angel.body.y / santa.body.y - WINGED_LIFT).abs() < 0.01);
         for _ in 0..20 {
-            angel.body = advance(seek, &angel, t, &Input::default(), &world);
+            angel.body = advance(seek, &angel, t, false, &Input::default(), &world);
         }
         assert!(angel.body.y > 0.0, "glides down slowly, not falls");
     }
@@ -388,47 +491,92 @@ mod tests {
     }
 
     #[test]
-    fn balance_swings_seeker_speed_and_reach_and_leaves_hiders_alone() {
-        let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
-        let even = Tuning::new(0);
-        assert_eq!(even, Tuning::default());
-        assert_eq!(
-            (even.seeker_speed, even.hider_speed, even.catch_dist),
-            (SEEKER_SPEED, HIDER_SPEED, CATCH_DIST)
-        );
-        let seekers = Tuning::new(100);
-        assert!(close(seekers.seeker_speed, SEEKER_SPEED * 1.15));
-        assert!(close(seekers.catch_dist, CATCH_DIST * 1.25));
-        let hiders = Tuning::new(-100);
-        assert!(close(hiders.seeker_speed, SEEKER_SPEED * 0.85));
-        assert!(close(hiders.catch_dist, CATCH_DIST * 0.75));
-        let half = Tuning::new(50);
-        assert!(close(half.catch_dist, CATCH_DIST * 1.125), "linear");
-        for t in [seekers, hiders, half] {
-            assert_eq!(t.hider_speed, HIDER_SPEED);
-        }
-
-        let seek = Phase::Seeking { until: Tick(9) };
-        let stride = |role, t| mobility(seek, &plain(role, Status::Active), t);
-        assert_eq!(
-            stride(Role::Seeker, seekers),
-            Some(Stride::fly(seekers.seeker_speed))
-        );
-        assert_eq!(
-            stride(Role::Hider, seekers),
-            Some(Stride::walk(HIDER_SPEED))
-        );
-
-        let reach = |t: Tuning| {
-            let world = World::open();
-            let at = |x: f32| Body {
-                pos: Vec2::new(0.0, x),
-                ..Body::default()
+    fn every_knob_sits_at_its_santa_end_at_zero_ease_and_its_hiders_end_at_full() {
+        let santas = 3;
+        let zero = Tuning::at([0; KNOBS], santas);
+        let full = Tuning::at([MAX_EASE; KNOBS], santas);
+        for (t, end) in [(zero, 0), (full, 1)] {
+            let pick = |k: Knob| {
+                let (lo, hi) = k.ends(santas);
+                if end == 0 { lo } else { hi }
             };
-            can_catch(at(0.0), at(2.2), &world, t)
-        };
-        assert!(reach(seekers), "a seeker-favoured catch reaches farther");
-        assert!(!reach(even));
+            assert_eq!(t.hider_speed, pick(Knob::HiderSpeed));
+            assert_eq!(t.jump, pick(Knob::HiderJump));
+            assert_eq!(t.carry, pick(Knob::GiftWeight));
+            assert_eq!(f32::from(t.unwrap_secs), pick(Knob::Unwrap));
+            assert_eq!(f32::from(t.houses), pick(Knob::Houses));
+            assert_eq!(t.catch_dist, pick(Knob::Reach));
+            assert_eq!(t.seeker_speed, SEEKER_SPEED, "Santa's speed never moves");
+        }
+        assert_eq!((zero.houses, full.houses), (1, santas + 1));
+        assert!(zero.hider_speed < full.hider_speed && zero.jump < full.jump);
+        assert!(zero.carry < full.carry && zero.unwrap_secs > full.unwrap_secs);
+        assert!(zero.catch_dist > full.catch_dist);
+    }
+
+    #[test]
+    fn a_drawn_round_is_exact_at_either_end_and_strays_only_a_little_between() {
+        for seed in 0..50 {
+            let mut rng = Rng::new(seed);
+            for ease in [0, MAX_EASE] {
+                let drawn = Tuning::draw(ease, Pins::default(), 2, &mut rng);
+                assert_eq!(drawn, Tuning::at([ease; KNOBS], 2), "seed {seed} ease {ease}");
+            }
+            for ease in [3, 40, 97] {
+                let e = jittered(ease, &mut rng);
+                assert!(e.abs_diff(ease) <= EASE_JITTER, "{ease} strayed to {e}");
+                assert!(e <= MAX_EASE);
+            }
+        }
+        let strays = (0..50)
+            .map(|seed| jittered(40, &mut Rng::new(seed)))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(strays.len() > 1, "the knobs stray at random");
+    }
+
+    #[test]
+    fn a_pinned_knob_ignores_the_ease_and_the_jitter() {
+        let pins = Pins::default().with(Knob::Houses, Some(0)).with(Knob::Unwrap, Some(MAX_EASE));
+        for seed in 0..20 {
+            let t = Tuning::draw(60, pins, 4, &mut Rng::new(seed));
+            assert_eq!(t.houses, 1);
+            assert_eq!(f32::from(t.unwrap_secs), Knob::Unwrap.ends(4).1);
+        }
+        assert!(pins.valid());
+        assert!(!Pins([Some(MAX_EASE + 1), None, None, None, None, None]).valid());
+    }
+
+    #[test]
+    fn a_carrier_runs_at_the_gift_weights_share_and_santa_never_slows() {
+        let seek = Phase::Seeking { until: Tick(9) };
+        let t = Tuning::at([0; KNOBS], 1);
+        let hider = plain(Role::Hider, Status::Active);
+        let speed = |carrying| mobility(seek, &hider, t, carrying).map(|s| s.speed);
+        assert_eq!(speed(true), Some(t.hider_speed * t.carry));
+        assert_eq!(speed(false), Some(t.hider_speed));
+        assert!(t.carry < 1.0);
+        let santa = plain(Role::Seeker, Status::Active);
+        for e in [0, 50, MAX_EASE] {
+            let t = Tuning::at([e; KNOBS], 1);
+            assert_eq!(mobility(seek, &santa, t, false), Some(Stride::fly(SEEKER_SPEED)));
+        }
+    }
+
+    #[test]
+    fn the_jump_knob_scales_every_builds_jump() {
+        let t = Tuning::at([MAX_EASE; KNOBS], 1);
+        let jump = |c| stride(c, 1.0, t.jump).jump_apex;
+        assert_eq!(jump(Costume::Gingerbread), JUMP_APEX * t.jump);
+        assert_eq!(jump(Costume::MarchingBand), BOUNCY_JUMP * t.jump);
+        assert_eq!(jump(Costume::Snowman), SPEEDY_JUMP * t.jump);
+    }
+
+    #[test]
+    fn even_ease_keeps_the_plain_hider_speed_and_middle_reach() {
+        let even = Tuning::default();
+        assert_eq!(even.hider_speed, HIDER_SPEED);
+        assert_eq!(even.jump, 1.0);
+        assert!((even.catch_dist - CATCH_DIST).abs() < 1e-6);
     }
 
     #[test]
@@ -449,13 +597,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_lobby_may_only_set_balance_in_steps_of_five_up_to_a_hundred() {
-        for ok in [-100, -5, 0, 5, 30, 100] {
-            assert!(valid_balance(ok), "{ok}");
-        }
-        for bad in [-127, -105, -101, 1, 7, 101, 105, 127] {
-            assert!(!valid_balance(bad), "{bad}");
-        }
-    }
 }

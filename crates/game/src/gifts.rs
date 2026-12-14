@@ -3,7 +3,7 @@
 //! A gift lies loose on the floor, or where it was dropped. A hider who
 //! stands by it for `rules::PICKUP_SECS` carries it. A carrier who reaches
 //! a house's door delivers it, and it unwraps there for
-//! `rules::UNWRAP_SECS` before a new friend comes out and a fresh gift
+//! the round's `Tuning::unwrap_secs` before a new friend comes out and a fresh gift
 //! appears at a free gift spot. Santa tagging a carrier drops the gift at
 //! its feet.
 
@@ -13,7 +13,7 @@ use crate::geom::{Vec2, Vec3};
 use crate::model::{AvatarState, Body, PlayerId, Role, Status, Tick};
 use crate::physics;
 use crate::rng::Rng;
-use crate::rules::{PICKUP_SECS, UNWRAP_SECS, at_door, can_pick_up, secs};
+use crate::rules::{PICKUP_SECS, at_door, can_pick_up, secs};
 use crate::world::World;
 
 /// A gift in one round. Never reused within it.
@@ -41,10 +41,11 @@ pub enum GiftState {
     Carried {
         by: PlayerId,
     },
-    /// Delivered to the house at index `house` of `World::houses`; a new
-    /// friend comes out at `until`.
+    /// Delivered to the house at index `house` of `World::houses` at
+    /// `since`; a new friend comes out at `until`.
     Unwrapping {
         house: u8,
+        since: Tick,
         until: Tick,
     },
 }
@@ -62,6 +63,16 @@ impl Gift {
             GiftState::Carried { by } => Some(by),
             GiftState::Loose { .. } | GiftState::Unwrapping { .. } => None,
         }
+    }
+
+    /// How far its unwrapping has got at `now`, 0 to 1, if it is
+    /// unwrapping.
+    pub fn unwrapped(&self, now: Tick) -> Option<f32> {
+        let GiftState::Unwrapping { since, until, .. } = self.state else {
+            return None;
+        };
+        let whole = since.until(until).max(1) as f32;
+        Some((since.until(now) as f32 / whole).min(1.0))
     }
 
     /// How far a pickup has got at `now`, 0 to 1, if one is under way.
@@ -100,12 +111,18 @@ pub(crate) enum Happened {
 pub(crate) struct Gifts {
     list: Vec<Gift>,
     next: u16,
+    /// How long a delivered gift unwraps, in ticks.
+    unwrap: u32,
 }
 
 impl Gifts {
-    /// `world.gifts` loose gifts, each on a gift spot drawn at random.
-    pub fn new(world: &World, rng: &mut Rng) -> Gifts {
-        let mut gifts = Gifts::default();
+    /// `world.gifts` loose gifts, each on a gift spot drawn at random, that
+    /// unwrap for `unwrap_secs` once delivered.
+    pub fn new(world: &World, unwrap_secs: u8, rng: &mut Rng) -> Gifts {
+        let mut gifts = Gifts {
+            unwrap: secs(unwrap_secs.into()),
+            ..Gifts::default()
+        };
         for _ in 0..world.gifts {
             if let Some(at) = gifts.free_spot(world, rng) {
                 gifts.add(at);
@@ -204,7 +221,8 @@ impl Gifts {
                                 });
                                 g.state = GiftState::Unwrapping {
                                     house,
-                                    until: now.plus(secs(UNWRAP_SECS)),
+                                    since: now,
+                                    until: now.plus(self.unwrap),
                                 };
                             }
                         }
@@ -212,7 +230,7 @@ impl Gifts {
                         None => orphans.push(g.id),
                     }
                 }
-                GiftState::Unwrapping { house, until } if now >= *until => {
+                GiftState::Unwrapping { house, until, .. } if now >= *until => {
                     out.push(Happened::Unwrapped { house: *house });
                     unwrapped += 1;
                 }
@@ -284,7 +302,10 @@ impl Gifts {
                     p.since = p.since.plus(1);
                     p.done = p.done.plus(1);
                 }
-                GiftState::Unwrapping { until, .. } => *until = until.plus(1),
+                GiftState::Unwrapping { since, until, .. } => {
+                    *since = since.plus(1);
+                    *until = until.plus(1);
+                }
                 GiftState::Loose { picker: None, .. } | GiftState::Carried { .. } => {}
             }
         }
@@ -305,6 +326,8 @@ mod tests {
     use super::*;
     use crate::costume::Costume;
     use crate::world::House;
+
+    const UNWRAP_SECS: u8 = 5;
 
     fn hider(id: u32, x: f32) -> AvatarState {
         AvatarState {
@@ -335,7 +358,7 @@ mod tests {
 
     /// The field's gifts, the one at x = 0 first.
     fn laid(world: &World) -> Gifts {
-        let mut gifts = Gifts::new(world, &mut Rng::new(3));
+        let mut gifts = Gifts::new(world, UNWRAP_SECS, &mut Rng::new(3));
         gifts.list.sort_by(|a, b| {
             let x = |g: &Gift| match g.state {
                 GiftState::Loose { at, .. } => at.x,
@@ -436,7 +459,7 @@ mod tests {
                 house: 0
             }]
         );
-        let unwrap = secs(UNWRAP_SECS);
+        let unwrap = secs(UNWRAP_SECS.into());
         let away = [hider(1, -10.0)];
         assert!(run(&mut gifts, 101, unwrap - 1, &away, &world).is_empty());
         let happened = run(&mut gifts, 100 + unwrap, 1, &away, &world);
@@ -486,7 +509,7 @@ mod tests {
         world.gift_spots = (0..40).map(|i| Vec3::new(i as f32, 0.0, 0.0)).collect();
         world.gifts = 5;
         let spots = |seed: u64| -> Vec<f32> {
-            Gifts::new(&world, &mut Rng::new(seed))
+            Gifts::new(&world, UNWRAP_SECS, &mut Rng::new(seed))
                 .all()
                 .iter()
                 .map(|g| match g.state {

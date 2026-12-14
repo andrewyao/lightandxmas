@@ -25,7 +25,7 @@ use crate::rooms;
 use crate::rules::{
     self as rules, COUNTDOWN_SECS, GRACE_TICKS, MAX_NAME, MAX_PLAYERS, MIN_PLAYERS, RESULTS_TICKS,
     THAW_GRACE_SECS, Tuning, advance, can_catch, can_thaw, capacity, free_slot, hung_on_tree, secs,
-    valid_balance,
+    MAX_EASE,
 };
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
@@ -279,6 +279,7 @@ impl Room {
                 To::One(conn),
                 &ServerMsg::RoundStart {
                     world: r.world.clone(),
+                    tuning: r.tuning,
                     roster,
                 },
             );
@@ -580,7 +581,8 @@ impl Room {
         }
         seated.extend(self.bots.iter().take(players.saturating_sub(seated.len())));
         let santas = rules::santas(self.config.players, self.config.difficulty);
-        let world = World::with_houses(self.rng.next_u64(), rules::houses(santas));
+        let tuning = Tuning::draw(self.config.ease, self.config.pins, santas, &mut self.rng);
+        let world = World::with_houses(self.rng.next_u64(), tuning.houses.into());
         let nav = NavGrid::new(&world);
 
         let places = seat(&seated, santas, &mut self.rng, &world);
@@ -612,18 +614,19 @@ impl Room {
         }
         let until = self.now.plus(secs(self.config.hide_secs.into()));
         let sent = world.clone();
-        let gifts = Gifts::new(&world, &mut self.rng);
+        let gifts = Gifts::new(&world, tuning.unwrap_secs, &mut self.rng);
         self.stage = Stage::Round(Box::new(Round {
             world,
             nav,
             clock: Clock::Hiding { until },
             avatars,
-            tuning: Tuning::new(self.config.balance),
+            tuning,
             gifts,
             releases: Vec::new(),
         }));
         let msg = ServerMsg::RoundStart {
             world: sent,
+            tuning,
             roster: self.roster(),
         };
         step.push(To::All, &msg);
@@ -994,7 +997,8 @@ impl Round {
                     brain.think(&senses, rng).clamped()
                 }
             };
-            a.state.body = advance(phase, &a.state, self.tuning, &input, &self.world);
+            let carrying = self.gifts.all().iter().any(|g| g.carrier() == Some(a.state.id));
+            a.state.body = advance(phase, &a.state, self.tuning, carrying, &input, &self.world);
         }
     }
 }
@@ -1050,7 +1054,8 @@ fn valid(c: &LobbyConfig) -> bool {
     (MIN_PLAYERS..=MAX_PLAYERS).contains(&c.players)
         && c.hide_secs >= 1
         && c.seek_secs >= 1
-        && valid_balance(c.balance)
+        && c.ease <= MAX_EASE
+        && c.pins.valid()
 }
 
 fn clean_name(raw: &str, number: u32) -> String {

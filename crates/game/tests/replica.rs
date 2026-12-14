@@ -90,12 +90,12 @@ impl Link {
 /// A room where the one human is the seeker against one bot, already in
 /// the seek phase as the client sees it, so nothing can freeze the human.
 fn seeking(latency: u32) -> (Link, PlayerId) {
-    seeking_at(latency, 0)
+    seeking_at(latency, 50)
 }
 
-/// `seeking`, with the lobby's balance at `balance`.
-fn seeking_at(latency: u32, balance: i8) -> (Link, PlayerId) {
-    seeking_as(latency, balance, |m| m.role == Role::Seeker)
+/// `seeking`, with the lobby's ease at `ease`.
+fn seeking_at(latency: u32, ease: u8) -> (Link, PlayerId) {
+    seeking_as(latency, ease, |m| m.role == Role::Seeker)
         .expect("a seed that makes the human the seeker")
 }
 
@@ -103,7 +103,7 @@ fn seeking_at(latency: u32, balance: i8) -> (Link, PlayerId) {
 /// give the human an avatar `want` accepts.
 fn seeking_as(
     latency: u32,
-    balance: i8,
+    ease: u8,
     want: impl Fn(&game::AvatarView) -> bool,
 ) -> Option<(Link, PlayerId)> {
     for room in 1..60 {
@@ -118,7 +118,7 @@ fn seeking_as(
                 seed: Some(seed),
                 hide_secs: 1,
                 seek_secs: 120,
-                balance,
+                ease,
                 ..LobbyConfig::default()
             };
             link.send(Replica::configure(config).as_bytes().to_vec());
@@ -151,15 +151,15 @@ fn steer(k: u32) -> (Vec2, f32, bool) {
 
 #[test]
 fn prediction_matches_the_server_exactly_under_100_ms_latency() {
-    for balance in [0, 100, -100] {
-        predicts_exactly(balance);
+    for ease in [50, 100, 0] {
+        predicts_exactly(ease);
     }
 }
 
-fn predicts_exactly(balance: i8) {
+fn predicts_exactly(ease: u8) {
     let latency = 2;
-    let (link, me) = seeking_at(latency, balance);
-    drives_exactly(link, me, latency, |_| None, &format!("balance {balance}"));
+    let (link, me) = seeking_at(latency, ease);
+    drives_exactly(link, me, latency, |_| None, &format!("ease {ease}"));
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn prediction_matches_the_server_for_hiders_that_run_bounce_and_fly() {
     use game::Costume;
     for costume in [Costume::PolarBear, Costume::MarchingBand, Costume::Angel] {
         let latency = 2;
-        let (link, me) = seeking_as(latency, 0, |m| {
+        let (link, me) = seeking_as(latency, 100, |m| {
             m.role == Role::Hider && m.costume == costume
         })
         .expect("a seed that dresses the human so");

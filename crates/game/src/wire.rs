@@ -12,13 +12,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::gifts::{Gift, GiftId};
 use crate::model::{AvatarState, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Tick};
+use crate::rules::Tuning;
 use crate::world::World;
 
 /// The largest frame a client may send; the server closes a socket that
 /// sends more. A hello with the longest name is far below it.
 pub const MAX_CLIENT_FRAME: usize = 64 * 1024;
 
-pub(crate) const VERSION: u8 = 21;
+pub(crate) const VERSION: u8 = 22;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +91,8 @@ pub(crate) enum ServerMsg {
     /// Also sent to anyone who joins while the round runs.
     RoundStart {
         world: World,
+        /// The numbers the round runs by, for prediction and the HUD.
+        tuning: Tuning,
         roster: Vec<Member>,
     },
     /// Every tick during a round. Filtered per recipient: while hiding, the
@@ -188,6 +191,7 @@ mod tests {
     fn round_start(world: World) -> ServerMsg {
         ServerMsg::RoundStart {
             world,
+            tuning: Tuning::default(),
             roster: Vec::new(),
         }
     }

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::costume::Costume;
 use crate::geom::{Vec2, finite};
+use crate::rules::{MAX_EASE, Pins};
 
 /// A player in one room. Never reused within the room. Bots get one too.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -153,9 +154,12 @@ pub struct LobbyConfig {
     pub seed: Option<u64>,
     pub hide_secs: u8,
     pub seek_secs: u16,
-    /// Who the round's numbers favour, -100 (hiders) to 100 (seekers) in
-    /// steps of 5. `rules::Tuning::new` turns it into speeds and reach.
-    pub balance: i8,
+    /// Who the round's numbers favour, 0 (easy for Santa) to
+    /// `rules::MAX_EASE` (easy for the hiders). `rules::Tuning::draw` turns
+    /// it, and `pins`, into the round's numbers.
+    pub ease: u8,
+    /// Knobs the host set by hand, which ignore `ease`.
+    pub pins: Pins,
     /// How clever every bot plays, and how many Santas `rules::santas`
     /// draws.
     pub difficulty: Difficulty,
@@ -168,7 +172,8 @@ impl Default for LobbyConfig {
             seed: None,
             hide_secs: 3,
             seek_secs: 180,
-            balance: 0,
+            ease: MAX_EASE / 2,
+            pins: Pins::default(),
             difficulty: Difficulty::Medium,
         }
     }

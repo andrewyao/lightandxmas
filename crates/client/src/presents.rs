@@ -5,7 +5,6 @@
 
 use std::f32::consts::{PI, TAU};
 
-use game::rules::{TICK_HZ, UNWRAP_SECS};
 use game::{AvatarView, Gift, GiftState, Tick, World};
 use glam::{Mat4, Quat, Vec3};
 use lightrender::scene::placed;
@@ -78,13 +77,11 @@ pub fn dress(
                     * Mat4::from_scale(Vec3::splat(0.8));
                 instances.extend(placed(place, gift(wrap, 0.0)));
             }
-            GiftState::Unwrapping { house, until } => {
+            GiftState::Unwrapping { house, .. } => {
                 let Some(h) = world.houses.get(usize::from(house)) else {
                     continue;
                 };
-                let whole = (UNWRAP_SECS * TICK_HZ) as f32;
-                let left = tick.until(until) as f32;
-                let t = (1.0 - left / whole).clamp(0.0, 1.0);
+                let t = g.unwrapped(tick).unwrap_or(0.0);
                 let foot = Vec3::new(h.door.x, 0.0, h.door.y);
                 unwrapping(foot, wrap, t, now_ms, instances, wedges);
             }
@@ -276,6 +273,7 @@ mod tests {
             id: GiftId(0),
             state: GiftState::Unwrapping {
                 house: 0,
+                since: Tick(0),
                 until: Tick(100),
             },
         };

@@ -613,24 +613,21 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                     {move || ui::skill_note(config.get().difficulty)}
                 </p>
                 <p class="split" data-testid="split">{move || ui::split(config.get())}</p>
-                <label class="row balance">
-                    <span class="label">"Hiders ← Balance → Santa"</span>
+                <label class="row ease">
+                    <span class="label">"Easy for Santa ← → Easy for Hiders"</span>
                     <input
                         type="range"
-                        min="-100"
+                        min="0"
                         max="100"
-                        step="5"
-                        data-testid="balance"
-                        prop:value=move || config.get().balance.to_string()
+                        step="1"
+                        data-testid="ease"
+                        prop:value=move || config.get().ease.to_string()
                         on:input=move |e| {
                             if let Ok(v) = event_target_value(&e).parse::<f64>() {
-                                send.run(ui::balanced(config.get(), v));
+                                send.run(ui::eased(config.get(), v));
                             }
                         }
                     />
-                    <output data-testid="balance-value">
-                        {move || ui::balance_label(config.get().balance)}
-                    </output>
                 </label>
                 <details><summary>"Advanced"</summary>
                     <label class="row">

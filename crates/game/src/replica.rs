@@ -98,7 +98,8 @@ pub struct ViewState<'a> {
     pub hiders_left: usize,
     /// Until the current phase's deadline, by the estimated server clock.
     pub seconds_left: f32,
-    /// The numbers the lobby's balance sets, as prediction runs them.
+    /// The round's numbers, drawn from the lobby's ease at Start, as
+    /// prediction runs them.
     pub tuning: Tuning,
     /// The host stopped the room: nothing moves and the clock stands.
     pub paused: bool,
@@ -146,6 +147,8 @@ pub struct Replica {
     phase: Phase,
     /// The round's world. `None` in the lobby.
     world: Option<World>,
+    /// The round's numbers, from its `RoundStart`.
+    tuning: Tuning,
     /// Oldest first.
     snapshots: VecDeque<Snapshot>,
     /// Unacked inputs, oldest first.
@@ -228,6 +231,7 @@ impl Replica {
             roster,
             phase: Phase::Lobby,
             world: None,
+            tuning: Tuning::default(),
             snapshots: VecDeque::new(),
             pending: VecDeque::new(),
             next_input: 1,
@@ -258,8 +262,13 @@ impl Replica {
                 self.roster = roster;
                 Some(Event::Roster)
             }
-            ServerMsg::RoundStart { world, roster } => {
+            ServerMsg::RoundStart {
+                world,
+                tuning,
+                roster,
+            } => {
                 self.world = Some(world);
+                self.tuning = tuning;
                 self.roster = roster;
                 self.snapshots.clear();
                 self.pending.clear();
@@ -278,7 +287,7 @@ impl Replica {
                 if matches!(phase, Phase::Lobby | Phase::Starting { .. }) {
                     self.world = None;
                 }
-                self.reconcile(ack, &avatars);
+                self.reconcile(ack, &avatars, &gifts);
                 self.snapshots.push_back(Snapshot {
                     tick,
                     avatars,
@@ -320,8 +329,8 @@ impl Replica {
         .clamped();
         self.next_input += 1;
         if !self.paused {
-            let tuning = Tuning::new(self.config.balance);
-            let body = advance(self.phase, &me, tuning, &input, world);
+            let carrying = self.carrying(me.id);
+            let body = advance(self.phase, &me, self.tuning, carrying, &input, world);
             self.predicted = Some(AvatarState { body, ..me });
         }
         if self.pending.len() == MAX_PENDING {
@@ -331,7 +340,14 @@ impl Replica {
         Some(wire::frame(&ClientMsg::Input(input)))
     }
 
-    fn reconcile(&mut self, ack: Tick, avatars: &[AvatarState]) {
+    /// Whether `id` carries a gift, as the newest snapshot has it.
+    fn carrying(&self, id: PlayerId) -> bool {
+        self.snapshots
+            .back()
+            .is_some_and(|s| s.gifts.iter().any(|g| g.carrier() == Some(id)))
+    }
+
+    fn reconcile(&mut self, ack: Tick, avatars: &[AvatarState], gifts: &[Gift]) {
         while self.pending.front().is_some_and(|i| i.tick <= ack) {
             self.pending.pop_front();
         }
@@ -343,11 +359,11 @@ impl Replica {
             return;
         };
         let mut me = server;
-        let tuning = Tuning::new(self.config.balance);
+        let carrying = gifts.iter().any(|g| g.carrier() == Some(self.you));
         // The room consumes inputs sent while paused without moving anyone.
         let replayed = if self.paused { 0 } else { self.pending.len() };
         for input in self.pending.iter().take(replayed) {
-            me.body = advance(self.phase, &me, tuning, input, world);
+            me.body = advance(self.phase, &me, self.tuning, carrying, input, world);
         }
         self.predicted = Some(me);
     }
@@ -432,7 +448,7 @@ impl Replica {
             others,
             hiders_left,
             seconds_left,
-            tuning: Tuning::new(self.config.balance),
+            tuning: self.tuning,
             paused: self.paused,
             gifts: self.snapshots.back().map_or(&[], |s| s.gifts.as_slice()),
             tick: self.snapshots.back().map_or(Tick(0), |s| s.tick),
