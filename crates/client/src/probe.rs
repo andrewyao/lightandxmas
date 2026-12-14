@@ -33,6 +33,26 @@ pub struct Probe {
     /// camera looking toward -y, +x to the right), while it shows.
     pub minimap: Option<Vec<Blip>>,
     pub gpu: String,
+    pub gifts: Vec<Gift>,
+    /// The id of the gift you carry.
+    pub carrying: Option<u16>,
+    /// How far you are through picking a gift up, 0 to 1.
+    pub picking_up: Option<f32>,
+}
+
+/// One glowing gift. `state` is "Loose", "Carried", or "Unwrapping".
+#[derive(Debug, Serialize)]
+pub struct Gift {
+    pub id: u16,
+    pub state: String,
+    /// Where it lies, while loose.
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    pub up: Option<f32>,
+    /// Who carries or is picking it up.
+    pub by: Option<u32>,
+    /// Which house it unwraps at.
+    pub house: Option<u8>,
 }
 
 #[derive(Debug, Serialize)]
@@ -65,6 +85,8 @@ pub struct World {
     pub props: usize,
     /// Each launch pad as `[x, y, height]`.
     pub pads: Vec<[f32; 3]>,
+    /// Each Gingerbread House's door point, `[x, y]`.
+    pub houses: Vec<[f32; 2]>,
 }
 
 fn name(v: impl std::fmt::Debug) -> String {
@@ -97,6 +119,9 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
         paused: false,
         minimap: None,
         gpu: gpu.into(),
+        gifts: Vec::new(),
+        carrying: None,
+        picking_up: None,
     };
     let Some(v) = view else { return p };
     p.phase = match v.phase {
@@ -150,7 +175,41 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
             .iter()
             .map(|d| [d.center.x, d.center.y, d.y])
             .collect(),
+        houses: w.houses.iter().map(|h| [h.door.x, h.door.y]).collect(),
     });
+    p.gifts = v
+        .gifts
+        .iter()
+        .map(|g| {
+            let mut out = Gift {
+                id: g.id.0,
+                state: String::new(),
+                x: None,
+                y: None,
+                up: None,
+                by: None,
+                house: None,
+            };
+            match g.state {
+                game::GiftState::Loose { at, picker } => {
+                    out.state = "Loose".into();
+                    (out.x, out.y, out.up) = (Some(at.x), Some(at.z), Some(at.y));
+                    out.by = picker.map(|p| p.by.0);
+                }
+                game::GiftState::Carried { by } => {
+                    out.state = "Carried".into();
+                    out.by = Some(by.0);
+                }
+                game::GiftState::Unwrapping { house, .. } => {
+                    out.state = "Unwrapping".into();
+                    out.house = Some(house);
+                }
+            }
+            out
+        })
+        .collect();
+    p.carrying = v.carrying().map(|g| g.id.0);
+    p.picking_up = v.picking_up();
     p.hiders_left = v.hiders_left;
     p.seconds_left = v.seconds_left;
     p.blind = v.blind();

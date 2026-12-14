@@ -1903,6 +1903,15 @@ fn a_hider_carries_a_gift_to_a_house_and_a_new_friend_comes_out() {
         })
         .collect();
     assert_eq!(freed.len(), 1, "one new friend");
+    // The roster names the friend before the news of it, so a client can
+    // say who came out.
+    let named = msgs
+        .iter()
+        .position(|m| matches!(m, ServerMsg::Roster { roster, .. } if roster.iter().any(|m| m.id == freed[0])));
+    let news = msgs
+        .iter()
+        .position(|m| matches!(m, ServerMsg::Freed { .. }));
+    assert!(named < news, "roster at {named:?}, news at {news:?}");
     let new = net
         .room
         .avatars()

@@ -8,6 +8,7 @@ pub mod gait;
 pub mod input;
 pub mod minimap;
 pub mod music;
+pub mod presents;
 pub mod probe;
 pub mod rooms;
 pub mod scenery;

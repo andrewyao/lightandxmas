@@ -741,7 +741,7 @@ impl Room {
             return;
         };
         let houses = std::mem::take(&mut r.releases);
-        let mut freed = false;
+        let mut freed = Vec::new();
         for house in houses {
             let full = match &self.stage {
                 Stage::Round(r) => r.avatars.len() >= usize::from(MAX_PLAYERS),
@@ -779,11 +779,15 @@ impl Room {
                     safe_until: Tick(0),
                 },
             );
-            step.push(To::All, &ServerMsg::Freed { hider: id, house });
-            freed = true;
+            freed.push(ServerMsg::Freed { hider: id, house });
         }
-        if freed {
-            self.push_roster(step);
+        if freed.is_empty() {
+            return;
+        }
+        // The roster first, so clients can name whoever came out.
+        self.push_roster(step);
+        for msg in &freed {
+            step.push(To::All, msg);
         }
     }
 

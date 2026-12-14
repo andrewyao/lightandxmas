@@ -98,6 +98,8 @@ pub struct Hud {
     pub watching: Option<String>,
     /// You are a hider with wings.
     pub wings: bool,
+    /// What your gift errand needs next, if you are on one.
+    pub gift: Option<String>,
 }
 
 /// A hider costume's name and what it is good at, for the HUD.
@@ -149,7 +151,29 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
         Camera::Spectate(id) => Some(name_of(view.roster, id)),
         Camera::Follow => None,
     };
+    let hiding = view
+        .me
+        .is_some_and(|m| m.role == Role::Hider && m.status == Status::Active);
+    let gift = if !hiding {
+        None
+    } else if view.carrying().is_some() {
+        Some("🎁 Bring the gift to a Gingerbread House!".to_owned())
+    } else {
+        view.picking_up().map(|part| {
+            let bar: String = (0..10)
+                .map(|k| {
+                    if (k as f32) < part * 10.0 {
+                        '■'
+                    } else {
+                        '□'
+                    }
+                })
+                .collect();
+            format!("Hold still to pick up the gift {bar}")
+        })
+    };
     Hud {
+        gift,
         role,
         phase,
         seconds: view.seconds_left.ceil() as u32,
@@ -572,6 +596,45 @@ mod tests {
         assert_eq!(h.watching.as_deref(), Some("p2"));
         assert!(!h.blind);
         assert!(!h.wings);
+    }
+
+    #[test]
+    fn the_hud_shows_a_pickup_filling_and_then_where_to_take_the_gift() {
+        use game::{Gift, GiftId, GiftState, Picker};
+        let roster = [];
+        let me = avatar(1, Role::Hider, Status::Active);
+        let picking = [Gift {
+            id: GiftId(0),
+            state: GiftState::Loose {
+                at: game::Vec3::new(0.0, 0.0, 0.0),
+                picker: Some(Picker {
+                    by: PlayerId(1),
+                    since: Tick(0),
+                    done: Tick(40),
+                }),
+            },
+        }];
+        let v = ViewState {
+            gifts: &picking,
+            tick: Tick(20),
+            ..view(&roster, SEEKING, Some(me), Vec::new())
+        };
+        assert_eq!(
+            hud(&v, Camera::Follow).gift.as_deref(),
+            Some("Hold still to pick up the gift ■■■■■□□□□□")
+        );
+        let carried = [Gift {
+            id: GiftId(0),
+            state: GiftState::Carried { by: PlayerId(1) },
+        }];
+        let v = ViewState {
+            gifts: &carried,
+            ..view(&roster, SEEKING, Some(me), Vec::new())
+        };
+        let h = hud(&v, Camera::Follow);
+        assert!(h.gift.is_some_and(|g| g.contains("Gingerbread House")));
+        let v = view(&roster, SEEKING, Some(me), Vec::new());
+        assert_eq!(hud(&v, Camera::Follow).gift, None);
     }
 
     #[test]

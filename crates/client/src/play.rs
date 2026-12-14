@@ -349,7 +349,16 @@ impl Play {
         let zoom = draw::Zoom::next(self.zoom, draw::free_distance(world, &cam), now);
         self.zoom = Some(zoom);
         let own = view.me.filter(|_| mode == Camera::Follow).map(|me| me.id);
-        let (camera, scene) = draw::shot(world, &avatars, &cam, zoom, own, aspect, &self.gaits);
+        let (camera, mut scene) = draw::shot(world, &avatars, &cam, zoom, own, aspect, &self.gaits);
+        client::presents::dress(
+            world,
+            view.gifts,
+            view.tick,
+            &avatars,
+            now,
+            &mut scene.instances,
+            &mut scene.wedges,
+        );
         gpu.draw(&camera, &scene.draw());
         self.perf.drew(gpu, now);
     }

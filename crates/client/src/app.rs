@@ -880,6 +880,16 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 })}
                         </div>
                         {h
+                            .gift
+                            .clone()
+                            .map(|text| {
+                                view! {
+                                    <div class="gift" data-testid="gift">
+                                        {text}
+                                    </div>
+                                }
+                            })}
+                        {h
                             .watching
                             .clone()
                             .map(|name| {
@@ -903,9 +913,9 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                             {if seeker {
                                 "Your sleigh flies by itself! · A/D or ←/→ to steer · Space, W, or ↑ to fly up · S or ↓ to swoop down · tag them all! · M for music"
                             } else if h.wings {
-                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · hold Space to fly up · C or Shift to swoop down · bounce on a pad by the tree to thaw a frozen friend · M for music"
+                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · hold Space to fly up · C or Shift to swoop down · bounce on a pad by the tree to thaw a frozen friend · carry glowing gifts to a Gingerbread House · M for music"
                             } else {
-                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · bounce on a pad by the tree to thaw a frozen friend · click to look with the mouse · M for music"
+                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · bounce on a pad by the tree to thaw a frozen friend · stand by a glowing gift, then carry it to a Gingerbread House · click to look with the mouse · M for music"
                             }}
                             {move || is_host().then_some(" · P to pause")}
                         </p>

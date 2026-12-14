@@ -1,6 +1,8 @@
 //! The HUD's minimap: who can catch you nearby, the teammates you could
 //! thaw, and the walls around you, turned with the camera. A seeker also
 //! gets hints at where the hiders are, sharper as the round runs out.
+//! A hider sees the glowing gifts near it, Santa the ones being carried,
+//! and everyone the Gingerbread Houses' doors.
 //!
 //! Most of it is in local metres: you stand at the origin, the camera looks
 //! up the screen (-y), and strafe-right is +x. Values are rounded to 0.1 m so
@@ -110,6 +112,10 @@ pub enum BlipKind {
     Threat,
     /// Your own side: a hider to thaw or be thawed by, a fellow seeker.
     Ally,
+    /// A glowing gift: lying loose, to a hider; carried, to Santa.
+    Gift,
+    /// A Gingerbread House's door, pulled in to the rim when out of range.
+    House,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Serialize)]
@@ -154,10 +160,44 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
     };
     let reach = RANGE;
 
-    let blips = view
-        .others
-        .iter()
-        .filter_map(|o| {
+    let at_rim = |p: Vec2| {
+        let [x, y] = local(p);
+        let d = (x * x + y * y).sqrt();
+        let edge = reach * (DISC - 3.0) / DISC;
+        let k = if d > edge { edge / d } else { 1.0 };
+        [round(x * k), round(y * k)]
+    };
+    let houses = world.houses.iter().map(|h| {
+        let [x, y] = at_rim(h.door);
+        Blip {
+            x,
+            y,
+            kind: BlipKind::House,
+            close: false,
+        }
+    });
+    let everyone = || view.me.iter().chain(&view.others);
+    let gifts = view.gifts.iter().filter_map(|g| {
+        let at = match (me.role, g.state) {
+            (Role::Hider, game::GiftState::Loose { at, .. }) => Vec2::new(at.x, at.z),
+            (Role::Seeker, game::GiftState::Carried { by }) => {
+                everyone().find(|a| a.id == by)?.body.pos
+            }
+            _ => return None,
+        };
+        (at.distance(me.body.pos) <= reach).then(|| {
+            let [x, y] = local(at);
+            Blip {
+                x,
+                y,
+                kind: BlipKind::Gift,
+                close: false,
+            }
+        })
+    });
+    let blips = houses
+        .chain(gifts)
+        .chain(view.others.iter().filter_map(|o| {
             let dist = o.body.pos.distance(me.body.pos);
             if dist > reach {
                 return None;
@@ -176,7 +216,7 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
                 kind,
                 close: kind == BlipKind::Threat && dist < CLOSE,
             })
-        })
+        }))
         .collect();
 
     // Everything within `reach` of you is within `reach + CELL` of your
@@ -332,6 +372,30 @@ pub fn people(map: &Minimap) -> String {
         r#"<circle r="{}" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="0.3"/>"#,
         round(CLOSE * k)
     );
+    for b in map.blips.iter().filter(|b| b.kind == BlipKind::House) {
+        let (x, y) = (round(b.x * k), round(b.y * k));
+        let _ = write!(
+            s,
+            r##"<polygon class="house" points="{},{} {},{} {},{} {},{} {},{}" fill="#b5652c" stroke="#fff4dc" stroke-width="0.5"/>"##,
+            x,
+            y - 2.6,
+            x + 2.2,
+            y - 0.6,
+            x + 2.2,
+            y + 2.0,
+            x - 2.2,
+            y + 2.0,
+            x - 2.2,
+            y - 0.6
+        );
+    }
+    for b in map.blips.iter().filter(|b| b.kind == BlipKind::Gift) {
+        let (x, y) = (round(b.x * k - 1.2), round(b.y * k - 1.2));
+        let _ = write!(
+            s,
+            r##"<rect class="gift" x="{x}" y="{y}" width="2.4" height="2.4" rx="0.4" fill="#ffd34d" stroke="#fff8d6" stroke-width="0.3"/>"##
+        );
+    }
     for b in map.blips.iter().filter(|b| b.kind == BlipKind::Ally) {
         let _ = write!(
             s,
@@ -452,6 +516,53 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() <= 0.051
+    }
+
+    #[test]
+    fn a_hider_sees_loose_gifts_santa_sees_carried_ones_and_everyone_sees_the_houses() {
+        use game::{Gift, GiftId, GiftState};
+        let mut world = World::open();
+        world.houses.push(game::House {
+            center: Vec2::new(5.0, 200.0),
+            door: Vec2::new(5.0, 196.0),
+            facing: 0.0,
+        });
+        let gifts = [
+            Gift {
+                id: GiftId(0),
+                state: GiftState::Loose {
+                    at: game::Vec3::new(ME.x + 3.0, 0.0, ME.y),
+                    picker: None,
+                },
+            },
+            Gift {
+                id: GiftId(1),
+                state: GiftState::Carried { by: PlayerId(2) },
+            },
+        ];
+        let friend = avatar(2, Role::Hider, Status::Active, at(Vec2::new(0.0, 1.0), 5.0));
+        let kinds = |me: AvatarView, others: Vec<AvatarView>| {
+            let v = ViewState {
+                gifts: &gifts,
+                ..view(&world, me, others)
+            };
+            let map = build(&v, YAW).expect("a map");
+            let count = |k| map.blips.iter().filter(|b| b.kind == k).count();
+            let house = map
+                .blips
+                .iter()
+                .find(|b| b.kind == BlipKind::House)
+                .copied();
+            (count(BlipKind::Gift), count(BlipKind::House), house)
+        };
+        let (gifts_seen, houses, house) = kinds(hider(), vec![friend]);
+        assert_eq!((gifts_seen, houses), (1, 1), "the loose one, and the house");
+        let house = house.expect("the house");
+        let d = (house.x * house.x + house.y * house.y).sqrt();
+        assert!(d < RANGE && d > RANGE * 0.8, "pulled in to the rim: {d}");
+        let santa = avatar(1, Role::Seeker, Status::Active, ME);
+        let (gifts_seen, _, _) = kinds(santa, vec![friend]);
+        assert_eq!(gifts_seen, 1, "Santa sees only the carried one");
     }
 
     /// A world point in local metres, through the map's `frame`.

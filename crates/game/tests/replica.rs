@@ -45,11 +45,10 @@ impl Link {
         self.up.push_back((self.now + self.latency, bytes));
     }
 
-    fn connect(&mut self) {
-        let step = self
-            .room
-            .join(ME, Replica::hello("me", None).as_bytes())
-            .unwrap();
+    /// Joins with `hello`: a `Create` numbers the human from the room's
+    /// seed.
+    fn open_with(&mut self, hello: &game::Frame) {
+        let step = self.room.join(ME, hello.as_bytes()).unwrap();
         self.downlink(step);
     }
 
@@ -96,39 +95,52 @@ fn seeking(latency: u32) -> (Link, PlayerId) {
 
 /// `seeking`, with the lobby's balance at `balance`.
 fn seeking_at(latency: u32, balance: i8) -> (Link, PlayerId) {
-    for seed in 0..50 {
-        let mut link = Link::new(1, latency);
-        link.connect();
-        for _ in 0..=latency * 2 {
-            link.tick();
-        }
-        let config = LobbyConfig {
-            players: 2,
-            seed: Some(seed),
-            hide_secs: 1,
-            seek_secs: 120,
-            balance,
-            ..LobbyConfig::default()
-        };
-        link.send(Replica::configure(config).as_bytes().to_vec());
-        link.send(Replica::start().as_bytes().to_vec());
-        for _ in 0..game::rules::secs(game::rules::COUNTDOWN_SECS) + 60 {
-            link.tick();
-        }
-        let me = link.client().you();
-        let now = f64::from(link.now) * TICK_MS;
-        let view = link.client().view(now);
-        assert!(
-            matches!(view.phase, Phase::Seeking { .. }),
-            "{:?}",
-            view.phase
-        );
-        if view.me.is_some_and(|m| m.role == Role::Seeker) {
-            assert!(link.events.contains(&Event::RoundStart));
-            return (link, me);
+    seeking_as(latency, balance, |m| m.role == Role::Seeker)
+        .expect("a seed that makes the human the seeker")
+}
+
+/// A two-player round seeking, from the first room and lobby seeds that
+/// give the human an avatar `want` accepts.
+fn seeking_as(
+    latency: u32,
+    balance: i8,
+    want: impl Fn(&game::AvatarView) -> bool,
+) -> Option<(Link, PlayerId)> {
+    for room in 1..60 {
+        for seed in 0..4 {
+            let mut link = Link::new(room, latency);
+            link.open_with(&Replica::create("me"));
+            for _ in 0..=latency * 2 {
+                link.tick();
+            }
+            let config = LobbyConfig {
+                players: 2,
+                seed: Some(seed),
+                hide_secs: 1,
+                seek_secs: 120,
+                balance,
+                ..LobbyConfig::default()
+            };
+            link.send(Replica::configure(config).as_bytes().to_vec());
+            link.send(Replica::start().as_bytes().to_vec());
+            for _ in 0..game::rules::secs(game::rules::COUNTDOWN_SECS) + 60 {
+                link.tick();
+            }
+            let me = link.client().you();
+            let now = f64::from(link.now) * TICK_MS;
+            let view = link.client().view(now);
+            assert!(
+                matches!(view.phase, Phase::Seeking { .. }),
+                "{:?}",
+                view.phase
+            );
+            if view.me.as_ref().is_some_and(&want) {
+                assert!(link.events.contains(&Event::RoundStart));
+                return Some((link, me));
+            }
         }
     }
-    panic!("no seed made the human the seeker");
+    None
 }
 
 /// The input for client tick `k`: forward with a slowly sweeping yaw, so
@@ -146,14 +158,45 @@ fn prediction_matches_the_server_exactly_under_100_ms_latency() {
 
 fn predicts_exactly(balance: i8) {
     let latency = 2;
-    let (mut link, me) = seeking_at(latency, balance);
+    let (link, me) = seeking_at(latency, balance);
+    drives_exactly(link, me, latency, |_| None, &format!("balance {balance}"));
+}
+
+#[test]
+fn prediction_matches_the_server_for_hiders_that_run_bounce_and_fly() {
+    use game::Costume;
+    for costume in [Costume::PolarBear, Costume::MarchingBand, Costume::Angel] {
+        let latency = 2;
+        let (link, me) = seeking_as(latency, 0, |m| {
+            m.role == Role::Hider && m.costume == costume
+        })
+        .expect("a seed that dresses the human so");
+        // An angel climbs a while, glides, then dives.
+        let climb = |k: u32| match k {
+            20..40 => Some(1.0),
+            70..80 => Some(-1.0),
+            _ => None,
+        };
+        drives_exactly(link, me, latency, climb, &format!("{costume:?}"));
+    }
+}
+
+/// Steers `me` 120 ticks and checks every predicted body against the
+/// server's, then that both settle together.
+fn drives_exactly(
+    mut link: Link,
+    me: PlayerId,
+    latency: u32,
+    climb: impl Fn(u32) -> Option<f32>,
+    what: &str,
+) {
     let mut predicted_after: Vec<(u32, Body)> = Vec::new();
     let mut server_at: Vec<(u32, Body)> = Vec::new();
     for k in 0..120 {
         let (mv, yaw, jump) = steer(k);
         let frame = link
             .client()
-            .input(mv, yaw, jump, None)
+            .input(mv, yaw, jump, climb(k))
             .expect("an avatar to drive");
         link.send(frame.as_bytes().to_vec());
         predicted_after.push((link.now, link.predicted()));
@@ -165,10 +208,10 @@ fn predicts_exactly(balance: i8) {
         .iter()
         .map(|(_, b)| b.pos.distance(start))
         .fold(0.0, f32::max);
-    assert!(farthest > 4.0, "the avatar travelled {farthest}");
+    assert!(farthest > 4.0, "{what}: the avatar travelled {farthest}");
     assert!(
         predicted_after.iter().any(|(_, b)| b.y > 0.5),
-        "the avatar jumped"
+        "{what}: the avatar left the ground"
     );
 
     // Input sent at client tick t reaches the room `latency` ticks later and
@@ -177,7 +220,7 @@ fn predicts_exactly(balance: i8) {
     for &(sent, predicted) in &predicted_after {
         let consumed = sent + latency;
         if let Some(&(_, server)) = server_at.iter().find(|(t, _)| *t == consumed) {
-            assert_eq!(predicted, server, "balance {balance}: input sent at {sent}");
+            assert_eq!(predicted, server, "{what}: input sent at {sent}");
             compared += 1;
         }
     }
@@ -192,7 +235,7 @@ fn predicts_exactly(balance: i8) {
         link.send(frame.as_bytes().to_vec());
         link.tick();
     }
-    assert_eq!(link.predicted(), link.me_on_server(me), "settled");
+    assert_eq!(link.predicted(), link.me_on_server(me), "{what}: settled");
 }
 
 #[test]

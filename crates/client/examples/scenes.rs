@@ -75,8 +75,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut cam = OrbitCamera::new(Vec3::new(h.center.x, 2.5, h.center.y));
         cam.yaw = h.facing + std::f32::consts::PI + 0.5;
         cam.pitch = 0.25;
-        cam.distance = 14.0;
-        let houses = draw::scene(&world, &avatars, None, &gaits);
+        cam.distance = 11.0;
+        let mut houses = draw::scene(&world, &avatars, None, &gaits);
+        // A gift unwrapping at its door, one lying loose before it, and
+        // one carried by a hider beside it.
+        let out = game::geom::facing(h.facing);
+        let near = h.door + out * 2.5;
+        let mut carrier = avatar(70, near.x + 1.5, near.y, Role::Hider, Control::Human);
+        carrier.costume = game::Costume::Snowman;
+        let gifts = [
+            game::Gift {
+                id: game::GiftId(0),
+                state: game::GiftState::Unwrapping {
+                    house: 0,
+                    until: game::Tick(40),
+                },
+            },
+            game::Gift {
+                id: game::GiftId(1),
+                state: game::GiftState::Loose {
+                    at: game::Vec3::new(near.x - 1.5, 0.0, near.y),
+                    picker: None,
+                },
+            },
+            game::Gift {
+                id: game::GiftId(2),
+                state: game::GiftState::Carried { by: carrier.id },
+            },
+        ];
+        let d = client::costume::dress(&carrier, draw::feet(carrier.body), Pose::default());
+        houses.instances.extend(d.instances);
+        client::presents::dress(
+            &world,
+            &gifts,
+            game::Tick(0),
+            &[carrier],
+            0.0,
+            &mut houses.instances,
+            &mut houses.wedges,
+        );
         save(
             &mut off,
             &dir,
