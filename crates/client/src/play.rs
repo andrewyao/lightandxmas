@@ -16,7 +16,7 @@ use client::input::{Controls, Ticker};
 use client::minimap::{self, Minimap};
 use client::music::Mood;
 use client::sound::{self, Ears};
-use client::ui::{self, Camera, Hud, Screen};
+use client::ui::{self, Camera, Cover, Hud, Screen};
 use game::{Event, LobbyConfig, Phase};
 use leptos::prelude::*;
 use web_sys::HtmlCanvasElement;
@@ -69,6 +69,8 @@ pub struct Ui {
     pub sound: RwSignal<bool>,
     pub music: RwSignal<bool>,
     pub minimap: RwSignal<Option<Minimap>>,
+    /// The host paused the room.
+    pub cover: RwSignal<Option<Cover>>,
     /// Frames a second and triangles a frame, for the corner readout.
     pub perf: RwSignal<String>,
 }
@@ -87,6 +89,7 @@ impl Ui {
             sound: RwSignal::new(true),
             music: RwSignal::new(true),
             minimap: RwSignal::new(None),
+            cover: RwSignal::new(None),
             perf: RwSignal::new(String::new()),
         }
     }
@@ -231,8 +234,10 @@ impl Play {
                 });
             }
             Some(Event::Refused(why)) => self.ui.refused.set(Some(ui::refusal(why))),
+            // Keys held into a pause would carry you off on resume.
+            Some(Event::Paused(true)) => self.controls.release_keys(),
             Some(Event::Roster) => self.ui.refused.set(None),
-            Some(Event::RoundEnd { .. } | Event::Replaced) | None => {}
+            Some(Event::RoundEnd { .. } | Event::Replaced | Event::Paused(false)) | None => {}
         }
         self.pump(now);
         true
@@ -365,6 +370,24 @@ impl Play {
         self.session.send(&game::Replica::to_lobby());
     }
 
+    pub fn paused(&self) -> bool {
+        self.session
+            .replica()
+            .is_some_and(|r| r.view(now_ms()).paused)
+    }
+
+    /// The host stops or restarts the room once a round is counting down
+    /// or running; for anyone else, or in the lobby, nothing happens.
+    pub fn toggle_pause(&self) {
+        let Some(r) = self.session.replica() else {
+            return;
+        };
+        let view = r.view(now_ms());
+        if view.host == Some(view.you) && view.phase != Phase::Lobby {
+            self.session.send(&game::Replica::pause(!view.paused));
+        }
+    }
+
     /// Leaves the running round for the room's lobby. A spectator with no
     /// avatar only changes what it sees.
     pub fn sit_out(&mut self) {
@@ -432,8 +455,8 @@ pub fn sync(sh: &Shared) {
         p.benched = false;
     }
     let benched = p.benched;
-    let (screen, lobby, hud, winner, camera, map) = match p.session.replica() {
-        None => (Screen::Connecting, None, None, None, camera, None),
+    let (screen, lobby, hud, winner, camera, map, cover) = match p.session.replica() {
+        None => (Screen::Connecting, None, None, None, camera, None, None),
         Some(r) => {
             let view = r.view(now);
             let camera = camera.resolve(&view);
@@ -459,6 +482,7 @@ pub fn sync(sh: &Shared) {
                 winner,
                 camera,
                 minimap::build(&view, yaw),
+                ui::cover(&view),
             )
         }
     };
@@ -469,6 +493,7 @@ pub fn sync(sh: &Shared) {
     set(ui.hud, hud);
     set(ui.winner, winner);
     set(ui.minimap, map);
+    set(ui.cover, cover);
     set(ui.toasts, toasts);
     set(ui.gpu, gpu);
     set(ui.sound, sound);

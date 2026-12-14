@@ -238,3 +238,31 @@ fn others_render_interpolated_and_the_hud_counts_hiders() {
         assert!(half.distance(mid) < 1e-3, "half a tick later is halfway");
     }
 }
+
+#[test]
+fn while_paused_the_client_predicts_no_move_and_its_clock_stands() {
+    let latency = 2;
+    let (mut link, me) = seeking(latency);
+    link.send(Replica::pause(true).as_bytes().to_vec());
+    for _ in 0..=latency * 2 {
+        link.tick();
+    }
+    assert!(link.events.contains(&Event::Paused(true)));
+    let at = link.predicted();
+    let left = |link: &Link, ms: f64| {
+        let now = f64::from(link.now) * TICK_MS + ms;
+        link.client.as_ref().unwrap().view(now).seconds_left
+    };
+    let held = left(&link, 0.0);
+    for k in 0..40 {
+        let (mv, yaw, jump) = steer(k);
+        let frame = link.client().input(mv, yaw, jump, None).unwrap();
+        link.send(frame.as_bytes().to_vec());
+        link.tick();
+        assert_eq!(link.predicted().pos, at.pos, "the sleigh holds still");
+        assert_eq!(left(&link, 0.0), held, "the clock stands");
+        assert_eq!(left(&link, 30.0), held, "even between ticks");
+    }
+    assert!(link.client().view(0.0).paused);
+    assert_eq!(link.me_on_server(me).pos, at.pos);
+}

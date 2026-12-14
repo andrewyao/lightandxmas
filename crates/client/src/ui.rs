@@ -184,6 +184,25 @@ pub fn countdown(view: &ViewState<'_>) -> Option<String> {
     })
 }
 
+/// What the pause cover shows: the host a Resume button, everyone else who
+/// stopped the game. `None` while the room runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cover {
+    Host,
+    Guest(String),
+}
+
+pub fn cover(view: &ViewState<'_>) -> Option<Cover> {
+    if !view.paused {
+        return None;
+    }
+    Some(match view.host {
+        Some(h) if h == view.you => Cover::Host,
+        Some(h) => Cover::Guest(format!("{} paused the game", name_of(view.roster, h))),
+        None => Cover::Guest("The game is paused".into()),
+    })
+}
+
 /// The toast when `name` is caught.
 pub fn caught(name: &str) -> String {
     format!("{name} is frozen under the tree")
@@ -318,10 +337,31 @@ mod tests {
             hiders_left: 2,
             seconds_left: 2.2,
             tuning: game::rules::Tuning::default(),
+            paused: false,
         }
     }
 
     const SEEKING: Phase = Phase::Seeking { until: Tick(100) };
+
+    #[test]
+    fn the_pause_cover_offers_the_host_resume_and_names_the_host_to_everyone_else() {
+        let roster = [
+            Member {
+                name: "Ada".into(),
+                ..member(1, Control::Human, Link::Online)
+            },
+            member(2, Control::Human, Link::Online),
+        ];
+        let mut v = view(&roster, SEEKING, None, Vec::new());
+        assert_eq!(cover(&v), None, "running");
+        v.paused = true;
+        assert_eq!(cover(&v), Some(Cover::Host));
+        v.you = PlayerId(2);
+        assert_eq!(
+            cover(&v),
+            Some(Cover::Guest("Ada paused the game".into()))
+        );
+    }
 
     #[test]
     fn the_screen_follows_the_phase() {

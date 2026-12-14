@@ -28,6 +28,7 @@ pub struct Probe {
     pub hiders_left: usize,
     pub seconds_left: f32,
     pub blind: bool,
+    pub paused: bool,
     /// The minimap's blips in its local metres (you at the origin, the
     /// camera looking toward -y, +x to the right), while it shows.
     pub minimap: Option<Vec<Blip>>,
@@ -92,6 +93,7 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
         hiders_left: 0,
         seconds_left: 0.0,
         blind: false,
+        paused: false,
         minimap: None,
         gpu: gpu.into(),
     };
@@ -150,6 +152,7 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
     p.hiders_left = v.hiders_left;
     p.seconds_left = v.seconds_left;
     p.blind = v.blind();
+    p.paused = v.paused;
     p.minimap = minimap::build(v, yaw).map(|m| m.blips);
     p
 }

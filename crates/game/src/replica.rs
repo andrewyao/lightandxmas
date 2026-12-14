@@ -52,6 +52,8 @@ pub enum Event {
         hider: PlayerId,
         by: PlayerId,
     },
+    /// The host paused the room, or resumed it.
+    Paused(bool),
 }
 
 /// One avatar as the engine should draw it.
@@ -84,6 +86,8 @@ pub struct ViewState<'a> {
     pub seconds_left: f32,
     /// The numbers the lobby's balance sets, as prediction runs them.
     pub tuning: Tuning,
+    /// The host stopped the room: nothing moves and the clock stands.
+    pub paused: bool,
 }
 
 impl ViewState<'_> {
@@ -118,6 +122,7 @@ pub struct Replica {
     predicted: Option<AvatarState>,
     /// Estimated `local_ms - server_tick * TICK_MS`.
     clock: Option<f64>,
+    paused: bool,
 }
 
 impl Replica {
@@ -167,6 +172,11 @@ impl Replica {
         wire::frame(&ClientMsg::SitOut)
     }
 
+    /// Host only: stop or restart the whole room's clock.
+    pub fn pause(on: bool) -> Frame {
+        wire::frame(&ClientMsg::Pause(on))
+    }
+
     /// Builds a replica from the room's first frame, which is `Welcome`.
     pub fn new(welcome: &[u8]) -> Result<Replica, WireError> {
         let ServerMsg::Welcome {
@@ -190,6 +200,7 @@ impl Replica {
             next_input: 1,
             predicted: None,
             clock: None,
+            paused: false,
         })
     }
 
@@ -245,6 +256,10 @@ impl Replica {
             ServerMsg::Refused(why) => Some(Event::Refused(why)),
             ServerMsg::Replaced => Some(Event::Replaced),
             ServerMsg::Thawed { hider, by } => Some(Event::Thawed { hider, by }),
+            ServerMsg::Paused(on) => {
+                self.paused = on;
+                Some(Event::Paused(on))
+            }
         })
     }
 
@@ -264,11 +279,13 @@ impl Replica {
         }
         .clamped();
         self.next_input += 1;
-        let tuning = Tuning::new(self.config.balance);
-        let body = advance(
-            self.phase, me.role, me.status, tuning, me.body, &input, world,
-        );
-        self.predicted = Some(AvatarState { body, ..me });
+        if !self.paused {
+            let tuning = Tuning::new(self.config.balance);
+            let body = advance(
+                self.phase, me.role, me.status, tuning, me.body, &input, world,
+            );
+            self.predicted = Some(AvatarState { body, ..me });
+        }
         if self.pending.len() == MAX_PENDING {
             self.pending.pop_front();
         }
@@ -289,7 +306,9 @@ impl Replica {
         };
         let mut body = server.body;
         let tuning = Tuning::new(self.config.balance);
-        for input in &self.pending {
+        // The room consumes inputs sent while paused without moving anyone.
+        let replayed = if self.paused { 0 } else { self.pending.len() };
+        for input in self.pending.iter().take(replayed) {
             body = advance(
                 self.phase,
                 server.role,
@@ -360,9 +379,15 @@ impl Replica {
             | Phase::Seeking { until }
             | Phase::Results { until, .. } => Some(until),
         };
-        let secs_until = |u: Tick| {
-            ((f64::from(u.0) - self.server_ticks(now_ms)) / f64::from(TICK_HZ)).max(0.0) as f32
+        // While paused each deadline moves a tick per tick, so reading it
+        // against the newest snapshot rather than the running clock holds
+        // the countdown still instead of flickering within a tick.
+        let ticks_now = match (self.paused, self.snapshots.back()) {
+            (true, Some(s)) => f64::from(s.tick.0),
+            _ => self.server_ticks(now_ms),
         };
+        let secs_until =
+            |u: Tick| ((f64::from(u.0) - ticks_now) / f64::from(TICK_HZ)).max(0.0) as f32;
         let seconds_left = deadline.map_or(0.0, secs_until);
         ViewState {
             you: self.you,
@@ -376,6 +401,7 @@ impl Replica {
             hiders_left,
             seconds_left,
             tuning: Tuning::new(self.config.balance),
+            paused: self.paused,
         }
     }
 

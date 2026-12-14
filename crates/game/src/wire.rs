@@ -17,7 +17,7 @@ use crate::world::World;
 /// sends more. A hello with the longest name is far below it.
 pub const MAX_CLIENT_FRAME: usize = 64 * 1024;
 
-pub(crate) const VERSION: u8 = 19;
+pub(crate) const VERSION: u8 = 20;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +67,8 @@ pub(crate) enum ClientMsg {
     Create(String),
     Join(String),
     Rename(String),
+    /// The host stops the whole room's clock, or starts it again.
+    Pause(bool),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -119,6 +121,9 @@ pub(crate) enum ServerMsg {
     /// `rooms::MAX_ROOMS`. The socket closes after it.
     Full,
     Unavailable,
+    /// Whether the host has paused the room. Sent to everyone when it
+    /// changes, and to a socket that joins a paused room.
+    Paused(bool),
 }
 
 pub(crate) fn encode<T: Serialize>(msg: &T) -> Vec<u8> {

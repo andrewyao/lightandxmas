@@ -433,6 +433,7 @@ mod tests {
             hiders_left: 1,
             seconds_left: 10.0,
             tuning: game::rules::Tuning::default(),
+            paused: false,
         }
     }
 

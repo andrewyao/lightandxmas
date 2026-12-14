@@ -6,7 +6,7 @@ use client::input::Dir;
 use client::minimap;
 use client::rooms;
 use client::touch::Rocker;
-use client::ui::{self, Camera, Screen};
+use client::ui::{self, Camera, Cover, Screen};
 use game::rooms::Listing;
 use game::{Difficulty, LobbyConfig};
 use leptos::ev;
@@ -71,6 +71,15 @@ fn on_key(sv: Sv, e: &KeyboardEvent, down: bool) {
                 audio.set_music(on);
             });
         }
+        return;
+    }
+    if e.code() == "KeyP" {
+        if down && !e.repeat() {
+            sv.with_value(|sh| sh.borrow().toggle_pause());
+        }
+        return;
+    }
+    if sv.with_value(|sh| sh.borrow().paused()) {
         return;
     }
     if e.code() == "Tab" {
@@ -458,10 +467,10 @@ fn RoomView(entry: Entry) -> impl IntoView {
         }
     };
 
-    // Leaving play for the lobby or the results frees a locked mouse, so
-    // their buttons can be clicked.
+    // Leaving play for the lobby or the results, or a pause, frees a locked
+    // mouse, so their buttons can be clicked.
     Effect::new(move |_| {
-        if ui.screen.get() != Screen::Game
+        if (ui.screen.get() != Screen::Game || ui.cover.with(Option::is_some))
             && let Some(d) = web_sys::window().and_then(|w| w.document())
         {
             d.exit_pointer_lock();
@@ -502,6 +511,7 @@ fn RoomView(entry: Entry) -> impl IntoView {
                         .collect_view()
                 }}
             </ul>
+            <PauseCover sv ui/>
             <footer class="status" data-testid="gpu-status">
                 <span class="gpu">{move || format!("GPU {}", ui.gpu.get())}</span>
                 <div class="perf" data-testid="perf">{move || ui.perf.get()}</div>
@@ -773,6 +783,7 @@ fn ToLobby(sv: Sv, ui: Ui, label: &'static str) -> impl IntoView {
 fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
     let hud = move || ui.hud.get();
     let is_host = move || ui.lobby.get().is_some_and(|l| l.is_host);
+    let paused = move || ui.cover.with(Option::is_some);
     view! {
         <header class="topbar">
             <span class="brand">"Light and Christmas"</span>
@@ -810,6 +821,18 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
             >
                 "♪"
             </button>
+            <Show when=is_host>
+                <button
+                    class="icon"
+                    data-testid="pause"
+                    title=move || if paused() { "Resume (P)" } else { "Pause for everyone (P)" }
+                    aria-label=move || if paused() { "Resume" } else { "Pause" }
+                    on:mousedown=|e: MouseEvent| e.prevent_default()
+                    on:click=move |_| sv.with_value(|sh| sh.borrow().toggle_pause())
+                >
+                    {move || if paused() { "▶" } else { "⏸" }}
+                </button>
+            </Show>
             <button
                 data-testid="leave-round"
                 title=move || {
@@ -879,10 +902,54 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                             } else {
                                 "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · bounce on a pad by the tree to thaw a frozen friend · click to look with the mouse · M for music"
                             }}
+                            {move || is_host().then_some(" · P to pause")}
                         </p>
                     }
                 })
         }}
+    }
+}
+
+/// Over everything while the host has the room paused, taking every click
+/// and touch so nothing underneath moves anyone.
+#[component]
+fn PauseCover(sv: Sv, ui: Ui) -> impl IntoView {
+    let swallow = |e: PointerEvent| {
+        e.prevent_default();
+        e.stop_propagation();
+    };
+    move || {
+        ui.cover.get().map(|c| {
+            let body = match c {
+                Cover::Host => view! {
+                    <h1>"Paused"</h1>
+                    <button
+                        class="start resume"
+                        data-testid="resume"
+                        on:click=move |_| sv.with_value(|sh| sh.borrow().toggle_pause())
+                    >
+                        "▶ Resume"
+                    </button>
+                }
+                .into_any(),
+                Cover::Guest(line) => view! {
+                    <h1>"⏸"</h1>
+                    <p data-testid="paused-by">{line}</p>
+                }
+                .into_any(),
+            };
+            view! {
+                <div
+                    class="pause-cover"
+                    data-testid="pause-cover"
+                    on:pointerdown=swallow
+                    on:pointermove=swallow
+                    on:contextmenu=move |e: MouseEvent| e.prevent_default()
+                >
+                    {body}
+                </div>
+            }
+        })
     }
 }
 

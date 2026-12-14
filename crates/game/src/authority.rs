@@ -177,6 +177,8 @@ pub struct Room {
     /// Stable bot ids, grown as rounds need more.
     bots: Vec<PlayerId>,
     stage: Stage,
+    /// The host stopped the clock: `now` runs on, every deadline with it.
+    paused: bool,
 }
 
 impl Room {
@@ -195,6 +197,7 @@ impl Room {
             humans: BTreeMap::new(),
             bots: Vec::new(),
             stage: Stage::Lobby,
+            paused: false,
         }
     }
 
@@ -275,6 +278,9 @@ impl Room {
                 },
             );
         }
+        if self.paused {
+            step.push(To::One(conn), &ServerMsg::Paused(true));
+        }
         self.push_roster(&mut step);
         Ok(step)
     }
@@ -339,7 +345,17 @@ impl Room {
                     step.push(To::One(conn), &ServerMsg::Refused(Refusal::NotHost));
                 } else if !matches!(self.stage, Stage::Lobby) {
                     self.stage = Stage::Lobby;
+                    self.set_paused(false, &mut step);
                     self.push_roster(&mut step);
+                }
+            }
+            ClientMsg::Pause(on) => {
+                if self.host != Some(from) {
+                    step.push(To::One(conn), &ServerMsg::Refused(Refusal::NotHost));
+                } else if on && matches!(self.stage, Stage::Lobby) {
+                    step.push(To::One(conn), &ServerMsg::Refused(Refusal::NotInRound));
+                } else {
+                    self.set_paused(on, &mut step);
                 }
             }
         }
@@ -370,7 +386,11 @@ impl Room {
         let mut step = Step::default();
         self.now = self.now.plus(1);
         self.expire_grace(&mut step);
-        self.advance(&mut step);
+        if self.paused {
+            self.hold();
+        } else {
+            self.advance(&mut step);
+        }
         self.push_snapshots(&mut step);
         step
     }
@@ -389,6 +409,10 @@ impl Room {
 
     pub fn host(&self) -> Option<PlayerId> {
         self.host
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
     }
 
     /// No players at all, not even one within its reconnect grace. A shell
@@ -628,6 +652,9 @@ impl Room {
                 .or_else(|| self.humans.keys().next().copied());
             self.host = next;
         }
+        if self.host.is_none() {
+            self.paused = false;
+        }
         self.settle(step);
         self.push_roster(step);
     }
@@ -692,6 +719,37 @@ impl Room {
             }
             Clock::Seeking { until } if now >= until => r.finish(now, Role::Hider, step),
             _ => {}
+        }
+    }
+
+    fn set_paused(&mut self, on: bool, step: &mut Step) {
+        if self.paused != on {
+            self.paused = on;
+            step.push(To::All, &ServerMsg::Paused(on));
+        }
+    }
+
+    /// One paused tick: nothing in the round moves, and every deadline
+    /// moves on with `now` so a resume has exactly the time that was left.
+    /// Each human's next input is still consumed so its ack keeps up.
+    fn hold(&mut self) {
+        let later = |t: &mut Tick| *t = t.plus(1);
+        match &mut self.stage {
+            Stage::Lobby => {}
+            Stage::Starting { until } => later(until),
+            Stage::Round(r) => {
+                match &mut r.clock {
+                    Clock::Hiding { until }
+                    | Clock::Seeking { until }
+                    | Clock::Results { until, .. } => later(until),
+                }
+                for a in r.avatars.values_mut() {
+                    later(&mut a.safe_until);
+                    if let Driver::Human(inputs) = &mut a.driver {
+                        inputs.next();
+                    }
+                }
+            }
         }
     }
 

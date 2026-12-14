@@ -209,7 +209,7 @@ pub fn event(view: &ViewState<'_>, at: Option<Vec2>, e: &Event) -> Option<Cue> {
         Event::Caught { hider, .. } => near_to(view, at, hider).map(|near| Cue::Capture { near }),
         Event::Thawed { hider, by } if hider == you || by == you => Some(Cue::Thaw { near: 1.0 }),
         Event::Thawed { hider, .. } => near_to(view, at, hider).map(|near| Cue::Thaw { near }),
-        Event::Roster | Event::Refused(_) | Event::Replaced => None,
+        Event::Roster | Event::Refused(_) | Event::Replaced | Event::Paused(_) => None,
     }
 }
 
@@ -307,6 +307,7 @@ pub(crate) mod tests {
             hiders_left: 1,
             seconds_left: 100.0,
             tuning: game::rules::Tuning::default(),
+            paused: false,
         }
     }
 

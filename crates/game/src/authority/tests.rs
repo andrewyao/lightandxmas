@@ -1631,3 +1631,203 @@ fn santa_waits_three_seconds_by_default() {
     }
     assert!(matches!(net.room.phase(), Phase::Seeking { .. }));
 }
+
+fn pauses(msgs: &[ServerMsg]) -> Vec<bool> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            ServerMsg::Paused(on) => Some(*on),
+            _ => None,
+        })
+        .collect()
+}
+
+fn bodies(net: &Net) -> Vec<(PlayerId, Body)> {
+    net.room.avatars().iter().map(|a| (a.id, a.body)).collect()
+}
+
+fn ticks_left(net: &Net) -> u32 {
+    match net.room.phase() {
+        Phase::Starting { until }
+        | Phase::Hiding { until }
+        | Phase::Seeking { until }
+        | Phase::Results { until, .. } => net.room.now().until(until),
+        Phase::Lobby => panic!("no deadline in the lobby"),
+    }
+}
+
+#[test]
+fn only_the_host_may_pause_and_not_in_the_lobby() {
+    let mut net = Net::new(1);
+    net.join(1, None);
+    net.join(2, None);
+    net.send(1, &ClientMsg::Pause(true));
+    assert_eq!(refusals(&net.take(1)), [Refusal::NotInRound]);
+    net.configure(1, config(4));
+    net.start(1);
+    net.take(1);
+    net.take(2);
+
+    net.send(2, &ClientMsg::Pause(true));
+    assert_eq!(refusals(&net.take(2)), [Refusal::NotHost]);
+    assert!(!net.room.paused());
+    assert!(pauses(&net.take(1)).is_empty(), "nobody hears of a refusal");
+
+    net.send(1, &ClientMsg::Pause(true));
+    net.send(1, &ClientMsg::Pause(true));
+    assert!(net.room.paused());
+    assert_eq!(pauses(&net.take(2)), [true], "a repeat is a no-op");
+    net.send(2, &ClientMsg::Pause(false));
+    assert_eq!(refusals(&net.take(2)), [Refusal::NotHost]);
+    assert!(net.room.paused(), "nor may a guest resume");
+}
+
+#[test]
+fn a_pause_holds_avatars_bots_catches_and_the_clock_and_acks_inputs() {
+    let mut net = Net::new(5);
+    let ids = [net.join(1, None), net.join(2, None)];
+    net.configure(
+        1,
+        LobbyConfig {
+            hide_secs: 1,
+            seek_secs: 600,
+            ..config(6)
+        },
+    );
+    net.start(1);
+    net.tick_until(100, |p| matches!(p, Phase::Seeking { .. }));
+    // Both humans' parts are scripted: Santa stands still at the keys, and
+    // the other human hides one metre ahead of it.
+    let santa = net.seeker();
+    let hider = round(&mut net)
+        .avatars
+        .values()
+        .find(|a| a.state.role == Role::Hider && !ids.contains(&a.state.id))
+        .map(|a| a.state.id)
+        .expect("a bot hider");
+    let human_hider = ids.into_iter().find(|&id| id != santa);
+    let target = human_hider.unwrap_or(hider);
+    round(&mut net).avatars.get_mut(&santa).expect("santa").driver =
+        Driver::Human(Inputs::default());
+    net.ticks(20);
+
+    net.send(1, &ClientMsg::Pause(true));
+    let spot = open_spot(&mut net);
+    place(&mut net, santa, spot);
+    place(&mut net, target, spot + Vec2::new(0.0, 1.0));
+    let held = bodies(&net);
+    let left = ticks_left(&net);
+    let conn = if ids[0] == santa { 1 } else { 2 };
+    for tick in 1..=40 {
+        let input = Input {
+            tick: Tick(tick),
+            mv: Vec2::new(1.0, 0.0),
+            ..Input::default()
+        };
+        net.send(conn, &ClientMsg::Input(input));
+        net.tick();
+        assert_eq!(last_snapshot(&net.take(conn)).1, Tick(tick), "acked");
+    }
+    assert_eq!(bodies(&net), held, "nobody moved, bots included");
+    assert_eq!(status(&net, target), Status::Active, "no catch while paused");
+    assert_eq!(ticks_left(&net), left, "the clock stood still");
+
+    net.send(1, &ClientMsg::Pause(false));
+    net.tick();
+    assert_eq!(status(&net, target), Status::Frozen, "caught once resumed");
+    let moved = bodies(&net)
+        .iter()
+        .zip(&held)
+        .any(|((id, b), (_, h))| *id != santa && *id != target && b.pos != h.pos);
+    assert!(moved, "the bots move again");
+}
+
+#[test]
+fn a_resumed_round_ends_exactly_as_many_ticks_later_as_were_left() {
+    let (mut net, _, _) = three();
+    let now = net.room.now();
+    round(&mut net).clock = Clock::Seeking {
+        until: now.plus(40),
+    };
+    net.ticks(15);
+    net.send(1, &ClientMsg::Pause(true));
+    net.ticks(500);
+    assert!(net.room.paused());
+    assert_eq!(ticks_left(&net), 25);
+    net.send(1, &ClientMsg::Pause(false));
+    net.ticks(24);
+    assert!(matches!(net.room.phase(), Phase::Seeking { .. }));
+    net.tick();
+    assert!(matches!(
+        net.room.phase(),
+        Phase::Results {
+            winner: Role::Hider,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_host_who_leaves_a_paused_room_hands_on_the_pause_or_ends_it() {
+    let (mut net, _, _) = three();
+    net.send(1, &ClientMsg::Pause(true));
+    net.send(1, &ClientMsg::Leave);
+    let next = net.room.host().expect("handed on");
+    assert!(net.room.paused(), "the new host decides");
+    let conn = u64::from(next.0);
+    net.send(conn, &ClientMsg::Pause(false));
+    assert!(refusals(&net.take(conn)).is_empty());
+    assert!(!net.room.paused());
+
+    net.send(conn, &ClientMsg::Pause(true));
+    let other = net
+        .room
+        .roster()
+        .iter()
+        .map(|m| m.id)
+        .find(|&id| id != next)
+        .expect("a third human");
+    net.leave(conn);
+    net.ticks(GRACE_TICKS);
+    assert_eq!(net.room.host(), Some(other), "handed on after the grace");
+    assert!(net.room.paused());
+
+    let mut alone = Net::new(5);
+    alone.join(1, None);
+    alone.configure(1, config(4));
+    alone.start(1);
+    alone.send(1, &ClientMsg::Pause(true));
+    alone.leave(1);
+    alone.ticks(GRACE_TICKS);
+    assert_eq!(alone.room.host(), None);
+    assert!(!alone.room.paused(), "nobody is left to resume");
+}
+
+#[test]
+fn every_socket_learns_of_the_pause_and_so_does_one_that_joins_or_resumes() {
+    let mut net = Net::new(1);
+    net.join(1, None);
+    let b = net.join(2, None);
+    net.configure(1, config(4));
+    net.send(1, &ClientMsg::Start);
+    net.send(1, &ClientMsg::Pause(true));
+    assert_eq!(pauses(&net.take(1)), [true]);
+    assert_eq!(pauses(&net.take(2)), [true]);
+    let left = ticks_left(&net);
+    net.ticks(secs(COUNTDOWN_SECS) * 2);
+    assert_eq!(ticks_left(&net), left, "the countdown is held too");
+
+    net.join(3, None);
+    assert_eq!(pauses(&net.take(3)), [true], "a joiner hears it");
+    net.send(1, &ClientMsg::Pause(false));
+    net.ticks(secs(COUNTDOWN_SECS));
+    assert!(matches!(net.room.phase(), Phase::Hiding { .. }));
+    net.send(1, &ClientMsg::Pause(true));
+    net.leave(2);
+    net.take(4);
+    assert_eq!(net.join(4, Some(b)), b);
+    assert_eq!(pauses(&net.take(4)), [true], "a resumed socket hears it");
+
+    net.send(1, &ClientMsg::ToLobby);
+    assert!(!net.room.paused(), "the lobby is never paused");
+    assert_eq!(pauses(&net.take(4)), [false]);
+}

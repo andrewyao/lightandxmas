@@ -212,6 +212,7 @@ pub enum Refusal {
     NotInLobby,
     /// Outside the limits in `rules`.
     BadConfig,
-    /// `SitOut` needs a round that has you in it.
+    /// `SitOut` needs a round that has you in it, and `Pause` a countdown
+    /// or a round.
     NotInRound,
 }
