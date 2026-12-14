@@ -1,4 +1,4 @@
-//! The two big pads a touch screen plays with. Each is a one-axis stick:
+//! The two joysticks a touch screen plays with. Each slides along one axis:
 //! how far the thumb sits from the middle says how hard it pushes. The left
 //! one walks a hider forward or back, or climbs or dives Santa's sleigh,
 //! and its middle holds Santa level. The right one turns, faster toward
@@ -23,16 +23,25 @@ impl Rocker {
     /// `top`, `width`, `height`, all in CSS pixels: 1 up or right, -1 down
     /// or left, 0 in the middle. A finger slid off the pad pushes all the
     /// way toward the side it is on.
-    pub fn tilt(self, x: f64, y: f64, [left, top, width, height]: [f64; 4]) -> f32 {
+    pub fn tilt(self, x: f64, y: f64, pad: [f64; 4]) -> f32 {
+        let off = self.offset(x, y, pad);
+        let push = ((off.abs() - DEAD) / (FULL - DEAD)).clamp(0.0, 1.0);
+        (push * off.signum()) as f32
+    }
+
+    /// Where the stick's knob sits under a finger at `(x, y)`: the thumb's
+    /// place along the axis, from -1 at the bottom or left edge to 1 at
+    /// the top or right, held at the edge when the finger slides off.
+    pub fn knob(self, x: f64, y: f64, pad: [f64; 4]) -> f32 {
+        self.offset(x, y, pad).clamp(-1.0, 1.0) as f32
+    }
+
+    fn offset(self, x: f64, y: f64, [left, top, width, height]: [f64; 4]) -> f64 {
         let off = match self {
             Rocker::Vertical => (top + height / 2.0 - y) / (height / 2.0),
             Rocker::Horizontal => (x - left - width / 2.0) / (width / 2.0),
         };
-        if !off.is_finite() {
-            return 0.0;
-        }
-        let push = ((off.abs() - DEAD) / (FULL - DEAD)).clamp(0.0, 1.0);
-        (push * off.signum()) as f32
+        if off.is_finite() { off } else { 0.0 }
     }
 }
 
@@ -64,6 +73,21 @@ mod tests {
         assert!(-0.6 < small && small < -0.2, "a gentle left: {small}");
         assert_eq!(h.tilt(155.0, 700.0, PAD), 1.0, "hard right");
         assert_eq!(h.tilt(-50.0, 700.0, PAD), -1.0, "slid off the side");
+    }
+
+    #[test]
+    fn the_knob_follows_the_thumb_without_a_dead_middle_and_stops_at_the_rim() {
+        let v = Rocker::Vertical;
+        assert_eq!(v.knob(90.0, 670.0, PAD), 0.0, "centered");
+        let near = v.knob(90.0, 660.0, PAD);
+        assert!(
+            0.1 < near && near < 0.2,
+            "moves inside the dead zone: {near}"
+        );
+        assert_eq!(v.knob(90.0, 900.0, PAD), -1.0, "slid off below");
+        let h = Rocker::Horizontal;
+        assert_eq!(h.knob(400.0, 0.0, PAD), 1.0, "slid off the right");
+        assert_eq!(h.knob(20.0, 0.0, [20.0, 600.0, 0.0, 0.0]), 0.0, "no size");
     }
 
     #[test]

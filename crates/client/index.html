@@ -3,7 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-    <title>Light &amp; Christmas</title>
+    <title>Light &amp; Christmas · multiplayer freeze tag</title>
+    <meta name="description" content="Online multiplayer Christmas freeze tag. Hide from Santa with friends in a toy-scale living room, or play Santa and tag them all.">
     <link data-trunk rel="rust" data-bin="client" data-wasm-opt="0" />
     <link data-trunk rel="copy-dir" href="../art/assets" />
     <style>
@@ -57,13 +58,19 @@
       .hud { top: 52px; }
       .pad { position: absolute; bottom: 30px; width: 148px; height: 148px; border-radius: 50%; display: none; overflow: hidden; touch-action: none; z-index: 1;
         background: rgba(14, 18, 24, 0.35); border: 2px solid rgba(255, 255, 255, 0.45); box-sizing: border-box; }
-      .pad span { flex: 1; display: flex; align-items: center; justify-content: center; gap: 2px; font-size: 26px; color: #fbf4e4; pointer-events: none; }
-      .pad span small { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
-      .pad.lift { left: 18px; flex-direction: column; }
-      .pad.lift span { flex-direction: column; }
-      .pad.lift span + span { border-top: 1px solid rgba(255, 255, 255, 0.3); }
-      .pad.turn { right: 18px; flex-direction: row; }
-      .pad.turn span + span { border-left: 1px solid rgba(255, 255, 255, 0.3); }
+      .pad { --travel: 40px; align-items: center; justify-content: center; }
+      .pad > * { position: absolute; pointer-events: none; }
+      .pad .slot { width: 46px; height: 126px; border-radius: 23px; background: rgba(0, 0, 0, 0.3); box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.5); }
+      .pad.turn .slot { width: 126px; height: 46px; }
+      .pad .end { font-size: 15px; color: #fbf4e4; opacity: 0.55; }
+      .pad.lift .end:nth-of-type(1) { top: 14px; } .pad.lift .end:nth-of-type(2) { bottom: 14px; }
+      .pad.turn .end:nth-of-type(1) { left: 16px; } .pad.turn .end:nth-of-type(2) { right: 16px; }
+      .pad .knob { width: 62px; height: 62px; border-radius: 50%; box-sizing: border-box;
+        border: 2px solid rgba(255, 255, 255, 0.7); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45), 0 0 calc(var(--push) * 22px) rgba(241, 199, 91, 0.9);
+        background: radial-gradient(circle at 40% 35%, rgba(255, 255, 255, 0.45), rgba(241, 199, 91, calc(0.25 + 0.6 * var(--push))) 70%);
+        transform: translate(calc(var(--dx) * var(--travel)), calc(var(--dy) * var(--travel)));
+        transition: transform 0.15s ease-out; }
+      .pad.held .knob { transition: none; }
       @media (any-pointer: coarse) {
         .pad { display: flex; }
         .minimap { bottom: auto; top: 96px; width: 104px; height: 104px; }
@@ -93,6 +100,7 @@
       .lobby h1 { font: 700 34px/1.12 Georgia, serif; letter-spacing: -.02em; color: #fff6df; overflow-wrap: anywhere; }
       .lobby h2 { font-size: 11px; letter-spacing: .1em; color: #b9d7ce; opacity: 1; }
       .availability { margin: 8px 0 18px; color: #c3dfd6; }
+      .pitch { margin: 10px 0 0; max-width: 46ch; color: #d6eae2; font-size: 15px; line-height: 1.45; }
       .browser { width: min(800px, 94%); }
       .browser:has(.tile:nth-child(3):last-child) { width: min(614px, 94%); }
       .browser:has(.tile:nth-child(2):last-child), .browser:has(.tile:only-child) { width: min(454px, 94%); }
@@ -142,6 +150,10 @@
       .lobby .start:disabled { opacity: .55; }
       .launch .note { text-align: center; }
       .lobby .refused:empty, .launch .note:empty { display: none; }
+      .invite { margin-top: 14px; text-align: center; }
+      .lobby .copy-invite { width: 100%; border-color: #ffdb90aa; background: #ffdb901a; color: #ffe7b0; font-weight: 650; }
+      .lobby .copy-invite:hover { background: #ffdb9033; }
+      .invite .share { margin-top: 4px; }
       .room-footer { display: flex; gap: 14px; align-items: center; justify-content: space-between; margin-top: 10px; }
       .lobby .quiet { background: transparent; flex-shrink: 0; border-color: transparent; color: #d3e4db; }
       .join-panel .quiet { display: block; margin: 10px auto 0; }

@@ -145,8 +145,9 @@ fn on_touch(sv: Sv, e: &PointerEvent) {
     }
 }
 
-/// The finger holding a pad, and how hard it pushes (`Rocker::tilt`).
-type Held = RwSignal<Option<(i32, f32)>>;
+/// The finger holding a stick, how hard it pushes (`Rocker::tilt`), and
+/// where its knob sits (`Rocker::knob`).
+type Held = RwSignal<Option<(i32, f32, f32)>>;
 
 /// A finger on a pad went down, slid, or lifted: pushes the pad by where it
 /// is, or lets go. A second finger on the same pad is ignored.
@@ -154,7 +155,8 @@ fn on_pad(sv: Sv, rocker: Rocker, held: Held, e: &PointerEvent, finger: Finger) 
     e.prevent_default();
     let id = e.pointer_id();
     let before = held.get_untracked();
-    if before.is_some_and(|(f, _)| f != id) || (before.is_none() && !matches!(finger, Finger::Down))
+    if before.is_some_and(|(f, _, _)| f != id)
+        || (before.is_none() && !matches!(finger, Finger::Down))
     {
         return;
     }
@@ -171,11 +173,9 @@ fn on_pad(sv: Sv, rocker: Rocker, held: Held, e: &PointerEvent, finger: Finger) 
         Finger::Up => None,
         Finger::Down | Finger::Move => {
             let r = el.get_bounding_client_rect();
-            let at = (f64::from(e.client_x()), f64::from(e.client_y()));
-            Some((
-                id,
-                rocker.tilt(at.0, at.1, [r.left(), r.top(), r.width(), r.height()]),
-            ))
+            let (x, y) = (f64::from(e.client_x()), f64::from(e.client_y()));
+            let pad = [r.left(), r.top(), r.width(), r.height()];
+            Some((id, rocker.tilt(x, y, pad), rocker.knob(x, y, pad)))
         }
     };
     if after == before {
@@ -185,7 +185,7 @@ fn on_pad(sv: Sv, rocker: Rocker, held: Held, e: &PointerEvent, finger: Finger) 
     sv.with_value(|sh| {
         let mut p = sh.borrow_mut();
         p.touched = true;
-        p.controls.stick(rocker, after.map(|(_, tilt)| tilt));
+        p.controls.stick(rocker, after.map(|(_, tilt, _)| tilt));
     });
 }
 
@@ -262,8 +262,9 @@ fn NameForm(name: RwSignal<String>, done: Callback<String>) -> impl IntoView {
                     done.run(draft.get_untracked().trim().to_owned());
                 }
             }>
-                <p class="eyebrow">"Light & Christmas"</p>
+                <p class="eyebrow">"Light & Christmas · Multiplayer"</p>
                 <h1>"What's your name?"</h1>
+                <Pitch/>
                 <label class="row player-name">
                     <span class="label">"Name"</span>
                     <input data-testid="name" maxlength="24" required autofocus prop:value=move || draft.get()
@@ -272,6 +273,18 @@ fn NameForm(name: RwSignal<String>, done: Callback<String>) -> impl IntoView {
                 <button class="start" data-testid="continue" disabled=blank>"Continue"</button>
             </form>
         </main>
+    }
+}
+
+/// What the game is, for someone arriving: played online with others, and
+/// never short of players, since bots take the seats nobody fills.
+#[component]
+fn Pitch() -> impl IntoView {
+    view! {
+        <p class="pitch" data-testid="pitch">
+            "Online multiplayer freeze tag. Join a room or make one and share the link: "
+            "Santa hunts, everyone else hides, and bots fill any empty seats."
+        </p>
     }
 }
 
@@ -351,8 +364,9 @@ fn Home(
     view! {
         <main class="app home">
             <section class="card lobby browser" data-testid="home">
-                <p class="eyebrow">"Light & Christmas"</p>
+                <p class="eyebrow">"Light & Christmas · Multiplayer"</p>
                 <h1>"Choose a room"</h1>
+                <Pitch/>
                 <p class="availability" data-testid="room-count">{move || match listing.get() {
                     None => status().to_owned(),
                     Some(l) if l.full => "Room limit reached. Join an open game.".into(),
@@ -609,6 +623,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     let share = web_sys::window()
         .and_then(|w| w.location().href().ok())
         .unwrap_or_default();
+    let copied = RwSignal::new(None);
 
     let players = move || {
         view! {
@@ -814,8 +829,22 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 }
             }}
             <p class="refused" data-testid="refused">{move || ui.refused.get()}</p>
-            <div class="room-footer">
+            <div class="invite" data-testid="invite">
+                <button class="copy-invite" data-testid="copy-invite"
+                    on:click={
+                        let link = share.clone();
+                        move |_| copy_link(&link, copied)
+                    }
+                >
+                    {move || match copied.get() {
+                        None => "Copy invite link",
+                        Some(true) => "Link copied! Send it to friends",
+                        Some(false) => "Copy the address bar to invite friends",
+                    }}
+                </button>
                 <span class="share">{share}</span>
+            </div>
+            <div class="room-footer">
                 <button class="quiet"
                     data-testid="leave-room"
                     title="Leave this room for the room list"
@@ -826,6 +855,32 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
             </div>
         </section>
     }
+}
+
+/// Puts the room's link on the clipboard and says whether it worked, for
+/// two seconds. Pages served over plain http on a LAN have no clipboard,
+/// so the button sends friends to the address bar instead of claiming a copy.
+fn copy_link(link: &str, copied: RwSignal<Option<bool>>) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let navigator = window.navigator();
+    let has_clipboard =
+        js_sys::Reflect::get(&navigator, &"clipboard".into()).is_ok_and(|c| !c.is_undefined());
+    if !has_clipboard {
+        copied.set(Some(false));
+        return;
+    }
+    let written = navigator.clipboard().write_text(link);
+    spawn_local(async move {
+        copied.set(Some(JsFuture::from(written).await.is_ok()));
+        set_timeout(
+            move || {
+                copied.try_set(None);
+            },
+            Duration::from_secs(2),
+        );
+    });
 }
 
 fn clock(seconds: u32) -> String {
@@ -1067,10 +1122,10 @@ fn MinimapPanel(ui: Ui) -> impl IntoView {
     }
 }
 
-/// The two big pads, and a Jump button for hiders. Shown only on touch
-/// screens. The left pad climbs and dives Santa's sleigh, or walks a hider
-/// forward and back; the right pad turns. Each pushes harder the farther
-/// the thumb is from its middle, and its glow shows how hard.
+/// Two one-axis joysticks, and a Jump button for hiders. Shown only on
+/// touch screens. The left stick climbs and dives Santa's sleigh, or walks
+/// a hider forward and back; the right stick turns. Each pushes harder the
+/// farther its knob is from the middle, and the knob's glow shows how hard.
 #[component]
 fn TouchControls(sv: Sv, seeker: Signal<bool>) -> impl IntoView {
     let lift: Held = RwSignal::new(None);
@@ -1079,17 +1134,6 @@ fn TouchControls(sv: Sv, seeker: Signal<bool>) -> impl IntoView {
     on_cleanup(move || {
         sv.try_with_value(|sh| sh.borrow_mut().controls.release_keys());
     });
-    // The half pushed glows as hard as it is pushed.
-    let glow = move |held: Held, sign: f32| {
-        move || {
-            held.get()
-                .map(|(_, t)| t * sign)
-                .filter(|push| *push > 0.0)
-                .map(|push| format!("rgba(241, 199, 91, {:.2})", 0.15 + 0.5 * push))
-        }
-    };
-    let up = move || if seeker.get() { "Up" } else { "Go" };
-    let down = move || if seeker.get() { "Down" } else { "Back" };
     let pad = move |held: Held, rocker: Rocker| {
         (
             move |e: PointerEvent| on_pad(sv, rocker, held, &e, Finger::Down),
@@ -1098,11 +1142,24 @@ fn TouchControls(sv: Sv, seeker: Signal<bool>) -> impl IntoView {
             move |e: PointerEvent| on_pad(sv, rocker, held, &e, Finger::Up),
         )
     };
+    // The knob rides along the stick's slot under the thumb, glows as hard
+    // as it pushes, and springs back to the middle when let go.
+    let knob = move |held: Held, rocker: Rocker| {
+        move || {
+            let (push, at) = held.get().map_or((0.0, 0.0), |(_, t, k)| (t.abs(), k));
+            let (dx, dy) = match rocker {
+                Rocker::Vertical => (0.0, -at),
+                Rocker::Horizontal => (at, 0.0),
+            };
+            format!("--dx: {dx:.3}; --dy: {dy:.3}; --push: {push:.2}",)
+        }
+    };
     let (l_down, l_move, l_up, l_cancel) = pad(lift, Rocker::Vertical);
     let (r_down, r_move, r_up, r_cancel) = pad(turn, Rocker::Horizontal);
     view! {
         <div
             class="pad lift touch-only"
+            class:held=move || lift.with(Option::is_some)
             data-testid="pad-lift"
             on:pointerdown=l_down
             on:pointermove=l_move
@@ -1110,11 +1167,14 @@ fn TouchControls(sv: Sv, seeker: Signal<bool>) -> impl IntoView {
             on:pointercancel=l_cancel
             on:contextmenu=move |e: MouseEvent| e.prevent_default()
         >
-            <span style:background=glow(lift, 1.0)>"▲"<small>{up}</small></span>
-            <span style:background=glow(lift, -1.0)><small>{down}</small>"▼"</span>
+            <i class="slot"></i>
+            <b class="end">"▲"</b>
+            <b class="end">"▼"</b>
+            <i class="knob" style=knob(lift, Rocker::Vertical)></i>
         </div>
         <div
             class="pad turn touch-only"
+            class:held=move || turn.with(Option::is_some)
             data-testid="pad-turn"
             on:pointerdown=r_down
             on:pointermove=r_move
@@ -1122,8 +1182,10 @@ fn TouchControls(sv: Sv, seeker: Signal<bool>) -> impl IntoView {
             on:pointercancel=r_cancel
             on:contextmenu=move |e: MouseEvent| e.prevent_default()
         >
-            <span style:background=glow(turn, -1.0)>"◀"</span>
-            <span style:background=glow(turn, 1.0)>"▶"</span>
+            <i class="slot"></i>
+            <b class="end">"◀"</b>
+            <b class="end">"▶"</b>
+            <i class="knob" style=knob(turn, Rocker::Horizontal)></i>
         </div>
         <Show when=move || !seeker.get()>
                     <button
