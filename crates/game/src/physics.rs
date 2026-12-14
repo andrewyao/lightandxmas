@@ -133,6 +133,7 @@ fn vertical(p: Vec2, y: f32, vy: f32, input: &Input, flies: bool, world: &World)
         let pad = world
             .pads
             .iter()
+            .filter(|_| !flies)
             .find(|d| (d.y - floor).abs() < STANDING && d.center.distance(p) < d.radius);
         vy = match pad {
             Some(d) => d.boost,
@@ -480,6 +481,36 @@ mod tests {
         }
         assert_eq!(top.y, 9.0, "landed on the counter: {body:?}");
         assert!((1.0..3.0).contains(&top.pos.y), "on top of it: {top:?}");
+    }
+
+    #[test]
+    fn a_pad_does_not_throw_santas_sleigh() {
+        let mut world = World::open();
+        world.pads.push(crate::world::Pad {
+            center: Vec2::new(0.0, 0.0),
+            radius: 0.7,
+            y: 0.0,
+            boost: launch_speed(12.0),
+        });
+        let mut body = Body::default();
+        for _ in 0..10 {
+            body = step(body, &Input::default(), Stride::fly(SEEKER_SPEED), &world);
+        }
+        assert_eq!(
+            (body.y, body.vy),
+            (0.0, 0.0),
+            "the sleigh stays down: {body:?}"
+        );
+        let hider = step(
+            Body::default(),
+            &Input::default(),
+            Stride::walk(HIDER_SPEED),
+            &world,
+        );
+        assert!(
+            hider.vy > 0.0,
+            "the same pad still throws a hider: {hider:?}"
+        );
     }
 
     #[test]
