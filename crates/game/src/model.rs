@@ -72,13 +72,24 @@ pub struct Input {
     pub yaw: f32,
     /// Jump if standing. Holding it hops again on landing.
     pub jump: bool,
-    /// A flyer drops fast instead of gliding. Walkers ignore it.
-    pub dive: bool,
+    /// A flyer's chosen vertical speed instead of gliding: -1 drops at
+    /// `physics::DIVE`, 0 holds its height, 1 climbs at `physics::RISE`.
+    /// `None` glides. Walkers ignore it.
+    #[serde(deserialize_with = "finite_climb")]
+    pub climb: Option<f32>,
+}
+
+fn finite_climb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    match Option::<f32>::deserialize(d)? {
+        Some(r) if !r.is_finite() => Err(serde::de::Error::custom("non-finite climb")),
+        climb => Ok(climb),
+    }
 }
 
 impl Input {
     /// Scales `mv` down to unit length by the vector, not per axis, so a
-    /// diagonal is no faster than straight ahead.
+    /// diagonal is no faster than straight ahead, and holds `climb` to
+    /// -1..=1.
     pub fn clamped(self) -> Input {
         let len = self.mv.length();
         let mv = if len > 1.0 {
@@ -86,7 +97,8 @@ impl Input {
         } else {
             self.mv
         };
-        Input { mv, ..self }
+        let climb = self.climb.map(|r| r.clamp(-1.0, 1.0));
+        Input { mv, climb, ..self }
     }
 }
 

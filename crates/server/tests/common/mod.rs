@@ -121,7 +121,7 @@ impl Client {
 
     /// As `input`, holding jump if `jump`: a sleigh climbs while it is held.
     pub fn input_jump(&mut self, mv: Vec2, yaw: f32, jump: bool) {
-        if let Some(f) = self.rep.input(mv, yaw, jump, false) {
+        if let Some(f) = self.rep.input(mv, yaw, jump, None) {
             self.outbox.push(f);
         }
     }

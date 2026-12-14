@@ -387,7 +387,7 @@ impl Brain {
             }
         }
         let walk = Input {
-            dive: true,
+            climb: Some(-1.0),
             ..self.follow(me.body.pos, me.body.yaw)
         };
         if skill.scan > 0.0 {
@@ -424,8 +424,7 @@ impl Brain {
             .clone()
             .filter(|_| matches!(s.phase, Phase::Seeking { .. }))
             .filter(|k| {
-                k.status == Status::Active
-                    && (s.sees(k.body, skill.flee_dist, None) || coming(k))
+                k.status == Status::Active && (s.sees(k.body, skill.flee_dist, None) || coming(k))
             })
             .min_by(nearest);
         let guarded = |f: &AvatarState| {
@@ -510,7 +509,7 @@ fn still(yaw: f32) -> Input {
         mv: Vec2::ZERO,
         yaw,
         jump: false,
-        dive: false,
+        climb: None,
     }
 }
 
@@ -520,7 +519,7 @@ fn toward(from: Vec2, to: Vec2) -> Input {
         mv: Vec2::new(1.0, 0.0),
         yaw: yaw_toward(to - from),
         jump: false,
-        dive: false,
+        climb: None,
     }
 }
 
@@ -551,9 +550,10 @@ fn nearest_hunch(s: &Senses, hunches: &[Vec2]) -> Option<Vec2> {
     let me = s.me;
     let cost = |h: Vec2| {
         let mine = h.distance(me.body.pos);
-        let taken = s.avatars.iter().any(|a| {
-            a.id != me.id && a.role == Role::Seeker && a.body.pos.distance(h) < mine
-        });
+        let taken = s
+            .avatars
+            .iter()
+            .any(|a| a.id != me.id && a.role == Role::Seeker && a.body.pos.distance(h) < mine);
         mine + if taken { 40.0 } else { 0.0 }
     };
     hunches
@@ -585,7 +585,7 @@ fn pursue(s: &Senses, t: &AvatarState, seen: Option<&Sighting>, lead: f32) -> In
     let close = dive && across < s.tuning.catch_dist * 0.5;
     Input {
         jump: climb,
-        dive,
+        climb: dive.then_some(-1.0),
         mv: if close { Vec2::ZERO } else { walk.mv },
         ..walk
     }

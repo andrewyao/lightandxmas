@@ -663,7 +663,7 @@ fn a_seeker_who_resumes_within_grace_keeps_the_round_going() {
             mv: Vec2::new(1.0, 0.0),
             yaw: 0.0,
             jump: false,
-            dive: false,
+            climb: None,
         }),
     );
     net.tick();
@@ -763,7 +763,7 @@ fn walk(per_tick: u32) -> Vec<Vec2> {
                 mv: Vec2::new(1.0, 0.0),
                 yaw,
                 jump: false,
-                dive: false,
+                climb: None,
             };
             net.send(1, &ClientMsg::Input(input));
             next += 1;
@@ -835,7 +835,7 @@ fn oversized_moves_are_clamped_to_unit_speed() {
         mv: Vec2::new(30.0, 40.0),
         yaw: 1.0,
         jump: false,
-        dive: false,
+        climb: None,
     };
     net.send(1, &ClientMsg::Input(input));
     net.tick();

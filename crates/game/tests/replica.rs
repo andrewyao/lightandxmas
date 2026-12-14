@@ -153,7 +153,7 @@ fn predicts_exactly(balance: i8) {
         let (mv, yaw, jump) = steer(k);
         let frame = link
             .client()
-            .input(mv, yaw, jump, false)
+            .input(mv, yaw, jump, None)
             .expect("an avatar to drive");
         link.send(frame.as_bytes().to_vec());
         predicted_after.push((link.now, link.predicted()));
@@ -188,7 +188,7 @@ fn predicts_exactly(balance: i8) {
     );
 
     for _ in 0..latency * 2 + 1 {
-        let frame = link.client().input(Vec2::ZERO, 0.0, false, false).unwrap();
+        let frame = link.client().input(Vec2::ZERO, 0.0, false, None).unwrap();
         link.send(frame.as_bytes().to_vec());
         link.tick();
     }
@@ -201,14 +201,14 @@ fn prediction_reconverges_after_a_lost_input() {
     let (mut link, me) = seeking(latency);
     for k in 0..60 {
         let (mv, yaw, jump) = steer(k);
-        let frame = link.client().input(mv, yaw, jump, false).unwrap();
+        let frame = link.client().input(mv, yaw, jump, None).unwrap();
         if k != 20 {
             link.send(frame.as_bytes().to_vec());
         }
         link.tick();
     }
     for _ in 0..10 {
-        let frame = link.client().input(Vec2::ZERO, 0.0, false, false).unwrap();
+        let frame = link.client().input(Vec2::ZERO, 0.0, false, None).unwrap();
         link.send(frame.as_bytes().to_vec());
         link.tick();
     }

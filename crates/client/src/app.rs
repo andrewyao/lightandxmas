@@ -132,12 +132,11 @@ fn on_touch(sv: Sv, e: &PointerEvent) {
     }
 }
 
-/// The finger holding a pad, and the key its half presses.
-type Held = RwSignal<Option<(i32, Dir)>>;
+/// The finger holding a pad, and how hard it pushes (`Rocker::tilt`).
+type Held = RwSignal<Option<(i32, f32)>>;
 
-/// A finger on a rocker pad went down, slid, or lifted: holds the key under
-/// it and lets go of the one held before. A second finger on the same pad
-/// is ignored.
+/// A finger on a pad went down, slid, or lifted: pushes the pad by where it
+/// is, or lets go. A second finger on the same pad is ignored.
 fn on_pad(sv: Sv, rocker: Rocker, held: Held, e: &PointerEvent, finger: Finger) {
     e.prevent_default();
     let id = e.pointer_id();
@@ -162,7 +161,7 @@ fn on_pad(sv: Sv, rocker: Rocker, held: Held, e: &PointerEvent, finger: Finger) 
             let at = (f64::from(e.client_x()), f64::from(e.client_y()));
             Some((
                 id,
-                rocker.press(at.0, at.1, [r.left(), r.top(), r.width(), r.height()]),
+                rocker.tilt(at.0, at.1, [r.left(), r.top(), r.width(), r.height()]),
             ))
         }
     };
@@ -173,12 +172,7 @@ fn on_pad(sv: Sv, rocker: Rocker, held: Held, e: &PointerEvent, finger: Finger) 
     sv.with_value(|sh| {
         let mut p = sh.borrow_mut();
         p.touched = true;
-        if let Some((_, d)) = before {
-            p.controls.key(d, false);
-        }
-        if let Some((_, d)) = after {
-            p.controls.key(d, true);
-        }
+        p.controls.stick(rocker, after.map(|(_, tilt)| tilt));
     });
 }
 
@@ -925,7 +919,8 @@ fn MinimapPanel(ui: Ui) -> impl IntoView {
 
 /// The two big pads, and a Jump button for hiders. Shown only on touch
 /// screens. The left pad climbs and dives Santa's sleigh, or walks a hider
-/// forward and back; the right pad turns.
+/// forward and back; the right pad turns. Each pushes harder the farther
+/// the thumb is from its middle, and its glow shows how hard.
 #[component]
 fn TouchControls(sv: Sv, seeker: Signal<bool>) -> impl IntoView {
     let lift: Held = RwSignal::new(None);
@@ -934,7 +929,15 @@ fn TouchControls(sv: Sv, seeker: Signal<bool>) -> impl IntoView {
     on_cleanup(move || {
         sv.try_with_value(|sh| sh.borrow_mut().controls.release_keys());
     });
-    let lit = move |held: Held, d: Dir| move || held.get().is_some_and(|(_, h)| h == d);
+    // The half pushed glows as hard as it is pushed.
+    let glow = move |held: Held, sign: f32| {
+        move || {
+            held.get()
+                .map(|(_, t)| t * sign)
+                .filter(|push| *push > 0.0)
+                .map(|push| format!("rgba(241, 199, 91, {:.2})", 0.15 + 0.5 * push))
+        }
+    };
     let up = move || if seeker.get() { "Up" } else { "Go" };
     let down = move || if seeker.get() { "Down" } else { "Back" };
     let pad = move |held: Held, rocker: Rocker| {
@@ -957,8 +960,8 @@ fn TouchControls(sv: Sv, seeker: Signal<bool>) -> impl IntoView {
             on:pointercancel=l_cancel
             on:contextmenu=move |e: MouseEvent| e.prevent_default()
         >
-            <span class:on=lit(lift, Dir::Forward)>"▲"<small>{up}</small></span>
-            <span class:on=lit(lift, Dir::Back)><small>{down}</small>"▼"</span>
+            <span style:background=glow(lift, 1.0)>"▲"<small>{up}</small></span>
+            <span style:background=glow(lift, -1.0)><small>{down}</small>"▼"</span>
         </div>
         <div
             class="pad turn touch-only"
@@ -969,8 +972,8 @@ fn TouchControls(sv: Sv, seeker: Signal<bool>) -> impl IntoView {
             on:pointercancel=r_cancel
             on:contextmenu=move |e: MouseEvent| e.prevent_default()
         >
-            <span class:on=lit(turn, Dir::Left)>"◀"</span>
-            <span class:on=lit(turn, Dir::Right)>"▶"</span>
+            <span style:background=glow(turn, -1.0)>"◀"</span>
+            <span style:background=glow(turn, 1.0)>"▶"</span>
         </div>
         <Show when=move || !seeker.get()>
                     <button

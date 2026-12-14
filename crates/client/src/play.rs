@@ -280,8 +280,8 @@ impl Play {
                 .set_santa(me.is_some_and(|me| me.role == game::Role::Seeker));
             let (mv, yaw) = self.controls.intent();
             let jump = self.controls.take_jump();
-            let dive = self.controls.dive();
-            if let Some(f) = r.input(mv, yaw, jump, dive) {
+            let climb = self.controls.climb();
+            if let Some(f) = r.input(mv, yaw, jump, climb) {
                 self.session.send(&f);
             }
         }

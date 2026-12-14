@@ -107,8 +107,8 @@ fn over(s: &Solid, p: Vec2) -> bool {
     s.shape.distance(p) < RADIUS
 }
 
-/// `input.jump` asks for a jump this step, or for a flyer to climb, and
-/// `input.dive` for a flyer to drop at `DIVE`.
+/// `input.jump` asks for a jump this step, or for a flyer to climb at
+/// `RISE`, and `input.climb` for a flyer to hold a vertical speed.
 fn vertical(p: Vec2, y: f32, vy: f32, input: &Input, flies: bool, world: &World) -> (f32, f32) {
     let jump = input.jump;
     let under = world.solids.iter().filter(|s| over(s, p));
@@ -121,12 +121,16 @@ fn vertical(p: Vec2, y: f32, vy: f32, input: &Input, flies: bool, world: &World)
         .filter(|s| s.base > y + STEP_UP)
         .map(|s| s.base - HEIGHT)
         .fold(if flies { FLY_TOP } else { f32::INFINITY }, f32::min);
-    if flies && jump && vy <= RISE {
-        return ((y + RISE * DT).min(ceiling).max(floor), 0.0);
-    }
-    if flies && input.dive && y > floor {
-        let y = (y - DIVE * DT).max(floor);
-        return (y, if y > floor { -DIVE } else { 0.0 });
+    let climb = if jump { Some(1.0) } else { input.climb };
+    match climb {
+        Some(r) if flies && r >= 0.0 && vy <= RISE => {
+            return ((y + r * RISE * DT).min(ceiling).max(floor), 0.0);
+        }
+        Some(r) if flies && r < 0.0 && y > floor => {
+            let y = (y + r * DIVE * DT).max(floor);
+            return (y, if y > floor { r * DIVE } else { 0.0 });
+        }
+        _ => {}
     }
     let mut vy = vy;
     if y <= floor + STANDING && vy <= 0.0 {
@@ -199,7 +203,7 @@ mod tests {
             mv,
             yaw,
             jump: false,
-            dive: false,
+            climb: None,
         }
     }
 
@@ -279,7 +283,7 @@ mod tests {
             ..Body::default()
         };
         let dive = Input {
-            dive: true,
+            climb: Some(-1.0),
             ..Input::default()
         };
         let dived = step(aloft, &dive, fly, &world);
@@ -293,6 +297,34 @@ mod tests {
         assert_eq!((body.y, body.vy), (0.0, 0.0), "landed");
         let walker = heights(Body::default(), &dive, 5, &world);
         assert!(walker.iter().all(|b| b.y == 0.0));
+    }
+
+    #[test]
+    fn a_sleigh_holds_its_height_at_zero_climb_and_moves_in_proportion() {
+        let world = World::open();
+        let fly = Stride::fly(SEEKER_SPEED);
+        let aloft = Body {
+            y: 10.0,
+            ..Body::default()
+        };
+        let at = |climb: f32| Input {
+            climb: Some(climb),
+            ..Input::default()
+        };
+        let mut body = aloft;
+        for _ in 0..40 {
+            body = step(body, &at(0.0), fly, &world);
+        }
+        assert_eq!((body.y, body.vy), (10.0, 0.0), "level");
+        let up = step(aloft, &at(0.5), fly, &world);
+        assert!((up.y - aloft.y - 0.5 * RISE * DT).abs() < 1e-4, "{up:?}");
+        let down = step(aloft, &at(-0.25), fly, &world);
+        assert!(
+            (aloft.y - down.y - 0.25 * DIVE * DT).abs() < 1e-4,
+            "{down:?}"
+        );
+        let walker = heights(Body::default(), &at(1.0), 5, &world);
+        assert!(walker.iter().all(|b| b.y == 0.0), "walkers ignore climb");
     }
 
     #[test]

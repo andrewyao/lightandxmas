@@ -5,11 +5,16 @@
 //! Santa is simpler, for children: the sleigh always flies forward, A/D or
 //! Left/Right steer, Space, W, or Up climb, and S or Down drop fast.
 //!
+//! The touch pads (`touch`) push by how far the thumb is from their middle:
+//! they walk slower, turn gentler, and hold Santa level in between.
+//!
 //! `mv.x` is forward and `mv.y` strafe-right, as `game::Input` reads them.
 
 use std::f32::consts::{PI, TAU};
 
 use game::Vec2;
+
+use crate::touch::Rocker;
 
 pub const TICK_MS: f64 = 50.0;
 /// Ticks owed past this are dropped. A tab that slept should not replay
@@ -65,6 +70,10 @@ pub struct Controls {
     script: Option<Script>,
     /// Steering Santa's sleigh: see the module docs.
     santa: bool,
+    /// The left touch pad's push, 1 forward or up, while a thumb is on it.
+    lift: Option<f32>,
+    /// The right touch pad's push, 1 turning right.
+    steer: Option<f32>,
 }
 
 impl Controls {
@@ -77,9 +86,21 @@ impl Controls {
         self.held[dir as usize] = down;
     }
 
-    /// Lets go of every key, for when the window loses focus mid-press.
+    /// A thumb on a touch pad pushes it `tilt`, from `Rocker::tilt`, or
+    /// lifted off (`None`).
+    pub fn stick(&mut self, rocker: Rocker, tilt: Option<f32>) {
+        match rocker {
+            Rocker::Vertical => self.lift = tilt,
+            Rocker::Horizontal => self.steer = tilt,
+        }
+    }
+
+    /// Lets go of every key and pad, for when the window loses focus
+    /// mid-press.
     pub fn release_keys(&mut self) {
         self.held = [false; 4];
+        self.lift = None;
+        self.steer = None;
         self.jump_held = false;
         self.jump_queued = false;
     }
@@ -102,13 +123,22 @@ impl Controls {
         jump
     }
 
-    /// Whether Santa's sleigh dives this tick: S or Down is held.
-    pub fn dive(&self) -> bool {
-        self.script.is_none() && self.santa && self.held[Dir::Back as usize]
+    /// How Santa's sleigh climbs this tick, as `game::Input::climb`: S or
+    /// Down dives, a thumb on the left pad holds its push, and otherwise
+    /// the sleigh glides.
+    pub fn climb(&self) -> Option<f32> {
+        if self.script.is_some() || !self.santa {
+            None
+        } else if self.held[Dir::Back as usize] {
+            Some(-1.0)
+        } else {
+            self.lift
+        }
     }
 
-    /// Turns by the held A/D or Left/Right keys for the time since the last
-    /// call. Call it every frame so the view swings smoothly.
+    /// Turns by the held A/D or Left/Right keys, or the right pad, for the
+    /// time since the last call. Call it every frame so the view swings
+    /// smoothly.
     pub fn spin(&mut self, now_ms: f64) {
         let dt_ms = self
             .spun_ms
@@ -117,7 +147,9 @@ impl Controls {
         if self.script.is_some() {
             return;
         }
-        let right = self.axis(Dir::Right, Dir::Left);
+        let right = self
+            .steer
+            .unwrap_or_else(|| self.axis(Dir::Right, Dir::Left));
         if right != 0.0 {
             self.set_yaw(self.yaw - right * KEY_TURN_RATE * (dt_ms / 1000.0) as f32);
         }
@@ -167,7 +199,8 @@ impl Controls {
         let ahead = if self.santa {
             1.0
         } else {
-            self.axis(Dir::Forward, Dir::Back)
+            self.lift
+                .unwrap_or_else(|| self.axis(Dir::Forward, Dir::Back))
         };
         (Vec2::new(ahead, 0.0), self.yaw)
     }
@@ -228,14 +261,14 @@ mod tests {
         let mut c = Controls::default();
         c.set_santa(true);
         assert_eq!(c.intent().0, Vec2::new(1.0, 0.0), "no key needed to fly");
-        assert!(!c.take_jump() && !c.dive());
+        assert!(!c.take_jump() && c.climb().is_none(), "glides");
         c.key(Dir::Forward, true);
         assert_eq!(c.intent().0, Vec2::new(1.0, 0.0));
         assert!(c.take_jump(), "W climbs like Space");
         c.key(Dir::Forward, false);
         c.key(Dir::Back, true);
         assert_eq!(c.intent().0, Vec2::new(1.0, 0.0), "S does not reverse");
-        assert!(c.dive(), "S drops fast");
+        assert_eq!(c.climb(), Some(-1.0), "S drops fast");
         assert!(!c.take_jump());
         c.key(Dir::Back, false);
         c.key(Dir::Right, true);
@@ -247,8 +280,50 @@ mod tests {
         c.release_keys();
         assert_eq!(c.intent().0, Vec2::ZERO, "a hider stands until W");
         c.key(Dir::Back, true);
-        assert!(!c.dive());
+        assert_eq!(c.climb(), None);
         assert_eq!(c.intent().0, Vec2::new(-1.0, 0.0));
+    }
+
+    #[test]
+    fn the_left_pad_walks_a_hider_in_proportion_and_holds_santa_level() {
+        let mut c = Controls::default();
+        c.stick(Rocker::Vertical, Some(0.4));
+        assert_eq!(c.intent().0, Vec2::new(0.4, 0.0), "a slow walk");
+        assert_eq!(c.climb(), None, "a hider does not climb");
+        c.set_santa(true);
+        assert_eq!(c.intent().0, Vec2::new(1.0, 0.0), "Santa still flies on");
+        assert_eq!(c.climb(), Some(0.4), "a gentle climb");
+        assert!(!c.take_jump(), "not a full one");
+        c.stick(Rocker::Vertical, Some(0.0));
+        assert_eq!(c.climb(), Some(0.0), "the middle holds level");
+        c.stick(Rocker::Vertical, None);
+        assert_eq!(c.climb(), None, "lifted off, the sleigh glides");
+        c.stick(Rocker::Vertical, Some(-0.5));
+        c.release_keys();
+        assert_eq!(c.climb(), None, "focus lost lets go of the pad");
+    }
+
+    #[test]
+    fn the_right_pad_turns_in_proportion_and_its_middle_goes_straight() {
+        let turned = |tilt: f32| {
+            let mut c = Controls::default();
+            c.spin(0.0);
+            c.stick(Rocker::Horizontal, Some(tilt));
+            for i in 1..=10 {
+                c.spin(f64::from(i) * 50.0);
+            }
+            c.intent().1
+        };
+        assert!(
+            (turned(-1.0) - KEY_TURN_RATE * 0.5).abs() < 1e-4,
+            "hard left"
+        );
+        assert!(
+            (turned(-0.3) - KEY_TURN_RATE * 0.15).abs() < 1e-4,
+            "gentle left"
+        );
+        assert!((turned(0.5) + KEY_TURN_RATE * 0.25).abs() < 1e-4, "right");
+        assert_eq!(turned(0.0), 0.0, "straight on");
     }
 
     #[test]

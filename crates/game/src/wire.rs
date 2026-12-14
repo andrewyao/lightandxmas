@@ -173,7 +173,7 @@ mod tests {
             mv,
             yaw,
             jump: true,
-            dive: false,
+            climb: Some(-0.5),
         })
     }
 
@@ -254,6 +254,10 @@ mod tests {
             input(Vec2::new(0.0, f32::INFINITY), 0.0),
             input(Vec2::ZERO, f32::NAN),
             input(Vec2::ZERO, f32::NEG_INFINITY),
+            ClientMsg::Input(Input {
+                climb: Some(f32::NAN),
+                ..Input::default()
+            }),
         ] {
             assert_eq!(
                 decode::<ClientMsg>(&encode(&bad)).err(),
@@ -266,6 +270,7 @@ mod tests {
             panic!("an input decodes");
         };
         assert!(back.jump, "the jump survives");
+        assert_eq!(back.climb, Some(-0.5), "the climb survives");
 
         let snapshot = |y: f32, vy: f32| ServerMsg::Snapshot {
             tick: Tick(1),

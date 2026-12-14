@@ -1,29 +1,38 @@
-//! The two big pads a touch screen plays with. Each is a rocker: the left
-//! one presses W or S by which half the thumb is on, the right one A or D.
-//! So a hider walks forward and back and Santa climbs and dives, by the
-//! same rules as the keys (`input`), and both turn with the right pad.
+//! The two big pads a touch screen plays with. Each is a one-axis stick:
+//! how far the thumb sits from the middle says how hard it pushes. The left
+//! one walks a hider forward or back, or climbs or dives Santa's sleigh,
+//! and its middle holds Santa level. The right one turns, faster toward
+//! either edge.
 
-use crate::input::Dir;
+/// Thumbs this close to the middle, as a fraction of the way to the edge,
+/// push nothing, so the pad has a place to rest.
+const DEAD: f64 = 0.2;
+/// Thumbs this far out push all the way.
+const FULL: f64 = 0.85;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Rocker {
-    /// Upper half forward (Santa climbs), lower half back (Santa dives).
+    /// Up is forward (Santa climbs), down is back (Santa dives).
     Vertical,
-    /// Left half turns left, right half turns right.
+    /// Left turns left, right turns right.
     Horizontal,
 }
 
 impl Rocker {
-    /// The key a finger at `(x, y)` presses on a pad whose box is `left`,
-    /// `top`, `width`, `height`, all in CSS pixels. A finger slid off the
-    /// pad still presses the side it is on.
-    pub fn press(self, x: f64, y: f64, [left, top, width, height]: [f64; 4]) -> Dir {
-        match self {
-            Rocker::Vertical if y < top + height / 2.0 => Dir::Forward,
-            Rocker::Vertical => Dir::Back,
-            Rocker::Horizontal if x < left + width / 2.0 => Dir::Left,
-            Rocker::Horizontal => Dir::Right,
+    /// How hard a finger at `(x, y)` pushes a pad whose box is `left`,
+    /// `top`, `width`, `height`, all in CSS pixels: 1 up or right, -1 down
+    /// or left, 0 in the middle. A finger slid off the pad pushes all the
+    /// way toward the side it is on.
+    pub fn tilt(self, x: f64, y: f64, [left, top, width, height]: [f64; 4]) -> f32 {
+        let off = match self {
+            Rocker::Vertical => (top + height / 2.0 - y) / (height / 2.0),
+            Rocker::Horizontal => (x - left - width / 2.0) / (width / 2.0),
+        };
+        if !off.is_finite() {
+            return 0.0;
         }
+        let push = ((off.abs() - DEAD) / (FULL - DEAD)).clamp(0.0, 1.0);
+        (push * off.signum()) as f32
     }
 }
 
@@ -34,20 +43,33 @@ mod tests {
     const PAD: [f64; 4] = [20.0, 600.0, 140.0, 140.0];
 
     #[test]
-    fn the_left_pad_presses_forward_on_its_top_half_and_back_on_its_bottom() {
+    fn the_left_pad_pushes_up_by_how_far_above_the_middle_the_thumb_is() {
         let v = Rocker::Vertical;
-        assert_eq!(v.press(90.0, 610.0, PAD), Dir::Forward);
-        assert_eq!(v.press(30.0, 669.0, PAD), Dir::Forward);
-        assert_eq!(v.press(150.0, 671.0, PAD), Dir::Back);
-        assert_eq!(v.press(90.0, 900.0, PAD), Dir::Back, "slid off below");
+        assert_eq!(v.tilt(90.0, 605.0, PAD), 1.0, "near the top");
+        assert_eq!(v.tilt(30.0, 670.0, PAD), 0.0, "the middle rests");
+        assert_eq!(v.tilt(30.0, 660.0, PAD), 0.0, "and a little either side");
+        let small = v.tilt(90.0, 640.0, PAD);
+        assert!(0.2 < small && small < 0.6, "between: {small}");
+        assert_eq!(v.tilt(150.0, 735.0, PAD), -1.0, "near the bottom");
+        assert_eq!(v.tilt(90.0, 900.0, PAD), -1.0, "slid off below");
+        assert!(v.tilt(90.0, 700.0, PAD) > v.tilt(90.0, 710.0, PAD));
     }
 
     #[test]
-    fn the_right_pad_turns_by_which_half_the_thumb_is_on() {
+    fn the_right_pad_turns_harder_toward_either_edge() {
         let h = Rocker::Horizontal;
-        assert_eq!(h.press(40.0, 700.0, PAD), Dir::Left);
-        assert_eq!(h.press(89.0, 610.0, PAD), Dir::Left);
-        assert_eq!(h.press(91.0, 730.0, PAD), Dir::Right);
-        assert_eq!(h.press(-50.0, 700.0, PAD), Dir::Left, "slid off the side");
+        assert_eq!(h.tilt(25.0, 700.0, PAD), -1.0, "hard left");
+        assert_eq!(h.tilt(95.0, 610.0, PAD), 0.0, "straight on");
+        let small = h.tilt(60.0, 730.0, PAD);
+        assert!(-0.6 < small && small < -0.2, "a gentle left: {small}");
+        assert_eq!(h.tilt(155.0, 700.0, PAD), 1.0, "hard right");
+        assert_eq!(h.tilt(-50.0, 700.0, PAD), -1.0, "slid off the side");
+    }
+
+    #[test]
+    fn a_pad_with_no_size_pushes_nothing() {
+        let flat = [20.0, 600.0, 0.0, 0.0];
+        assert_eq!(Rocker::Vertical.tilt(20.0, 600.0, flat), 0.0);
+        assert_eq!(Rocker::Horizontal.tilt(30.0, 600.0, flat), 0.0);
     }
 }
