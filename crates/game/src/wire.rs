@@ -17,7 +17,7 @@ use crate::world::World;
 /// sends more. A hello with the longest name is far below it.
 pub const MAX_CLIENT_FRAME: usize = 64 * 1024;
 
-pub(crate) const VERSION: u8 = 18;
+pub(crate) const VERSION: u8 = 19;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -317,17 +317,17 @@ mod tests {
     }
 
     #[test]
-    fn a_lobby_config_carries_its_santas_and_each_bot_skill_and_rejects_an_unknown_skill() {
+    fn a_lobby_config_carries_its_players_and_each_difficulty_and_rejects_an_unknown_one() {
         use crate::model::Difficulty;
-        for (santas, bot_skill) in [3, 1, 7, 2].into_iter().zip(Difficulty::ALL) {
+        for (players, difficulty) in [10, 2, 33].into_iter().zip(Difficulty::ALL) {
             let config = LobbyConfig {
-                santas,
-                bot_skill,
+                players,
+                difficulty,
                 ..LobbyConfig::default()
             };
             assert_eq!(decode::<LobbyConfig>(&encode(&config)), Ok(config));
         }
-        // The skill is the config's last byte.
+        // The difficulty is the config's last byte.
         let mut bytes = encode(&LobbyConfig::default());
         let last = bytes.len() - 1;
         assert_eq!(bytes[last], Difficulty::Medium as u8);
@@ -336,6 +336,21 @@ mod tests {
             decode::<LobbyConfig>(&bytes).err(),
             Some(WireError::Malformed)
         );
+    }
+
+    #[test]
+    fn a_countdown_snapshot_round_trips() {
+        let starting = crate::model::Phase::Starting { until: Tick(140) };
+        let bytes = encode(&ServerMsg::Snapshot {
+            tick: Tick(41),
+            phase: starting,
+            ack: Tick(0),
+            avatars: Vec::new(),
+        });
+        let Ok(ServerMsg::Snapshot { phase, .. }) = decode_server(&bytes) else {
+            panic!("a countdown snapshot decodes");
+        };
+        assert_eq!(phase, starting);
     }
 
     #[test]

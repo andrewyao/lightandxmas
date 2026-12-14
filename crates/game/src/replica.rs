@@ -230,7 +230,7 @@ impl Replica {
             } => {
                 self.observe_clock(tick, now_ms);
                 self.phase = phase;
-                if phase == Phase::Lobby {
+                if matches!(phase, Phase::Lobby | Phase::Starting { .. }) {
                     self.world = None;
                 }
                 self.reconcile(ack, &avatars);
@@ -356,9 +356,10 @@ impl Replica {
         });
         let deadline = match self.phase {
             Phase::Lobby => None,
-            Phase::Hiding { until } | Phase::Seeking { until } | Phase::Results { until, .. } => {
-                Some(until)
-            }
+            Phase::Starting { until }
+            | Phase::Hiding { until }
+            | Phase::Seeking { until }
+            | Phase::Results { until, .. } => Some(until),
         };
         let secs_until = |u: Tick| {
             ((f64::from(u.0) - self.server_ticks(now_ms)) / f64::from(TICK_HZ)).max(0.0) as f32

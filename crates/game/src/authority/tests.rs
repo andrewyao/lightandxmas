@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::model::Difficulty;
+use crate::rules::{MAX_HUMANS, santas};
 
 /// A room plus the sockets the shell would hold. Decodes what the room
 /// actually sent, so filtering is observed on the wire.
@@ -98,6 +99,13 @@ impl Net {
             .id
     }
 
+    /// Start, then the countdown out to the round's first tick.
+    fn start(&mut self, conn: u64) {
+        self.send(conn, &ClientMsg::Start);
+        assert!(matches!(self.room.phase(), Phase::Starting { .. }));
+        self.ticks(secs(COUNTDOWN_SECS));
+    }
+
     fn tick_until(&mut self, limit: u32, done: impl Fn(Phase) -> bool) {
         for _ in 0..limit {
             if done(self.room.phase()) {
@@ -109,10 +117,9 @@ impl Net {
     }
 }
 
-fn config(humans: u8, bots: u8) -> LobbyConfig {
+fn config(players: u8) -> LobbyConfig {
     LobbyConfig {
-        humans,
-        bots,
+        players,
         seed: Some(7),
         hide_secs: 3,
         seek_secs: 30,
@@ -178,15 +185,15 @@ fn only_the_host_may_configure_and_start() {
     net.join(2, None);
     assert_eq!(net.room.host(), Some(a));
 
-    net.configure(2, config(2, 1));
+    net.configure(2, config(3));
     net.send(2, &ClientMsg::Start);
     assert_eq!(refusals(&net.take(2)), [Refusal::NotHost, Refusal::NotHost]);
     assert_eq!(net.room.config(), LobbyConfig::default());
     assert_eq!(net.room.phase(), Phase::Lobby);
 
-    net.configure(1, config(2, 1));
-    assert_eq!(net.room.config(), config(2, 1));
-    net.send(1, &ClientMsg::Start);
+    net.configure(1, config(3));
+    assert_eq!(net.room.config(), config(3));
+    net.start(1);
     assert!(refusals(&net.take(1)).is_empty());
     assert_eq!(
         round_starts(&net.take(2)),
@@ -195,34 +202,152 @@ fn only_the_host_may_configure_and_start() {
     );
     assert!(matches!(net.room.phase(), Phase::Hiding { .. }));
 
-    net.configure(1, config(2, 2));
+    net.configure(1, config(4));
     assert_eq!(refusals(&net.take(1)), [Refusal::NotInLobby]);
 }
 
 #[test]
-fn start_is_refused_under_two_players_or_missing_humans() {
+fn the_room_takes_two_to_max_players_and_starts_with_only_the_host() {
     let mut net = Net::new(1);
     net.join(1, None);
-    net.configure(1, config(1, 0));
-    assert_eq!(
-        refusals(&net.take(1)),
-        [Refusal::BadConfig],
-        "one player leaves no one to hide from Santa"
-    );
+    for bad in [0, 1, MAX_PLAYERS + 1, u8::MAX] {
+        net.configure(1, config(bad));
+        assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig], "{bad}");
+    }
+    for ok in [MAX_PLAYERS, 2, 10] {
+        net.configure(1, config(ok));
+        assert!(refusals(&net.take(1)).is_empty(), "{ok}");
+        assert_eq!(net.room.config().players, ok);
+    }
+    net.start(1);
+    assert!(refusals(&net.take(1)).is_empty());
+    let avatars = net.room.avatars();
+    assert_eq!(avatars.len(), 10, "nine bots fill the round");
+    let roster = net.room.roster();
+    let bots = roster.iter().filter(|m| m.control == Control::Bot).count();
+    assert_eq!(bots, 9);
+}
 
-    net.configure(1, config(2, 0));
+#[test]
+fn start_counts_down_and_everyone_in_the_lobby_sees_it() {
+    let mut net = Net::new(1);
+    net.join(1, None);
+    net.join(2, None);
+    net.configure(1, config(4));
+    net.take(2);
+    net.send(1, &ClientMsg::Start);
+    let until = net.room.now().plus(secs(COUNTDOWN_SECS));
+    assert_eq!(net.room.phase(), Phase::Starting { until });
+    net.tick();
+    let (phase, _, avatars) = last_snapshot(&net.take(2));
+    assert_eq!(phase, Phase::Starting { until }, "the guest sees it");
+    assert!(avatars.is_empty());
+
+    net.configure(1, config(5));
     net.send(1, &ClientMsg::Start);
     assert_eq!(
         refusals(&net.take(1)),
-        [Refusal::HumansMissing { have: 1, want: 2 }]
+        [Refusal::NotInLobby, Refusal::NotInLobby],
+        "settings and Start are closed while counting down"
     );
-
-    net.configure(1, config(0, 3));
-    assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig]);
-    net.tick();
-    assert_eq!(net.room.phase(), Phase::Lobby);
+    net.tick_until(secs(COUNTDOWN_SECS), |p| {
+        !matches!(p, Phase::Starting { .. })
+    });
+    assert_eq!(net.room.now(), until, "five seconds, to the tick");
+    assert!(matches!(net.room.phase(), Phase::Hiding { .. }));
+    assert_eq!(round_starts(&net.take(2)), 1);
 }
 
+#[test]
+fn a_human_who_joins_during_the_countdown_plays_and_the_bots_fill_the_rest() {
+    let mut room = Room::new(3);
+    let send = |room: &mut Room, conn, frame: crate::Frame| {
+        room.frame(ConnId(conn), frame.as_bytes()).unwrap()
+    };
+    room.join(ConnId(1), crate::Replica::create("Ann").as_bytes())
+        .unwrap();
+    send(&mut room, 1, crate::Replica::configure(config(5)));
+    send(&mut room, 1, crate::Replica::start());
+    room.tick();
+    assert_eq!(room.summary().stage, rooms::Stage::Lobby, "still joinable");
+    let step = room
+        .join(ConnId(2), crate::Replica::join("Ben").as_bytes())
+        .unwrap();
+    let welcomed = step.send.iter().any(|(to, f)| {
+        *to == To::One(ConnId(2))
+            && matches!(wire::decode(f.as_bytes()), Ok(ServerMsg::Welcome { .. }))
+    });
+    assert!(welcomed, "a joiner during the countdown gets in");
+    let ben = room.roster()[1].id;
+    for _ in 0..secs(COUNTDOWN_SECS) {
+        room.tick();
+    }
+    assert!(matches!(room.phase(), Phase::Hiding { .. }));
+    let avatars = room.avatars();
+    assert_eq!(avatars.len(), 5);
+    assert!(avatars.iter().any(|a| a.id == ben), "Ben plays");
+    let bots = room
+        .roster()
+        .iter()
+        .filter(|m| m.control == Control::Bot)
+        .count();
+    assert_eq!(bots, 3, "five players less two humans");
+}
+
+#[test]
+fn joining_past_the_players_is_refused_even_while_counting_down() {
+    let mut room = Room::new(3);
+    room.join(ConnId(1), crate::Replica::create("Ann").as_bytes())
+        .unwrap();
+    room.frame(ConnId(1), crate::Replica::configure(config(2)).as_bytes())
+        .unwrap();
+    room.frame(ConnId(1), crate::Replica::start().as_bytes())
+        .unwrap();
+    room.join(ConnId(2), crate::Replica::join("Ben").as_bytes())
+        .unwrap();
+    let step = room
+        .join(ConnId(3), crate::Replica::join("Cat").as_bytes())
+        .unwrap();
+    assert_eq!(step.close, [ConnId(3)]);
+    assert!(rooms::is_unavailable(step.send[0].1.as_bytes()));
+    assert_eq!(room.summary().players, 2);
+}
+
+#[test]
+fn a_host_who_leaves_mid_countdown_hands_it_on_and_the_round_still_starts() {
+    let mut net = Net::new(1);
+    net.join(1, None);
+    let b = net.join(2, None);
+    net.configure(1, config(3));
+    net.send(1, &ClientMsg::Start);
+    net.send(1, &ClientMsg::Leave);
+    assert_eq!(net.room.host(), Some(b));
+    net.tick_until(secs(COUNTDOWN_SECS) + 1, |p| {
+        matches!(p, Phase::Hiding { .. })
+    });
+    let avatars = net.room.avatars();
+    assert_eq!(avatars.len(), 3);
+    assert!(avatars.iter().any(|a| a.id == b));
+
+    let mut net = Net::new(1);
+    net.join(1, None);
+    net.send(1, &ClientMsg::Start);
+    net.leave(1);
+    net.ticks(secs(COUNTDOWN_SECS));
+    assert_eq!(net.room.phase(), Phase::Lobby, "no one left to play");
+}
+
+#[test]
+fn the_host_may_call_off_the_countdown() {
+    let mut net = Net::new(1);
+    net.join(1, None);
+    net.send(1, &ClientMsg::Start);
+    net.send(1, &ClientMsg::ToLobby);
+    assert_eq!(net.room.phase(), Phase::Lobby);
+    net.ticks(secs(COUNTDOWN_SECS) * 2);
+    assert_eq!(net.room.phase(), Phase::Lobby);
+    assert_eq!(round_starts(&net.take(1)), 0);
+}
 #[test]
 fn the_room_takes_a_balance_in_range_and_refuses_one_off_its_steps() {
     let mut net = Net::new(1);
@@ -232,18 +357,18 @@ fn the_room_takes_a_balance_in_range_and_refuses_one_off_its_steps() {
             1,
             LobbyConfig {
                 balance: bad,
-                ..config(1, 1)
+                ..config(2)
             },
         );
         assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig], "{bad}");
     }
     let tilted = LobbyConfig {
         balance: -35,
-        ..config(1, 1)
+        ..config(2)
     };
     net.configure(1, tilted);
     assert!(refusals(&net.take(1)).is_empty());
-    net.send(1, &ClientMsg::Start);
+    net.start(1);
     assert_eq!(
         round(&mut net).tuning,
         Tuning::new(-35),
@@ -272,10 +397,10 @@ fn headless_round(seed: u64) -> (Net, Role) {
             seed: Some(seed),
             // Spawns are spread out, so the bot seeker needs time to search.
             seek_secs: 120,
-            ..config(1, 7)
+            ..config(8)
         },
     );
-    net.send(1, &ClientMsg::Start);
+    net.start(1);
     bot_santa(&mut net);
     net.tick_until(20 * 150, |p| matches!(p, Phase::Results { .. }));
     let Phase::Results { winner, .. } = net.room.phase() else {
@@ -285,30 +410,34 @@ fn headless_round(seed: u64) -> (Net, Role) {
 }
 
 #[test]
-fn humans_take_turns_as_the_one_santa_and_bots_hide() {
+fn santa_is_drawn_from_humans_and_bots_alike_over_rounds() {
     let mut net = Net::new(99);
     let a = net.join(1, None);
     let b = net.join(2, None);
-    net.configure(1, config(2, 5));
-    let mut santas = Vec::new();
-    for _ in 0..4 {
-        net.send(1, &ClientMsg::Start);
-        net.tick();
-        let r = round(&mut net);
-        let seekers: Vec<PlayerId> = r
-            .avatars
-            .values()
-            .filter(|x| x.state.role == Role::Seeker)
-            .map(|x| x.state.id)
+    net.configure(
+        1,
+        LobbyConfig {
+            seed: None,
+            ..config(7)
+        },
+    );
+    let (mut human, mut bot) = (false, false);
+    for _ in 0..12 {
+        net.start(1);
+        let seekers: Vec<PlayerId> = net
+            .room
+            .avatars()
+            .iter()
+            .filter(|x| x.role == Role::Seeker)
+            .map(|x| x.id)
             .collect();
-        assert_eq!(seekers.len(), 1);
-        santas.push(seekers[0]);
+        assert_eq!(seekers.len(), 1, "seven players at Medium, one Santa");
+        human |= seekers.iter().any(|id| [a, b].contains(id));
+        bot |= seekers.iter().any(|id| ![a, b].contains(id));
         net.send(1, &ClientMsg::ToLobby);
-        net.tick();
     }
-    assert_eq!(santas, [a, b, a, b]);
+    assert!(human && bot, "human {human} bot {bot}");
 }
-
 #[test]
 fn one_human_and_seven_bots_finish_a_round_with_a_winner() {
     let mut caught = 0;
@@ -365,70 +494,80 @@ fn ids(from: u32, n: u32) -> Vec<PlayerId> {
 }
 
 #[test]
-fn santas_beyond_the_humans_are_bots() {
-    let human = ids(1, 1);
-    let bots = ids(10, 3);
-    let places = seat(&human, &bots, 2, 0, &World::open());
-    assert_eq!(seekers(&places), [human[0], bots[0]]);
-    assert_eq!(places.len(), 4, "everyone has a seat");
-}
-
-#[test]
-fn someone_always_hides_and_someone_always_seeks() {
+fn seat_draws_exactly_the_santas_and_always_leaves_a_hider() {
     let world = World::open();
-    for humans in 1..4 {
-        for bots in 0..4 {
-            if humans + bots < 2 {
-                continue;
-            }
-            for santas in 0..=8u8 {
-                let places = seat(&ids(1, humans), &ids(10, bots), santas, 0, &world);
-                let n = seekers(&places).len();
-                let want = usize::from(santas).clamp(1, (humans + bots - 1) as usize);
-                assert_eq!(n, want, "{humans} humans, {bots} bots, {santas} santas");
-                assert!(n < places.len(), "someone hides");
-            }
+    for n in 2..12 {
+        for santas in 0..=12u8 {
+            let places = seat(&ids(1, n), santas, &mut Rng::new(u64::from(n)), &world);
+            let k = seekers(&places).len();
+            let want = usize::from(santas).clamp(1, n as usize - 1);
+            assert_eq!(k, want, "{n} players, {santas} santas");
+            let mut seated: Vec<PlayerId> = places.iter().map(|p| p.id).collect();
+            seated.sort();
+            assert_eq!(seated, ids(1, n), "everyone has one seat");
         }
     }
 }
 
 #[test]
-fn humans_rotate_through_the_santa_seats_and_bots_fill_none_while_humans_suffice() {
-    let humans = ids(1, 3);
-    let bots = ids(10, 2);
+fn seat_draws_humans_and_bots_alike_and_the_same_seed_draws_the_same() {
     let world = World::open();
-    let rounds: Vec<Vec<PlayerId>> = (0..3)
-        .map(|turn| seekers(&seat(&humans, &bots, 2, turn, &world)))
-        .collect();
-    let [a, b, c] = [humans[0], humans[1], humans[2]];
-    assert_eq!(rounds, [vec![a, b], vec![b, c], vec![c, a]]);
+    let (humans, bots) = (ids(1, 2), ids(10, 4));
+    let players: Vec<PlayerId> = humans.iter().chain(&bots).copied().collect();
+    let draw = |seed| seekers(&seat(&players, 2, &mut Rng::new(seed), &world));
+    let mut ever = BTreeSet::new();
+    for seed in 0..30 {
+        assert_eq!(draw(seed), draw(seed), "seed {seed}");
+        ever.extend(draw(seed));
+    }
+    assert!(humans.iter().any(|h| ever.contains(h)), "a human was Santa");
+    assert!(bots.iter().any(|b| ever.contains(b)), "a bot was Santa");
+    assert_eq!(ever.len(), players.len(), "every seat comes up");
 }
 
 #[test]
-fn the_room_refuses_no_santas_or_no_one_left_to_hide() {
-    let mut net = Net::new(1);
-    net.join(1, None);
-    for santas in [0, 4, 5, 255] {
+fn santas_take_the_first_spawns() {
+    let world = World::generate(1);
+    let places = seat(&ids(1, 6), 2, &mut Rng::new(4), &world);
+    for (i, p) in places.iter().enumerate() {
+        assert_eq!(p.pos, world.spawns[i]);
+        assert_eq!(p.role == Role::Seeker, i < 2);
+    }
+}
+
+#[test]
+fn the_room_seats_the_difficultys_share_of_santas() {
+    for (players, difficulty) in [
+        (10, Difficulty::Easy),
+        (10, Difficulty::Hard),
+        (3, Difficulty::Easy),
+    ] {
+        let mut net = Net::new(2);
+        net.join(1, None);
         net.configure(
             1,
             LobbyConfig {
-                santas,
-                ..config(1, 3)
+                difficulty,
+                ..config(players)
             },
         );
-        assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig], "{santas}");
+        net.start(1);
+        let n = net
+            .room
+            .avatars()
+            .iter()
+            .filter(|a| a.role == Role::Seeker)
+            .count();
+        assert_eq!(
+            n,
+            usize::from(santas(players, difficulty)),
+            "{players} {difficulty:?}"
+        );
     }
-    let most = LobbyConfig {
-        santas: 3,
-        ..config(1, 3)
-    };
-    net.configure(1, most);
-    assert!(refusals(&net.take(1)).is_empty());
-    assert_eq!(net.room.config(), most);
 }
 
 #[test]
-fn a_human_and_a_bot_santa_play_a_round_to_its_end_and_the_bot_tags() {
+fn a_round_with_two_santas_plays_to_its_end_and_a_bot_santa_tags() {
     let mut bot_tags = 0;
     for seed in 0..4 {
         let mut net = Net::new(99);
@@ -437,12 +576,12 @@ fn a_human_and_a_bot_santa_play_a_round_to_its_end_and_the_bot_tags() {
             1,
             LobbyConfig {
                 seed: Some(seed),
-                santas: 2,
+                difficulty: Difficulty::Easy,
                 seek_secs: 120,
-                ..config(1, 3)
+                ..config(6)
             },
         );
-        net.send(1, &ClientMsg::Start);
+        net.start(1);
         let santas: Vec<PlayerId> = net
             .room
             .avatars()
@@ -450,15 +589,15 @@ fn a_human_and_a_bot_santa_play_a_round_to_its_end_and_the_bot_tags() {
             .filter(|a| a.role == Role::Seeker)
             .map(|a| a.id)
             .collect();
-        let bot = santas.iter().copied().find(|&id| id != me);
         assert_eq!(santas.len(), 2, "seed {seed}");
-        assert!(santas.contains(&me), "seed {seed}: the human is a Santa");
         net.tick_until(20 * 150, |p| matches!(p, Phase::Results { .. }));
         let msgs = net.take(1);
         assert_eq!(round_ends(&msgs).len(), 1, "seed {seed}: one RoundEnd");
         bot_tags += msgs
             .iter()
-            .filter(|m| matches!(m, ServerMsg::Caught { by, .. } if Some(*by) == bot))
+            .filter(
+                |m| matches!(m, ServerMsg::Caught { by, .. } if *by != me && santas.contains(by)),
+            )
             .count();
     }
     assert!(bot_tags > 0, "the bot Santa tags someone");
@@ -474,10 +613,10 @@ fn two_humans() -> (Net, PlayerId, u64) {
         1,
         LobbyConfig {
             hide_secs: 60,
-            ..config(2, 0)
+            ..config(2)
         },
     );
-    net.send(1, &ClientMsg::Start);
+    net.start(1);
     let seeker = net.seeker();
     let conn = if seeker == a { 1 } else { 2 };
     (net, seeker, conn)
@@ -597,10 +736,10 @@ fn walk(per_tick: u32) -> Vec<Vec2> {
         1,
         LobbyConfig {
             hide_secs: 1,
-            ..config(1, 1)
+            ..config(2)
         },
     );
-    net.send(1, &ClientMsg::Start);
+    net.start(1);
     net.tick_until(100, |p| matches!(p, Phase::Seeking { .. }));
     let world = net.room.world().unwrap();
     let start = net
@@ -652,10 +791,10 @@ fn one_jump_input_jumps_once_though_the_room_repeats_it() {
         1,
         LobbyConfig {
             hide_secs: 1,
-            ..config(1, 1)
+            ..config(2)
         },
     );
-    net.send(1, &ClientMsg::Start);
+    net.start(1);
     net.tick_until(100, |p| matches!(p, Phase::Seeking { .. }));
     let input = Input {
         tick: Tick(1),
@@ -684,10 +823,10 @@ fn oversized_moves_are_clamped_to_unit_speed() {
         1,
         LobbyConfig {
             hide_secs: 1,
-            ..config(1, 1)
+            ..config(2)
         },
     );
-    net.send(1, &ClientMsg::Start);
+    net.start(1);
     net.tick_until(100, |p| matches!(p, Phase::Seeking { .. }));
     let pos = |net: &Net| net.room.avatars().iter().find(|a| a.id == me).unwrap().body;
     let before = pos(&net);
@@ -716,17 +855,17 @@ fn while_hiding_the_seeker_is_sent_no_hider_positions() {
         let config = LobbyConfig {
             hide_secs: 2,
             seed: Some(seed),
-            ..config(2, 1)
+            ..config(3)
         };
         let mut net = Net::new(2);
         net.join(1, None);
         net.join(2, None);
         net.configure(1, config);
-        net.send(1, &ClientMsg::Start);
+        net.start(1);
         [a, b].contains(&net.seeker()).then_some(config)
     });
     net.configure(1, human_seeker.expect("some seed picks a human seeker"));
-    net.send(1, &ClientMsg::Start);
+    net.start(1);
     net.tick();
     let seeker = net.seeker();
     let (sc, hc) = if seeker == a { (1, 2) } else { (2, 1) };
@@ -758,9 +897,9 @@ fn the_host_passes_to_the_earliest_connected_human_when_gone() {
     let (host, roster) = last_roster(&net.take(3));
     assert_eq!(host, Some(c));
     assert_eq!(roster.iter().map(|m| m.id).collect::<Vec<_>>(), [c]);
-    net.configure(3, config(1, 1));
+    net.configure(3, config(2));
     assert!(refusals(&net.take(3)).is_empty());
-    assert_eq!(net.room.config(), config(1, 1));
+    assert_eq!(net.room.config(), config(2));
 }
 
 #[test]
@@ -768,8 +907,8 @@ fn late_joiners_spectate_and_take_a_free_seat_next_round() {
     let mut net = Net::new(4);
     net.join(1, None);
     let b = net.join(2, None);
-    net.configure(1, config(2, 1));
-    net.send(1, &ClientMsg::Start);
+    net.configure(1, config(3));
+    net.start(1);
     net.tick();
 
     let c = net.join(3, None);
@@ -797,13 +936,22 @@ fn late_joiners_spectate_and_take_a_free_seat_next_round() {
 }
 
 #[test]
-fn a_full_lobby_seats_the_earliest_and_spectates_the_rest() {
+fn fewer_players_than_humans_seat_the_earliest_and_spectate_the_rest() {
     let mut net = Net::new(1);
     let a = net.join(1, None);
     let b = net.join(2, None);
-    let (_, roster) = last_roster(&net.take(2));
+    let c = net.join(3, None);
+    net.configure(1, config(2));
+    let (_, roster) = last_roster(&net.take(3));
     let seats: Vec<(PlayerId, Seat)> = roster.iter().map(|m| (m.id, m.seat)).collect();
-    assert_eq!(seats, [(a, Seat::Playing), (b, Seat::Spectating)]);
+    assert_eq!(
+        seats,
+        [
+            (a, Seat::Playing),
+            (b, Seat::Playing),
+            (c, Seat::Spectating)
+        ]
+    );
 }
 
 #[test]
@@ -816,24 +964,30 @@ fn idle_players_start_the_seek_spread_out_and_out_of_the_seekers_reach() {
         }
         let config = LobbyConfig {
             seed: Some(seed),
-            ..config(MAX_HUMANS, 0)
+            ..config(MAX_HUMANS)
         };
         net.configure(1, config);
-        net.send(1, &ClientMsg::Start);
+        net.start(1);
         net.tick_until(20 * 10, |p| matches!(p, Phase::Seeking { .. }));
         net.tick();
 
         let avatars = net.room.avatars();
         assert_eq!(avatars.len(), MAX_HUMANS as usize);
-        let seeker = net.seeker();
-        let at = |id| avatars.iter().find(|a| a.id == id).unwrap().body.pos;
+        let seekers: Vec<Vec2> = avatars
+            .iter()
+            .filter(|a| a.role == Role::Seeker)
+            .map(|a| a.body.pos)
+            .collect();
         for (i, a) in avatars.iter().enumerate() {
             for b in &avatars[i + 1..] {
                 let d = a.body.pos.distance(b.body.pos);
                 assert!(d >= 6.0, "seed {seed}: {:?}-{:?} {d}", a.id, b.id);
             }
-            if a.id != seeker {
-                let d = a.body.pos.distance(at(seeker));
+            if a.role == Role::Hider {
+                let d = seekers
+                    .iter()
+                    .map(|s| a.body.pos.distance(*s))
+                    .fold(f32::INFINITY, f32::min);
                 assert!(d >= 8.0, "seed {seed}: hider {:?} {d}", a.id);
                 assert!(d > crate::rules::CATCH_DIST);
                 assert_eq!(a.status, Status::Active);
@@ -886,7 +1040,7 @@ fn only_the_host_takes_a_running_round_back_to_the_lobby() {
     assert_eq!(net.room.config().seek_secs, 45, "settings open again");
     net.send(1, &ClientMsg::ToLobby);
     assert!(refusals(&net.take(1)).is_empty(), "a no-op in the lobby");
-    net.send(1, &ClientMsg::Start);
+    net.start(1);
     assert!(matches!(net.room.phase(), Phase::Hiding { .. }));
 }
 
@@ -913,10 +1067,10 @@ fn three() -> (Net, PlayerId, [PlayerId; 2]) {
         LobbyConfig {
             hide_secs: 1,
             seek_secs: 600,
-            ..config(3, 0)
+            ..config(3)
         },
     );
-    net.send(1, &ClientMsg::Start);
+    net.start(1);
     net.tick_until(100, |p| matches!(p, Phase::Seeking { .. }));
     let seeker = net.seeker();
     let mut hiders = ids.into_iter().filter(|&id| id != seeker);
@@ -930,7 +1084,7 @@ fn three() -> (Net, PlayerId, [PlayerId; 2]) {
 fn round(net: &mut Net) -> &mut Round {
     match &mut net.room.stage {
         Stage::Round(r) => r,
-        Stage::Lobby => panic!("no round"),
+        Stage::Lobby | Stage::Starting { .. } => panic!("no round"),
     }
 }
 
@@ -1060,7 +1214,10 @@ fn a_tag_hangs_the_hider_frozen_on_the_tree_in_the_next_free_slot() {
     net.tick();
     let body = |net: &mut Net, id| round(net).avatars[&id].state.body;
     assert_eq!(status(&net, a), Status::Frozen);
-    assert_eq!(body(&mut net, a), rules::hung_on_tree(crate::world::tree_slot(0)));
+    assert_eq!(
+        body(&mut net, a),
+        rules::hung_on_tree(crate::world::tree_slot(0))
+    );
     assert!(body(&mut net, a).y > 4.0, "up on the boughs");
     for _ in 0..20 {
         net.tick();
@@ -1181,10 +1338,10 @@ fn bot_rounds_finish_and_hider_bots_thaw_each_other() {
             LobbyConfig {
                 seed: Some(seed),
                 seek_secs: 180,
-                ..config(1, 11)
+                ..config(12)
             },
         );
-        net.send(1, &ClientMsg::Start);
+        net.start(1);
         bot_santa(&mut net);
         net.tick_until(20 * 200, |p| matches!(p, Phase::Results { .. }));
         thawed += thaws(&net.take(1)).len();
@@ -1225,10 +1382,10 @@ fn timed_bot_round(
             seed: Some(seed),
             hide_secs: 15,
             seek_secs,
-            ..config(1, bots)
+            ..config(1 + bots)
         },
     );
-    net.send(1, &ClientMsg::Start);
+    net.start(1);
     let mut hiders = 0;
     for a in round(&mut net).avatars.values_mut() {
         let role = a.state.role;
@@ -1321,12 +1478,12 @@ fn bot_benchmark() {
 
 #[test]
 fn cleverer_bots_catch_more_and_hide_better() {
-    use Difficulty::{Easy, Extreme, Hard, Medium};
+    use Difficulty::{Easy, Hard, Medium};
     // Hiders thaw each other at the tree, so neighbouring levels are close;
     // levels far enough apart tell in a few rounds.
     let rate = |seeker, hider| catch_rate(0..4, seeker, hider);
-    let (easy, extreme) = (rate(Easy, Easy), rate(Extreme, Easy));
-    assert!(easy < extreme, "Santas: {easy} {extreme}");
+    let (easy, hard) = (rate(Easy, Easy), rate(Hard, Easy));
+    assert!(easy < hard, "Santas: {easy} {hard}");
     // Rescues on the tree's pads undo most tags, so how well hiders hide
     // shows in how often they are tagged at all.
     let tags = |hider| {
@@ -1335,7 +1492,10 @@ fn cleverer_bots_catch_more_and_hide_better() {
             .sum::<usize>()
     };
     let (plain, sly) = (tags(Easy), tags(Hard));
-    assert!(sly < plain, "hard hiders tagged {sly} times, easy ones {plain}");
+    assert!(
+        sly < plain,
+        "hard hiders tagged {sly} times, easy ones {plain}"
+    );
 }
 
 #[test]
@@ -1377,8 +1537,17 @@ fn the_summary_counts_players_and_names_the_host() {
     assert_eq!(s.players, 2);
     assert_eq!(s.host.as_deref(), Some("c1"));
     assert_eq!(s.stage, crate::rooms::Stage::Lobby);
-    net.configure(1, config(2, 0));
+    net.configure(1, config(6));
+    assert_eq!(net.room.summary().capacity, 6);
+    net.configure(1, config(MAX_PLAYERS));
+    assert_eq!(net.room.summary().capacity, MAX_HUMANS, "humans cap it");
     net.send(1, &ClientMsg::Start);
+    assert_eq!(
+        net.room.summary().stage,
+        crate::rooms::Stage::Lobby,
+        "joinable while counting down"
+    );
+    net.ticks(secs(COUNTDOWN_SECS));
     assert_eq!(net.room.summary().stage, crate::rooms::Stage::Playing);
 }
 
@@ -1428,8 +1597,7 @@ fn numbered_room_reserves_human_seats_and_rejects_stale_requests() {
     rejected(room.join(ConnId(2), join.as_bytes()).unwrap(), 2);
     room.join(ConnId(1), create.as_bytes()).unwrap();
     rejected(room.join(ConnId(2), create.as_bytes()).unwrap(), 2);
-    rejected(room.join(ConnId(2), join.as_bytes()).unwrap(), 2);
-    room.frame(ConnId(1), Replica::configure(config(2, 1)).as_bytes())
+    room.frame(ConnId(1), Replica::configure(config(2)).as_bytes())
         .unwrap();
     assert_eq!(room.summary().capacity, 2);
     room.join(ConnId(2), join.as_bytes()).unwrap();
@@ -1444,6 +1612,9 @@ fn numbered_room_reserves_human_seats_and_rejects_stale_requests() {
     assert_eq!(room.summary().host.as_deref(), Some("Ada"));
     room.frame(ConnId(1), Replica::start().as_bytes()).unwrap();
     room.frame(ConnId(5), Replica::leave().as_bytes()).unwrap();
+    for _ in 0..secs(COUNTDOWN_SECS) {
+        room.tick();
+    }
     assert_eq!(room.summary().stage, rooms::Stage::Playing);
     rejected(room.join(ConnId(6), join.as_bytes()).unwrap(), 6);
     assert_eq!(room.summary().players, 1);
@@ -1453,7 +1624,7 @@ fn numbered_room_reserves_human_seats_and_rejects_stale_requests() {
 fn santa_waits_three_seconds_by_default() {
     let mut net = Net::new(5);
     net.join(1, None);
-    net.send(1, &ClientMsg::Start);
+    net.start(1);
     for _ in 0..secs(3) {
         assert!(matches!(net.room.phase(), Phase::Hiding { .. }));
         net.tick();

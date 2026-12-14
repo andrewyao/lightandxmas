@@ -13,8 +13,7 @@ async fn a_socket_that_never_reads_is_dropped_while_the_room_plays_on() {
     let hello = Bytes::copy_from_slice(Replica::hello("stalled", None).as_bytes());
     let (_member, mut stalled) = server.rooms().join(&room, hello).await.unwrap();
     let config = LobbyConfig {
-        humans: 2,
-        bots: 0,
+        players: 2,
         seed: Some(7),
         hide_secs: 60,
         seek_secs: 60,
@@ -24,6 +23,12 @@ async fn a_socket_that_never_reads_is_dropped_while_the_room_plays_on() {
     a.send(&Replica::start()).await;
 
     play(&mut [&mut a], 10, |_| stalled.is_closed()).await;
+    play(
+        &mut [&mut a],
+        game::rules::COUNTDOWN_SECS as u64 + 5,
+        |cs| matches!(cs[0].view().phase, Phase::Hiding { .. }),
+    )
+    .await;
     let before = a.frames;
     play(&mut [&mut a], 5, |cs| cs[0].frames >= before + 20).await;
     assert!(

@@ -17,7 +17,7 @@ use client::minimap::{self, Minimap};
 use client::music::Mood;
 use client::sound::{self, Ears};
 use client::ui::{self, Camera, Hud, Screen};
-use game::{Event, LobbyConfig, Phase, Replica};
+use game::{Event, LobbyConfig, Phase};
 use leptos::prelude::*;
 use web_sys::HtmlCanvasElement;
 
@@ -43,8 +43,8 @@ pub struct Lobby {
     pub humans: u8,
     pub config: LobbyConfig,
     pub roster: Vec<String>,
-    /// Why Start would be refused right now.
-    pub blocked: Option<String>,
+    /// "Starting in 3…" while the room counts down to the round.
+    pub countdown: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,7 +58,6 @@ pub struct Toast {
 pub struct Ui {
     pub screen: RwSignal<Screen>,
     pub gpu: RwSignal<String>,
-    pub name: RwSignal<String>,
     pub lobby: RwSignal<Option<Lobby>>,
     /// The room's last refusal, cleared by the next roster change.
     pub refused: RwSignal<Option<String>>,
@@ -75,11 +74,10 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub fn new(name: String) -> Ui {
+    pub fn new() -> Ui {
         Ui {
             screen: RwSignal::new(Screen::Connecting),
             gpu: RwSignal::new("starting GPU".into()),
-            name: RwSignal::new(name),
             lobby: RwSignal::new(None),
             refused: RwSignal::new(None),
             hud: RwSignal::new(None),
@@ -429,7 +427,7 @@ pub fn sync(sh: &Shared) {
     let yaw = p.controls.intent().1;
     if p.session
         .replica()
-        .is_some_and(|r| r.view(now).phase == Phase::Lobby)
+        .is_some_and(|r| matches!(r.view(now).phase, Phase::Lobby | Phase::Starting { .. }))
     {
         p.benched = false;
     }
@@ -448,7 +446,7 @@ pub fn sync(sh: &Shared) {
                     .iter()
                     .map(|m| ui::roster_line(m, view.you, view.host))
                     .collect(),
-                blocked: ui::start_blocked(view.config, view.roster).map(ui::refusal),
+                countdown: ui::countdown(&view),
             };
             let winner = match view.phase {
                 Phase::Results { winner, .. } => Some(ui::winner(winner).to_string()),
@@ -523,13 +521,6 @@ fn lost(sh: &Shared) {
     sync(sh);
     let sh = sh.clone();
     set_timeout(move || connect(&sh), Duration::from_millis(u64::from(wait)));
-}
-
-/// Keep the current lobby mounted while the name changes.
-pub fn rename(sh: &Shared, name: String) {
-    let mut p = sh.borrow_mut();
-    p.session.send(&Replica::rename(&name));
-    p.session.name = name;
 }
 
 /// Draws every animation frame for the life of the page.

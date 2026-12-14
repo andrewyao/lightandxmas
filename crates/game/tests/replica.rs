@@ -103,8 +103,7 @@ fn seeking_at(latency: u32, balance: i8) -> (Link, PlayerId) {
             link.tick();
         }
         let config = LobbyConfig {
-            humans: 1,
-            bots: 1,
+            players: 2,
             seed: Some(seed),
             hide_secs: 1,
             seek_secs: 120,
@@ -113,7 +112,7 @@ fn seeking_at(latency: u32, balance: i8) -> (Link, PlayerId) {
         };
         link.send(Replica::configure(config).as_bytes().to_vec());
         link.send(Replica::start().as_bytes().to_vec());
-        for _ in 0..60 {
+        for _ in 0..game::rules::secs(game::rules::COUNTDOWN_SECS) + 60 {
             link.tick();
         }
         let me = link.client().you();

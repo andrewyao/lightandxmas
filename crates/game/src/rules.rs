@@ -1,7 +1,7 @@
 //! The game's numbers, and who may move and catch.
 
 use crate::geom::{Vec2, Vec3, facing};
-use crate::model::{Body, Input, Phase, Role, Status};
+use crate::model::{Body, Difficulty, Input, Phase, Role, Status};
 use crate::physics::{self, Stride};
 use crate::world::{World, tree_slot};
 
@@ -28,9 +28,37 @@ pub const EYE_Y: f32 = 0.6;
 pub const GRACE_TICKS: u32 = 10 * TICK_HZ;
 pub const RESULTS_TICKS: u32 = 10 * TICK_HZ;
 
+/// From Start to the round: humans may still join.
+pub const COUNTDOWN_SECS: u32 = 5;
+
 pub const MAX_HUMANS: u8 = 8;
 pub const MAX_BOTS: u8 = 32;
+/// The host is always there, so the bots never number more than
+/// `MAX_BOTS`.
+pub const MAX_PLAYERS: u8 = MAX_BOTS + 1;
+pub const MIN_PLAYERS: u8 = 2;
 pub const MAX_NAME: usize = 24;
+
+/// How many humans a room of `players` takes.
+pub fn capacity(players: u8) -> u8 {
+    players.min(MAX_HUMANS)
+}
+
+/// One Santa for every this many players.
+pub fn players_per_santa(difficulty: Difficulty) -> u8 {
+    match difficulty {
+        Difficulty::Easy => 3,
+        Difficulty::Medium => 4,
+        Difficulty::Hard => 5,
+    }
+}
+
+/// How many of `players` play Santa at `difficulty`: one per
+/// `players_per_santa`, rounded down, but at least one and never everyone.
+pub fn santas(players: u8, difficulty: Difficulty) -> u8 {
+    let most = players.saturating_sub(1).max(1);
+    (players / players_per_santa(difficulty)).clamp(1, most)
+}
 
 /// The lobby's balance runs from -`MAX_BALANCE` (favour the hiders) to
 /// `MAX_BALANCE` (favour the seekers) in steps of `BALANCE_STEP`.
@@ -141,9 +169,9 @@ pub fn free_slot(frozen: &[Body]) -> Vec3 {
     (0..)
         .map(tree_slot)
         .find(|p| {
-            frozen.iter().all(|f| {
-                f.pos.distance(Vec2::new(p.x, p.z)) > 0.1 || (f.y - p.y).abs() > 0.1
-            })
+            frozen
+                .iter()
+                .all(|f| f.pos.distance(Vec2::new(p.x, p.z)) > 0.1 || (f.y - p.y).abs() > 0.1)
         })
         .expect("an endless run of slots has one free")
 }
@@ -256,6 +284,24 @@ mod tests {
         };
         assert!(reach(seekers), "a seeker-favoured catch reaches farther");
         assert!(!reach(even));
+    }
+
+    #[test]
+    fn one_santa_per_three_four_or_five_players_by_difficulty() {
+        use Difficulty::{Easy, Hard, Medium};
+        assert_eq!(santas(10, Easy), 3);
+        assert_eq!(santas(3, Easy), 1);
+        assert_eq!(santas(10, Medium), 2);
+        assert_eq!(santas(10, Hard), 2);
+        assert_eq!(santas(9, Hard), 1);
+        assert_eq!(santas(MAX_PLAYERS, Easy), 11);
+        for d in Difficulty::ALL {
+            assert_eq!(santas(2, d), 1, "{d:?}: two players, one Santa");
+            for n in MIN_PLAYERS..=MAX_PLAYERS {
+                let k = santas(n, d);
+                assert!((1..n).contains(&k), "{d:?} {n}: {k}, someone hides");
+            }
+        }
     }
 
     #[test]

@@ -118,7 +118,10 @@
       .lobby input { background: #071b1899; font-size: 16px; border-color: #bde7d03d; }
       .player-name { margin: 16px 0; }
       .player-name input { flex: 1; min-width: 0; }
-      .controls { border-block: 1px solid #c3dcca29; padding: 4px 0; }
+      .controls { border: 0; border-block: 1px solid #c3dcca29; margin: 0; min-width: 0; padding: 4px 0; }
+      .controls:disabled { opacity: .6; }
+      .split { margin: 10px 0 0; color: #f6d899; font-weight: 650; }
+      .countdown:not(:empty) { margin: 12px 0 4px; color: #ffda85; font: 700 22px/1.2 Georgia, serif; }
       .stepper .label { flex: 1; }
       .stepper button { width: 40px; font-size: 19px; }
       .stepper output { font-size: 17px; min-width: 34px; }

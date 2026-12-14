@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::bots::{Brain, INTEL_TICKS, Intel, Senses};
+use crate::bots::{Brain, Senses};
 use crate::geom::Vec2;
 use crate::model::{
     AvatarState, Body, ConnId, Control, Input, Link, LobbyConfig, Member, Phase, PlayerId, Refusal,
@@ -21,8 +21,9 @@ use crate::model::{
 use crate::rng::Rng;
 use crate::rooms;
 use crate::rules::{
-    self as rules, GRACE_TICKS, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, THAW_GRACE_SECS, Tuning,
-    advance, can_catch, can_thaw, free_slot, hung_on_tree, secs, valid_balance,
+    self as rules, COUNTDOWN_SECS, GRACE_TICKS, MAX_NAME, MAX_PLAYERS, MIN_PLAYERS, RESULTS_TICKS,
+    THAW_GRACE_SECS, Tuning, advance, can_catch, can_thaw, capacity, free_slot, hung_on_tree, secs,
+    valid_balance,
 };
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
@@ -63,6 +64,10 @@ struct Human {
 #[derive(Debug)]
 enum Stage {
     Lobby,
+    /// Start was pressed; the round begins at `until`.
+    Starting {
+        until: Tick,
+    },
     Round(Box<Round>),
 }
 
@@ -73,8 +78,6 @@ struct Round {
     clock: Clock,
     avatars: BTreeMap<PlayerId, Avatar>,
     tuning: Tuning,
-    /// What bots have told their sides.
-    intel: Intel,
 }
 
 /// A round's phases. `Phase` adds `Lobby` for the wire.
@@ -171,11 +174,9 @@ pub struct Room {
     config: LobbyConfig,
     host: Option<PlayerId>,
     humans: BTreeMap<PlayerId, Human>,
-    /// Stable bot ids, grown as `config.bots` asks for more.
+    /// Stable bot ids, grown as rounds need more.
     bots: Vec<PlayerId>,
     stage: Stage,
-    /// Rounds started, so Santa passes round the humans in turn.
-    rounds: u32,
 }
 
 impl Room {
@@ -194,7 +195,6 @@ impl Room {
             humans: BTreeMap::new(),
             bots: Vec::new(),
             stage: Stage::Lobby,
-            rounds: 0,
         }
     }
 
@@ -204,7 +204,7 @@ impl Room {
     pub fn join(&mut self, conn: ConnId, hello: &[u8]) -> Result<Step, WireError> {
         let mut step = Step::default();
         let open = !self.is_empty()
-            && self.humans.len() < usize::from(self.config.humans)
+            && self.humans.len() < usize::from(capacity(self.config.players))
             && !matches!(self.phase(), Phase::Hiding { .. } | Phase::Seeking { .. });
         let (name, resumed) = match wire::decode(hello)? {
             ClientMsg::Create(name) if self.is_empty() => {
@@ -308,13 +308,14 @@ impl Room {
                     self.push_roster(&mut step);
                 }
             },
-            ClientMsg::Start => match self.lobby_gate(from).and_then(|()| self.startable()) {
+            ClientMsg::Start => match self.lobby_gate(from) {
                 Err(why) => step.push(To::One(conn), &ServerMsg::Refused(why)),
                 Ok(()) => {
                     if let Some(seed) = self.config.seed {
                         self.rng = Rng::new(seed);
                     }
-                    self.start_round(&mut step);
+                    let until = self.now.plus(secs(COUNTDOWN_SECS));
+                    self.stage = Stage::Starting { until };
                 }
             },
             ClientMsg::Leave => {
@@ -324,7 +325,7 @@ impl Room {
             ClientMsg::SitOut => {
                 let seated = match &mut self.stage {
                     Stage::Round(r) => r.avatars.remove(&from).is_some(),
-                    Stage::Lobby => false,
+                    Stage::Lobby | Stage::Starting { .. } => false,
                 };
                 if seated {
                     self.settle(&mut step);
@@ -336,7 +337,7 @@ impl Room {
             ClientMsg::ToLobby => {
                 if self.host != Some(from) {
                     step.push(To::One(conn), &ServerMsg::Refused(Refusal::NotHost));
-                } else if matches!(self.stage, Stage::Round(_)) {
+                } else if !matches!(self.stage, Stage::Lobby) {
                     self.stage = Stage::Lobby;
                     self.push_roster(&mut step);
                 }
@@ -381,6 +382,7 @@ impl Room {
     pub fn phase(&self) -> Phase {
         match &self.stage {
             Stage::Lobby => Phase::Lobby,
+            Stage::Starting { until } => Phase::Starting { until: *until },
             Stage::Round(r) => r.clock.phase(),
         }
     }
@@ -398,14 +400,14 @@ impl Room {
     /// The room as the room list shows it.
     pub fn summary(&self) -> rooms::Summary {
         rooms::Summary {
-            capacity: self.config.humans,
+            capacity: capacity(self.config.players),
             players: self.humans.len().min(u8::MAX as usize) as u8,
             host: self
                 .host
                 .and_then(|h| self.humans.get(&h))
                 .map(|h| h.name.clone()),
             stage: match self.phase() {
-                Phase::Lobby => rooms::Stage::Lobby,
+                Phase::Lobby | Phase::Starting { .. } => rooms::Stage::Lobby,
                 Phase::Hiding { .. } | Phase::Seeking { .. } => rooms::Stage::Playing,
                 Phase::Results { .. } => rooms::Stage::Results,
             },
@@ -417,26 +419,26 @@ impl Room {
     }
 
     pub fn world(&self) -> Option<&World> {
-        match &self.stage {
-            Stage::Lobby => None,
-            Stage::Round(r) => Some(&r.world),
-        }
+        self.round().map(|r| &r.world)
     }
 
     /// Every avatar, unfiltered, in id order.
     pub fn avatars(&self) -> Vec<AvatarState> {
+        self.round()
+            .map(|r| r.avatars.values().map(|a| a.state).collect())
+            .unwrap_or_default()
+    }
+
+    fn round(&self) -> Option<&Round> {
         match &self.stage {
-            Stage::Lobby => Vec::new(),
-            Stage::Round(r) => r.avatars.values().map(|a| a.state).collect(),
+            Stage::Round(r) => Some(r),
+            Stage::Lobby | Stage::Starting { .. } => None,
         }
     }
 
     pub fn roster(&self) -> Vec<Member> {
-        let round = match &self.stage {
-            Stage::Round(r) => Some(r),
-            Stage::Lobby => None,
-        };
-        let mut lobby_seats = self.config.humans as usize;
+        let round = self.round();
+        let mut lobby_seats = usize::from(capacity(self.config.players));
         let mut out: Vec<Member> = self
             .humans
             .iter()
@@ -527,45 +529,38 @@ impl Room {
         }
     }
 
-    fn startable(&self) -> Result<(), Refusal> {
-        let have = self.connected().count().min(u8::MAX as usize) as u8;
-        let want = self.config.humans;
-        if have < want {
-            Err(Refusal::HumansMissing { have, want })
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Seats the first `config.humans` connected humans and `config.bots`
-    /// bots on a fresh world. Falls back to the lobby when that is not a game.
+    /// Seats the connected humans, up to the room's capacity, and bots for
+    /// the rest of `config.players` on a fresh world, with
+    /// `rules::santas` of them drawn as Santa. Falls back to the lobby
+    /// when no human is here to play.
     fn start_round(&mut self, step: &mut Step) {
-        let humans: Vec<PlayerId> = self
+        let players = usize::from(self.config.players);
+        let mut seated: Vec<PlayerId> = self
             .connected()
             .map(|(id, _)| id)
-            .take(self.config.humans as usize)
+            .take(usize::from(capacity(self.config.players)))
             .collect();
-        while self.bots.len() < self.config.bots as usize {
-            let id = self.mint();
-            self.bots.push(id);
-        }
-        let bots = &self.bots[..self.config.bots as usize];
-        if humans.is_empty() || humans.len() + bots.len() < 2 {
+        if seated.is_empty() {
             self.stage = Stage::Lobby;
             self.push_roster(step);
             return;
         }
+        while self.bots.len() < players.saturating_sub(seated.len()) {
+            let id = self.mint();
+            self.bots.push(id);
+        }
+        seated.extend(self.bots.iter().take(players.saturating_sub(seated.len())));
         let world = World::generate(self.rng.next_u64());
         let nav = NavGrid::new(&world);
 
-        let places = seat(&humans, bots, self.config.santas, self.rounds, &world);
-        self.rounds = self.rounds.wrapping_add(1);
+        let santas = rules::santas(self.config.players, self.config.difficulty);
+        let places = seat(&seated, santas, &mut self.rng, &world);
         let mut avatars = BTreeMap::new();
         for &Place { id, role, pos } in &places {
             let driver = if self.humans.contains_key(&id) {
                 Driver::Human(Inputs::default())
             } else {
-                Driver::Bot(Box::new(Brain::new(role, self.config.bot_skill)))
+                Driver::Bot(Box::new(Brain::new(role, self.config.difficulty)))
             };
             let state = AvatarState {
                 id,
@@ -593,7 +588,6 @@ impl Room {
             clock: Clock::Hiding { until },
             avatars,
             tuning: Tuning::new(self.config.balance),
-            intel: Intel::new(),
         }));
         let msg = ServerMsg::RoundStart {
             world: sent,
@@ -663,8 +657,15 @@ impl Room {
 
     fn advance(&mut self, step: &mut Step) {
         let now = self.now;
-        let Stage::Round(r) = &mut self.stage else {
-            return;
+        let r = match &mut self.stage {
+            Stage::Lobby => return,
+            Stage::Starting { until } => {
+                if now >= *until {
+                    self.start_round(step);
+                }
+                return;
+            }
+            Stage::Round(r) => r,
         };
         if let Clock::Results { until, .. } = r.clock {
             if now >= until {
@@ -708,9 +709,9 @@ impl Room {
     fn push_snapshots(&self, step: &mut Step) {
         let phase = self.phase();
         for (id, conn) in self.connected() {
-            let (avatars, ack) = match &self.stage {
-                Stage::Lobby => (Vec::new(), Tick(0)),
-                Stage::Round(r) => {
+            let (avatars, ack) = match self.round() {
+                None => (Vec::new(), Tick(0)),
+                Some(r) => {
                     let mine = r.avatars.get(&id);
                     let blind = matches!(phase, Phase::Hiding { .. })
                         && mine.is_some_and(|a| a.state.role == Role::Seeker);
@@ -816,7 +817,6 @@ impl Round {
     fn simulate(&mut self, now: Tick, rng: &mut Rng) {
         let everyone: Vec<AvatarState> = self.avatars.values().map(|a| a.state).collect();
         let phase = self.clock.phase();
-        let mut told = Intel::new();
         for a in self.avatars.values_mut() {
             let input = match &mut a.driver {
                 Driver::Human(inputs) => inputs.next(),
@@ -829,11 +829,8 @@ impl Round {
                         world: &self.world,
                         nav: &self.nav,
                         tuning: self.tuning,
-                        intel: &self.intel,
                     };
-                    let input = brain.think(&senses, rng).clamped();
-                    brain.tell(&senses, &mut told);
-                    input
+                    brain.think(&senses, rng).clamped()
                 }
             };
             let s = &mut a.state;
@@ -847,8 +844,6 @@ impl Round {
                 &self.world,
             );
         }
-        self.intel.extend(told);
-        self.intel.retain(|_, (_, at)| at.plus(INTEL_TICKS) > now);
     }
 }
 
@@ -860,20 +855,12 @@ struct Place {
     pos: Vec2,
 }
 
-/// Where each player starts and as what. The first `santas` seats seek:
-/// humans first, taking the sleigh in turn from round to round (`turn`
-/// counts the rounds), then bots when the host asked for more Santas than
-/// there are humans. Everyone else hides, and someone always does, even
-/// when fewer humans are here than the config counts on. Seat `i` starts at
-/// spawn `i`, so the first Santa takes the spawn set apart for it; a player
-/// beyond the world's spawns starts beside one.
-fn seat(
-    humans: &[PlayerId],
-    bots: &[PlayerId],
-    santas: u8,
-    turn: u32,
-    world: &World,
-) -> Vec<Place> {
+/// Where each player starts and as what. `santas` of `players`, drawn
+/// uniformly from `rng` whether human or bot, seek; everyone else hides,
+/// and someone always does. Santas take the first spawns, so the first
+/// takes the spawn set apart for it; a player beyond the world's spawns
+/// starts beside one.
+fn seat(players: &[PlayerId], santas: u8, rng: &mut Rng, world: &World) -> Vec<Place> {
     let spot = |i: usize| -> Vec2 {
         let n = world.spawns.len().max(1);
         let base = world
@@ -884,16 +871,16 @@ fn seat(
         let ring = (i / n) as f32;
         base + Vec2::new(ring * 0.8, 0.0)
     };
-    let total = humans.len() + bots.len();
-    let santas = usize::from(santas).min(total.saturating_sub(1)).max(1);
-    let mut order: Vec<PlayerId> = humans.to_vec();
-    if !order.is_empty() {
-        let k = turn as usize % order.len();
-        order.rotate_left(k);
+    let santas = usize::from(santas)
+        .min(players.len().saturating_sub(1))
+        .max(1);
+    let mut order = players.to_vec();
+    for i in 0..santas.min(order.len()) {
+        let j = i + rng.below(order.len() - i);
+        order.swap(i, j);
     }
     order
         .into_iter()
-        .chain(bots.iter().copied())
         .enumerate()
         .map(|(i, id)| Place {
             id,
@@ -908,10 +895,7 @@ fn seat(
 }
 
 fn valid(c: &LobbyConfig) -> bool {
-    (1..=MAX_HUMANS).contains(&c.humans)
-        && c.bots <= rules::MAX_BOTS
-        && c.santas >= 1
-        && u16::from(c.santas) < u16::from(c.humans) + u16::from(c.bots)
+    (MIN_PLAYERS..=MAX_PLAYERS).contains(&c.players)
         && c.hide_secs >= 1
         && c.seek_secs >= 1
         && valid_balance(c.balance)

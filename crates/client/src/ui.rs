@@ -1,7 +1,7 @@
 //! What the chrome shows, as plain values derived from a `ViewState`: the
 //! screen, the camera mode, the HUD, and the lobby rules.
 
-use game::rules::{BALANCE_STEP, MAX_BALANCE, MAX_BOTS, MAX_HUMANS};
+use game::rules::{BALANCE_STEP, MAX_BALANCE, MAX_PLAYERS, MIN_PLAYERS, players_per_santa, santas};
 use game::{
     Control, Difficulty, Link, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Status,
     ViewState,
@@ -20,7 +20,7 @@ impl Screen {
     pub fn of(view: Option<&ViewState<'_>>) -> Screen {
         match view.map(|v| v.phase) {
             None => Screen::Connecting,
-            Some(Phase::Lobby) => Screen::Lobby,
+            Some(Phase::Lobby | Phase::Starting { .. }) => Screen::Lobby,
             Some(Phase::Hiding { .. } | Phase::Seeking { .. }) => Screen::Game,
             Some(Phase::Results { .. }) => Screen::Results,
         }
@@ -106,7 +106,7 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
         None => "Spectating",
     };
     let phase = match view.phase {
-        Phase::Lobby => "Lobby",
+        Phase::Lobby | Phase::Starting { .. } => "Lobby",
         Phase::Hiding { .. } => "Hide!",
         Phase::Seeking { .. } => "Santa's coming",
         Phase::Results { .. } => "Results",
@@ -138,20 +138,50 @@ pub fn skill_name(skill: Difficulty) -> &'static str {
         Difficulty::Easy => "Easy",
         Difficulty::Medium => "Medium",
         Difficulty::Hard => "Hard",
-        Difficulty::Extreme => "Extreme",
     }
 }
 
-/// How bots play at `skill`, for the lobby.
-pub fn skill_note(skill: Difficulty) -> &'static str {
-    match skill {
-        Difficulty::Easy => "Bots see less and react late.",
-        Difficulty::Medium => "Bots search at random and forget whoever slips out of sight.",
+/// What `skill` means, for the lobby: the Santa ratio, then how bots play.
+pub fn skill_note(skill: Difficulty) -> String {
+    let bots = match skill {
+        Difficulty::Easy => "bots see less and react late.",
+        Difficulty::Medium => "bots search at random and forget whoever slips out of sight.",
         Difficulty::Hard => {
-            "Bots chase where you were headed, search where you'd hide, and hide out of sight."
+            "bots chase where you were headed, search where you'd hide, and hide out of sight."
         }
-        Difficulty::Extreme => "Hard, and bots on a side share what each of them saw.",
-    }
+    };
+    format!(
+        "1 Santa for every {} players · {bots}",
+        players_per_santa(skill)
+    )
+}
+
+/// The round the host's settings make, e.g. "10 players · 3 Santas".
+pub fn split(config: LobbyConfig) -> String {
+    let n = santas(config.players, config.difficulty);
+    let s = if n == 1 { "" } else { "s" };
+    format!("{} players · {n} Santa{s}", config.players)
+}
+
+/// The roster's heading: humans here out of the round's players.
+pub fn roster_heading(humans: u8, players: u8) -> String {
+    let fill = if humans < players {
+        " (bots fill the rest)"
+    } else {
+        ""
+    };
+    format!("Players · {humans} of {players}{fill}")
+}
+
+/// "Starting in 3…" while the room counts down to the round.
+pub fn countdown(view: &ViewState<'_>) -> Option<String> {
+    let Phase::Starting { .. } = view.phase else {
+        return None;
+    };
+    Some(match view.seconds_left.ceil() as u32 {
+        0 => "Starting…".into(),
+        n => format!("Starting in {n}…"),
+    })
 }
 
 /// The toast when `name` is caught.
@@ -167,60 +197,23 @@ pub fn thawed(name: &str, by: &str) -> String {
 pub fn refusal(why: Refusal) -> String {
     match why {
         Refusal::NotHost => "Only the host can change the game.".into(),
-        Refusal::NotInLobby => "A round is already running.".into(),
+        Refusal::NotInLobby => "A round is starting or already running.".into(),
         Refusal::BadConfig => "Those settings are out of range.".into(),
-        Refusal::HumansMissing { have, want } => {
-            format!("Waiting for players: {have} of {want} humans are here.")
-        }
         Refusal::NotInRound => "You are not in a round.".into(),
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Count {
-    Humans,
-    Bots,
-    Santas,
-}
-
-/// `config` with one more or one fewer of `count`, or `None` when the
-/// rules forbid it: 1 to `MAX_HUMANS` humans, 0 to `MAX_BOTS` bots, at
-/// least 2 players in all, and from 1 Santa to one fewer than the players.
-/// Fewer players take Santas with them, so someone still hides.
-pub fn stepped(config: LobbyConfig, count: Count, up: bool) -> Option<LobbyConfig> {
-    let (value, max) = match count {
-        Count::Humans => (config.humans, MAX_HUMANS),
-        Count::Bots => (config.bots, MAX_BOTS),
-        Count::Santas => (config.santas, u8::MAX),
-    };
-    let value = if up {
-        value.checked_add(1).filter(|v| *v <= max)?
+/// `config` with one more or one fewer player, or `None` outside
+/// `MIN_PLAYERS..=MAX_PLAYERS`.
+pub fn players_stepped(config: LobbyConfig, up: bool) -> Option<LobbyConfig> {
+    let players = if up {
+        config.players.checked_add(1)?
     } else {
-        value.checked_sub(1)?
+        config.players.checked_sub(1)?
     };
-    let next = match count {
-        Count::Humans => LobbyConfig {
-            humans: value,
-            ..config
-        },
-        Count::Bots => LobbyConfig {
-            bots: value,
-            ..config
-        },
-        Count::Santas => LobbyConfig {
-            santas: value,
-            ..config
-        },
-    };
-    let players = next.humans + next.bots;
-    let next = match count {
-        Count::Santas => next,
-        Count::Humans | Count::Bots => LobbyConfig {
-            santas: next.santas.min(players.saturating_sub(1)),
-            ..next
-        },
-    };
-    (next.humans >= 1 && players >= 2 && (1..players).contains(&next.santas)).then_some(next)
+    (MIN_PLAYERS..=MAX_PLAYERS)
+        .contains(&players)
+        .then_some(LobbyConfig { players, ..config })
 }
 
 /// `config` with the balance slider at `value`, snapped to its steps and
@@ -251,19 +244,6 @@ pub fn humans_here(roster: &[Member]) -> u8 {
         .filter(|m| m.control == Control::Human && m.link == Link::Online)
         .count();
     n.min(u8::MAX as usize) as u8
-}
-
-/// Why Start would be refused, judged from what this client knows.
-pub fn start_blocked(config: LobbyConfig, roster: &[Member]) -> Option<Refusal> {
-    let have = humans_here(roster);
-    if have < config.humans {
-        Some(Refusal::HumansMissing {
-            have,
-            want: config.humans,
-        })
-    } else {
-        None
-    }
 }
 
 /// A roster line: the name and what is special about the member.
@@ -386,6 +366,43 @@ mod tests {
             Difficulty::ALL.into_iter().map(skill_note).collect();
         assert_eq!(names.len(), Difficulty::ALL.len());
         assert_eq!(notes.len(), Difficulty::ALL.len());
+        assert!(skill_note(Difficulty::Easy).starts_with("1 Santa for every 3 players · "));
+        assert!(skill_note(Difficulty::Hard).starts_with("1 Santa for every 5 players · "));
+    }
+
+    #[test]
+    fn the_host_sees_the_split_and_everyone_the_roster_heading() {
+        let c = |players, difficulty| LobbyConfig {
+            players,
+            difficulty,
+            ..LobbyConfig::default()
+        };
+        assert_eq!(split(c(10, Difficulty::Easy)), "10 players · 3 Santas");
+        assert_eq!(split(c(4, Difficulty::Medium)), "4 players · 1 Santa");
+        assert_eq!(
+            roster_heading(3, 10),
+            "Players · 3 of 10 (bots fill the rest)"
+        );
+        assert_eq!(roster_heading(2, 2), "Players · 2 of 2");
+    }
+
+    #[test]
+    fn the_lobby_counts_down_only_while_starting() {
+        let roster = [];
+        let mut v = view(
+            &roster,
+            Phase::Starting { until: Tick(9) },
+            None,
+            Vec::new(),
+        );
+        v.seconds_left = 4.2;
+        assert_eq!(countdown(&v).as_deref(), Some("Starting in 5…"));
+        v.seconds_left = 0.0;
+        assert_eq!(countdown(&v).as_deref(), Some("Starting…"));
+        assert_eq!(Screen::of(Some(&v)), Screen::Lobby);
+        let lobby = view(&roster, Phase::Lobby, None, Vec::new());
+        assert_eq!(countdown(&lobby), None);
+        assert_eq!(countdown(&view(&roster, SEEKING, None, Vec::new())), None);
     }
 
     #[test]
@@ -472,50 +489,19 @@ mod tests {
     }
 
     #[test]
-    fn steppers_keep_one_human_and_two_players() {
-        let c = |humans, bots| LobbyConfig {
-            humans,
-            bots,
+    fn the_players_stepper_runs_from_two_to_the_most_players() {
+        let c = |players| LobbyConfig {
+            players,
             ..LobbyConfig::default()
         };
-        assert_eq!(stepped(c(1, 1), Count::Humans, false), None);
-        assert_eq!(stepped(c(1, 1), Count::Bots, false), None);
-        assert_eq!(stepped(c(2, 0), Count::Humans, false), None);
-        assert_eq!(stepped(c(2, 1), Count::Humans, false), Some(c(1, 1)));
-        assert_eq!(stepped(c(1, 1), Count::Bots, true), Some(c(1, 2)));
-        assert_eq!(stepped(c(MAX_HUMANS, 0), Count::Humans, true), None);
-        assert_eq!(stepped(c(1, MAX_BOTS), Count::Bots, true), None);
-        assert_eq!(stepped(c(2, 0), Count::Bots, false), None);
-    }
-
-    #[test]
-    fn the_santas_stepper_runs_from_one_to_one_fewer_than_the_players() {
-        let c = |humans, bots, santas| LobbyConfig {
-            humans,
-            bots,
-            santas,
-            ..LobbyConfig::default()
-        };
-        assert_eq!(stepped(c(1, 3, 1), Count::Santas, false), None);
-        assert_eq!(stepped(c(1, 3, 1), Count::Santas, true), Some(c(1, 3, 2)));
-        assert_eq!(stepped(c(1, 3, 2), Count::Santas, true), Some(c(1, 3, 3)));
-        assert_eq!(stepped(c(1, 3, 3), Count::Santas, true), None);
-        assert_eq!(stepped(c(1, 3, 3), Count::Santas, false), Some(c(1, 3, 2)));
-    }
-
-    #[test]
-    fn fewer_players_take_santas_with_them_so_someone_still_hides() {
-        let c = |humans, bots, santas| LobbyConfig {
-            humans,
-            bots,
-            santas,
-            ..LobbyConfig::default()
-        };
-        assert_eq!(stepped(c(1, 3, 3), Count::Bots, false), Some(c(1, 2, 2)));
-        assert_eq!(stepped(c(3, 1, 3), Count::Humans, false), Some(c(2, 1, 2)));
-        assert_eq!(stepped(c(2, 3, 2), Count::Bots, false), Some(c(2, 2, 2)));
-        assert_eq!(stepped(c(1, 3, 3), Count::Bots, true), Some(c(1, 4, 3)));
-        assert_eq!(stepped(c(1, 1, 1), Count::Bots, false), None);
+        assert_eq!(players_stepped(c(2), false), None);
+        assert_eq!(players_stepped(c(2), true), Some(c(3)));
+        assert_eq!(players_stepped(c(10), false), Some(c(9)));
+        assert_eq!(players_stepped(c(MAX_PLAYERS), true), None);
+        assert_eq!(
+            players_stepped(c(MAX_PLAYERS), false),
+            Some(c(MAX_PLAYERS - 1))
+        );
     }
 
     #[test]
@@ -529,30 +515,6 @@ mod tests {
         assert_eq!(balance_label(0), "Even");
         assert_eq!(balance_label(30), "Santa +30%");
         assert_eq!(balance_label(-100), "Hiders +100%");
-    }
-
-    #[test]
-    fn start_waits_for_every_human_seat() {
-        let roster = [
-            member(1, Control::Human, Link::Online),
-            member(2, Control::Human, Link::Away),
-            member(3, Control::Bot, Link::Online),
-        ];
-        let config = LobbyConfig {
-            humans: 2,
-            bots: 2,
-            ..LobbyConfig::default()
-        };
-        assert_eq!(
-            start_blocked(config, &roster),
-            Some(Refusal::HumansMissing { have: 1, want: 2 })
-        );
-        let one = LobbyConfig {
-            humans: 1,
-            ..config
-        };
-        assert_eq!(start_blocked(one, &roster), None);
-        assert!(refusal(Refusal::HumansMissing { have: 1, want: 2 }).contains("1 of 2"));
     }
 
     #[test]

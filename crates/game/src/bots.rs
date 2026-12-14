@@ -21,13 +21,6 @@ const WAYPOINT_REACHED: f32 = 0.3;
 const STUCK_TICKS: u32 = 10;
 /// A seeker jumps for a hider this far above its feet, within reach.
 const JUMP_FOR: f32 = 0.3;
-/// What bots told their side last tick and before: by the side and whom
-/// they saw, where and when. Only Extreme bots tell or listen.
-pub(crate) type Intel = BTreeMap<(Role, PlayerId), (Vec2, Tick)>;
-
-/// How long the room keeps what a bot told.
-pub(crate) const INTEL_TICKS: u32 = 8 * TICK_HZ;
-
 /// What a brain may see of the room this tick.
 pub(crate) struct Senses<'a> {
     pub me: AvatarState,
@@ -37,23 +30,6 @@ pub(crate) struct Senses<'a> {
     pub world: &'a World,
     pub nav: &'a NavGrid,
     pub tuning: Tuning,
-    /// What bots on every side have told.
-    pub intel: &'a Intel,
-}
-
-impl Senses<'_> {
-    /// The freshest sighting the brain's side told of a rival still in
-    /// play, if newer than `memory` ticks.
-    fn tip(&self, memory: u32) -> Option<(Vec2, Tick)> {
-        let me = self.me;
-        self.avatars
-            .iter()
-            .filter(|a| a.status == Status::Active && a.role != me.role)
-            .filter_map(|a| self.intel.get(&(me.role, a.id)))
-            .filter(|(_, at)| at.plus(memory) > self.now)
-            .max_by_key(|(_, at)| *at)
-            .copied()
-    }
 }
 
 impl Senses<'_> {
@@ -91,8 +67,6 @@ struct Skill {
     /// places can see, slips off from a seeker heading its way, and leaves
     /// a guarded teammate frozen.
     sly: bool,
-    /// The bot tells its side whom it sees, and acts on what they tell.
-    share: bool,
     /// Cells a hider weighs when choosing cover, and a searching seeker
     /// when choosing where to search next.
     hide_picks: u32,
@@ -114,7 +88,6 @@ impl Skill {
             thorough: false,
             scan: 0.0,
             sly: false,
-            share: false,
             hide_picks: 40,
             search_picks: 12,
             guard: 0.35,
@@ -138,20 +111,6 @@ impl Skill {
                 sly: true,
                 search_picks: 24,
                 guard: 0.5,
-                ..medium
-            },
-            Difficulty::Extreme => Skill {
-                view_dist: 18.0,
-                fov_half: 40f32.to_radians(),
-                flee_dist: 10.0,
-                memory: 8 * TICK_HZ,
-                lead: 1.0,
-                thorough: true,
-                scan: 0.8,
-                sly: true,
-                share: true,
-                hide_picks: 80,
-                search_picks: 40,
                 ..medium
             },
         }
@@ -278,18 +237,6 @@ impl Brain {
             stuck: 0,
             glimpse: None,
             seen: BTreeMap::new(),
-        }
-    }
-
-    /// Tells `intel` whom this bot saw this tick, if it shares.
-    pub fn tell(&self, s: &Senses, intel: &mut Intel) {
-        if !self.skill.share {
-            return;
-        }
-        for (&id, seen) in &self.seen {
-            if seen.at == s.now {
-                intel.insert((s.me.role, id), (seen.pos, seen.at));
-            }
         }
     }
 
@@ -442,30 +389,13 @@ impl Brain {
                 if hunt.is_some_and(|h| s.now >= h.until) {
                     *hunt = None;
                 }
-                if hunt.is_none()
-                    && skill.share
-                    && let Some((near, at)) = s.tip(skill.memory)
-                {
-                    // A teammate saw one: go and look.
-                    *hunt = Some(Hunt {
-                        near,
-                        until: at.plus(skill.memory),
-                    });
-                    self.path = s
-                        .nav
-                        .nearest_walkable(near)
-                        .and_then(|c| s.nav.path(me.body.pos, c))
-                        .unwrap_or_default();
-                }
                 if self.path.is_empty() {
                     let jailed = s.avatars.iter().any(|a| a.status == Status::Frozen);
                     self.path = match *hunt {
                         Some(h) => sweep(s, h.near, rng),
                         None if jailed && rng.chance(skill.guard) => {
-                            {
                             let p = tree_slot(rng.below(HANG_COLUMNS));
                             sweep(s, Vec2::new(p.x, p.z) * 1.6, rng)
-                        }
                         }
                         None => explore(s, visited, skill, rng),
                     }
@@ -876,8 +806,6 @@ mod tests {
     use crate::physics;
     use crate::rules::{SEEKER_SPEED, can_catch};
 
-    const NO_INTEL: &Intel = &BTreeMap::new();
-
     fn avatar(id: u32, role: Role, pos: Vec2) -> AvatarState {
         AvatarState {
             id: PlayerId(id),
@@ -908,7 +836,6 @@ mod tests {
             world,
             nav,
             tuning: Tuning::default(),
-            intel: NO_INTEL,
         }
     }
 
@@ -1189,60 +1116,6 @@ mod tests {
     }
 
     #[test]
-    fn an_extreme_seeker_bot_tells_its_side_whom_it_sees() {
-        let world = World::open();
-        let nav = NavGrid::new(&world);
-        let hider = avatar(2, Role::Hider, Vec2::new(0.0, 6.0));
-        let seeker = facing_toward(avatar(1, Role::Seeker, Vec2::ZERO), hider);
-        let avatars = [seeker, hider];
-        let told = |level| {
-            let mut brain = Brain::new(Role::Seeker, level);
-            let s = senses(seeker, &avatars, &world, &nav, 7);
-            brain.think(&s, &mut Rng::new(1));
-            let mut intel = Intel::new();
-            brain.tell(&s, &mut intel);
-            intel
-        };
-        let heard = told(Difficulty::Extreme);
-        assert_eq!(
-            heard.get(&(Role::Seeker, PlayerId(2))),
-            Some(&(hider.body.pos, Tick(7)))
-        );
-        assert!(told(Difficulty::Hard).is_empty(), "hard keeps it");
-    }
-
-    #[test]
-    fn an_extreme_seeker_bot_goes_where_a_teammate_saw_a_hider() {
-        let world = World::open();
-        let nav = NavGrid::new(&world);
-        // Far out of its own sight.
-        let hider = avatar(2, Role::Hider, Vec2::new(15.0, 15.0));
-        let seeker = avatar(1, Role::Seeker, Vec2::new(-15.0, -15.0));
-        let avatars = [seeker, hider];
-        let mut intel = Intel::new();
-        intel.insert((Role::Seeker, hider.id), (hider.body.pos, Tick(20)));
-        // A hider's own side's tip about it is no use to a seeker.
-        intel.insert((Role::Hider, PlayerId(9)), (Vec2::ZERO, Tick(20)));
-        let heads_for = |level, now| {
-            let mut brain = Brain::new(Role::Seeker, level);
-            let s = Senses {
-                intel: &intel,
-                ..senses(seeker, &avatars, &world, &nav, now)
-            };
-            brain.think(&s, &mut Rng::new(1));
-            brain.path.last().copied()
-        };
-        let near_tip = |end: Option<Vec2>| end.is_some_and(|e| e.distance(hider.body.pos) < 1.0);
-        assert!(near_tip(heads_for(Difficulty::Extreme, 25)), "goes to look");
-        assert!(
-            !near_tip(heads_for(Difficulty::Hard, 25)),
-            "hard never heard"
-        );
-        let stale = 20 + 8 * TICK_HZ;
-        assert!(!near_tip(heads_for(Difficulty::Extreme, stale)), "old news");
-    }
-
-    #[test]
     fn a_hider_that_jumps_across_the_map_is_not_read_as_running_there() {
         let mut seen = BTreeMap::new();
         let mut hider = avatar(2, Role::Hider, Vec2::ZERO);
@@ -1285,7 +1158,6 @@ mod tests {
                     world: &world,
                     nav: &nav,
                     tuning: Tuning::default(),
-                    intel: NO_INTEL,
                 };
                 let input = brain.think(&senses, &mut rng).clamped();
                 seeker.body = physics::step(
@@ -1336,7 +1208,6 @@ mod tests {
                 world: &world,
                 nav: &nav,
                 tuning: Tuning::default(),
-                intel: NO_INTEL,
             };
             let input = brain.think(&senses, &mut rng).clamped();
             seeker.body = physics::step(
@@ -1385,7 +1256,6 @@ mod tests {
                 world,
                 nav: &nav,
                 tuning: Tuning::default(),
-                intel: NO_INTEL,
             };
             let input = brain.think(&senses, &mut rng).clamped();
             let before = seeker.body.vy;
@@ -1484,7 +1354,6 @@ mod tests {
             world: &world,
             nav: &nav,
             tuning: Tuning::default(),
-            intel: NO_INTEL,
         };
         assert_eq!(brain.think(&senses, &mut Rng::new(1)).mv, Vec2::ZERO);
     }

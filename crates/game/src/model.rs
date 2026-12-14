@@ -104,10 +104,16 @@ pub enum Phase {
         until: Tick,
         winner: Role,
     },
+    /// The host pressed Start. Humans may still join, and the round begins
+    /// at `until`.
+    Starting {
+        until: Tick,
+    },
 }
 
-/// How clever the room's bots play. Medium is the original brain; each
-/// level up remembers more, anticipates more, and hides better.
+/// How hard the round is: how clever the bots play, and how few Santas
+/// there are (`rules::santas`). Medium is the original brain; Hard
+/// remembers more, anticipates more, and hides better.
 #[derive(
     Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -116,27 +122,19 @@ pub enum Difficulty {
     #[default]
     Medium,
     Hard,
-    Extreme,
 }
 
 impl Difficulty {
-    pub const ALL: [Difficulty; 4] = [
-        Difficulty::Easy,
-        Difficulty::Medium,
-        Difficulty::Hard,
-        Difficulty::Extreme,
-    ];
+    pub const ALL: [Difficulty; 3] = [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard];
 }
 
 /// What the host sets in the lobby. `seed`, `hide_secs`, and `seek_secs` are
 /// also test knobs.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LobbyConfig {
-    pub humans: u8,
-    pub bots: u8,
-    /// How many play Santa: humans first, then bots. At least one, and
-    /// fewer than `humans + bots`, so someone always hides.
-    pub santas: u8,
+    /// Everyone in the round, host and bots included. Humans join up to
+    /// `rules::capacity` of it, and bots fill the rest when it starts.
+    pub players: u8,
     /// Overrides the room's seed at `Start`, so the rounds that follow are
     /// reproducible.
     pub seed: Option<u64>,
@@ -145,21 +143,20 @@ pub struct LobbyConfig {
     /// Who the round's numbers favour, -100 (hiders) to 100 (seekers) in
     /// steps of 5. `rules::Tuning::new` turns it into speeds and reach.
     pub balance: i8,
-    /// How clever every bot in the room plays.
-    pub bot_skill: Difficulty,
+    /// How clever every bot plays, and how many Santas `rules::santas`
+    /// draws.
+    pub difficulty: Difficulty,
 }
 
 impl Default for LobbyConfig {
     fn default() -> LobbyConfig {
         LobbyConfig {
-            humans: 1,
-            bots: 3,
-            santas: 1,
+            players: 4,
             seed: None,
             hide_secs: 3,
             seek_secs: 180,
             balance: 0,
-            bot_skill: Difficulty::Medium,
+            difficulty: Difficulty::Medium,
         }
     }
 }
@@ -201,13 +198,8 @@ pub struct AvatarState {
 pub enum Refusal {
     NotHost,
     NotInLobby,
-    /// Outside the limits in `rules`, or not leaving anyone to hide.
+    /// Outside the limits in `rules`.
     BadConfig,
-    /// `Start` needs exactly `want` connected humans.
-    HumansMissing {
-        have: u8,
-        want: u8,
-    },
     /// `SitOut` needs a round that has you in it.
     NotInRound,
 }

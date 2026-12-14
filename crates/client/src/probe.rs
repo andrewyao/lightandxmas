@@ -98,6 +98,7 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
     let Some(v) = view else { return p };
     p.phase = match v.phase {
         Phase::Lobby => "Lobby",
+        Phase::Starting { .. } => "Starting",
         Phase::Hiding { .. } => "Hiding",
         Phase::Seeking { .. } => "Seeking",
         Phase::Results { winner, .. } => {
@@ -182,8 +183,7 @@ mod tests {
                 .unwrap(),
         );
         let config = LobbyConfig {
-            humans: 1,
-            bots: 1,
+            players: 2,
             balance: 25,
             ..LobbyConfig::default()
         };
@@ -196,7 +196,9 @@ mod tests {
             &mut rep,
             room.frame(conn, Replica::start().as_bytes()).unwrap(),
         );
-        deliver(&mut rep, room.tick());
+        for _ in 0..=game::rules::secs(game::rules::COUNTDOWN_SECS) {
+            deliver(&mut rep, room.tick());
+        }
         let rep = rep.unwrap();
 
         let view = rep.view(0.0);

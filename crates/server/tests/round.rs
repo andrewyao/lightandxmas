@@ -4,14 +4,16 @@ use std::time::Duration;
 
 use common::{Client, play};
 use game::geom::{facing, yaw_toward};
+use game::rules::COUNTDOWN_SECS;
 use game::{Event, LobbyConfig, Phase, PlayerId, Replica, Role, Vec2};
 
 const FORWARD: Vec2 = Vec2::new(1.0, 0.0);
+/// Long enough to count down to the round and see it start.
+const TO_ROUND: u64 = COUNTDOWN_SECS as u64 + 5;
 
-fn config(humans: u8, bots: u8, hide_secs: u8, seek_secs: u16) -> LobbyConfig {
+fn config(players: u8, hide_secs: u8, seek_secs: u16) -> LobbyConfig {
     LobbyConfig {
-        humans,
-        bots,
+        players,
         seed: Some(7),
         hide_secs,
         seek_secs,
@@ -37,17 +39,28 @@ async fn host_starts(a: &mut Client, config: LobbyConfig) {
 #[tokio::test]
 async fn santa_and_two_hiders_play_a_round_to_the_end() {
     let server = common::start_lingering(Duration::from_millis(200)).await;
-    let mut santa = Client::connect(server.addr(), "santa").await;
-    let mut a = Client::connect(server.addr(), "a").await;
-    let mut b = Client::connect(server.addr(), "b").await;
-    let (ida, idb) = (a.rep.you(), b.rep.you());
-    host_starts(&mut santa, config(3, 1, 3, 2)).await;
+    let mut clients = [
+        Client::connect(server.addr(), "host").await,
+        Client::connect(server.addr(), "a").await,
+        Client::connect(server.addr(), "b").await,
+    ];
+    host_starts(&mut clients[0], config(4, 3, 2)).await;
 
-    play(&mut [&mut a, &mut b], 5, |cs| {
+    let mut all: Vec<&mut Client> = clients.iter_mut().collect();
+    play(&mut all, TO_ROUND, |cs| {
         cs.iter()
             .all(|c| got(c, |e| *e == Event::RoundStart) && c.view().me.is_some())
-            && seen(cs[0], idb).is_some()
-            && seen(cs[1], ida).is_some()
+    })
+    .await;
+    let mut hiders = clients
+        .iter_mut()
+        .filter(|c| c.view().me.is_some_and(|m| m.role == Role::Hider));
+    let (Some(a), Some(b)) = (hiders.next(), hiders.next()) else {
+        panic!("one Santa among four players leaves two humans hiding");
+    };
+    let (ida, idb) = (a.rep.you(), b.rep.you());
+    play(&mut [&mut *a, &mut *b], 5, |cs| {
+        seen(cs[0], idb).is_some() && seen(cs[1], ida).is_some()
     })
     .await;
     let (va, vb) = (a.view(), b.view());
@@ -57,10 +70,10 @@ async fn santa_and_two_hiders_play_a_round_to_the_end() {
         [&va, &vb]
             .iter()
             .all(|v| v.me.is_some_and(|m| m.role == Role::Hider)),
-        "the first human drives the sleigh, so the other two hide and see each other"
+        "two hiders see each other"
     );
     assert!(matches!(vb.phase, Phase::Hiding { .. }));
-    let a_before = seen(&b, ida).unwrap();
+    let a_before = seen(b, ida).unwrap();
     let world = va.world.unwrap();
     let yaw = (0..16)
         .map(|i| i as f32 * std::f32::consts::TAU / 16.0)
@@ -68,9 +81,9 @@ async fn santa_and_two_hiders_play_a_round_to_the_end() {
         .expect("an open heading");
     drop((va, vb));
 
-    let b_before = seen(&a, idb).unwrap();
+    let b_before = seen(a, idb).unwrap();
     let mut ticks = 0;
-    play(&mut [&mut a, &mut b], 5, |cs| {
+    play(&mut [&mut *a, &mut *b], 5, |cs| {
         ticks += 1;
         if ticks <= 15 {
             cs[0].input(FORWARD, yaw);
@@ -79,22 +92,22 @@ async fn santa_and_two_hiders_play_a_round_to_the_end() {
     })
     .await;
     assert!(matches!(b.view().phase, Phase::Hiding { .. }));
-    let moved = seen(&b, ida).unwrap().distance(a_before);
+    let moved = seen(b, ida).unwrap().distance(a_before);
     assert!(moved > 1.0, "a's inputs moved a in b's snapshots: {moved}");
     assert_eq!(
-        seen(&a, idb).unwrap(),
+        seen(a, idb).unwrap(),
         b_before,
         "b sent nothing and stayed put"
     );
 
-    play(&mut [&mut a, &mut b], 10, |cs| {
+    play(&mut [&mut *a, &mut *b], 10, |cs| {
         cs.iter()
             .all(|c| got(c, |e| matches!(e, Event::RoundEnd { .. })))
     })
     .await;
 
     assert_eq!(server.rooms().live_count(), 1);
-    drop((santa, a, b));
+    drop(clients);
     common::eventually(|| server.rooms().live_count() == 0).await;
     server.shutdown().await.unwrap();
 }
@@ -106,9 +119,9 @@ async fn a_sleigh_flies_over_the_room_and_catches_a_hider_where_it_lands() {
     let mut b = Client::connect(server.addr(), "b").await;
     // Seed 7 stands the hider in the open, with clear air between it and
     // the sleigh once the sleigh is up and goes round the tree.
-    host_starts(&mut a, config(2, 0, 3, 60)).await;
+    host_starts(&mut a, config(2, 3, 60)).await;
 
-    play(&mut [&mut a, &mut b], 5, |cs| {
+    play(&mut [&mut a, &mut b], TO_ROUND, |cs| {
         cs.iter().all(|c| c.view().me.is_some())
     })
     .await;
@@ -173,8 +186,8 @@ async fn a_solo_player_who_reloads_mid_round_gets_the_same_round_back() {
     let server = common::start().await;
     let mut a = Client::connect(server.addr(), "a").await;
     let id = a.rep.you();
-    host_starts(&mut a, config(1, 1, 30, 60)).await;
-    play(&mut [&mut a], 5, |cs| {
+    host_starts(&mut a, config(2, 30, 60)).await;
+    play(&mut [&mut a], TO_ROUND, |cs| {
         got(cs[0], |e| *e == Event::RoundStart) && cs[0].view().me.is_some()
     })
     .await;

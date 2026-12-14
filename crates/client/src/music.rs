@@ -26,7 +26,7 @@ impl Mood {
     /// The mood for `view`.
     pub fn of(view: &ViewState<'_>) -> Mood {
         match view.phase {
-            Phase::Lobby => Mood::Lobby,
+            Phase::Lobby | Phase::Starting { .. } => Mood::Lobby,
             Phase::Results { .. } => Mood::Results,
             Phase::Hiding { .. } => Mood::Hiding,
             Phase::Seeking { .. } => {
