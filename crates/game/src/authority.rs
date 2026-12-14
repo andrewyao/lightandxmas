@@ -985,6 +985,7 @@ impl Round {
                         world: &self.world,
                         nav: &self.nav,
                         tuning: self.tuning,
+                        gifts: self.gifts.all(),
                     };
                     brain.think(&senses, rng).clamped()
                 }

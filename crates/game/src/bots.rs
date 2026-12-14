@@ -4,15 +4,21 @@
 use std::collections::BTreeMap;
 
 use crate::geom::{Vec2, facing, right, yaw_toward};
+use crate::gifts::{Gift, GiftId, GiftState};
 use crate::model::{AvatarState, Body, Difficulty, Input, Phase, PlayerId, Role, Status, Tick};
 use crate::physics::{RADIUS, STEP_UP, blocks};
 use crate::rng::Rng;
-use crate::rules::{CATCH_HEIGHT, DT, TICK_HZ, Tuning, in_sight};
+use crate::rules::{CATCH_HEIGHT, DT, TICK_HZ, Tuning, can_pick_up, in_sight};
 use crate::world::nav::NavGrid;
 use crate::world::{HANG_COLUMNS, Solid, World, tree_slot};
 
 /// How far a hider goes to thaw a frozen teammate.
 const RESCUE_DIST: f32 = 30.0;
+/// How far a hider goes for a glowing gift.
+const ERRAND_DIST: f32 = 45.0;
+/// The chance each tick that a hider settled in cover thinks again about
+/// fetching a gift, before its `Skill::errand`.
+const ERRAND_THOUGHT: f32 = 0.02;
 const WAYPOINT_REACHED: f32 = 0.3;
 /// Ticks of pushing without moving before a bot gives up on where it goes.
 const STUCK_TICKS: u32 = 10;
@@ -37,6 +43,7 @@ pub(crate) struct Senses<'a> {
     pub world: &'a World,
     pub nav: &'a NavGrid,
     pub tuning: Tuning,
+    pub gifts: &'a [Gift],
 }
 
 impl Senses<'_> {
@@ -82,6 +89,15 @@ struct Skill {
     /// The chance a seeker with nowhere better to go checks the tree while
     /// anything is frozen under it, for rescuers.
     guard: f32,
+    /// The chance a hider with nothing better to do sets off for a glowing
+    /// gift, when it thinks of it.
+    errand: f32,
+    /// How much nearer than it is a hider carrying a gift looks to a
+    /// seeker choosing whom to chase: 1 is no nearer.
+    greed: f32,
+    /// The chance a seeker with nowhere better to go checks a Gingerbread
+    /// House's door for deliveries.
+    doorkeep: f32,
 }
 
 impl Skill {
@@ -100,6 +116,9 @@ impl Skill {
             sly: false,
             hide_picks: 40,
             guard: 0.35,
+            errand: 0.5,
+            greed: 0.6,
+            doorkeep: 0.0,
         };
         match level {
             Difficulty::Easy => Skill {
@@ -112,6 +131,8 @@ impl Skill {
                 lookout_every: 15 * TICK_HZ,
                 hide_picks: 4,
                 guard: 0.15,
+                errand: 0.2,
+                greed: 1.0,
                 ..medium
             },
             Difficulty::Medium => medium,
@@ -124,6 +145,9 @@ impl Skill {
                 lookout_every: 6 * TICK_HZ,
                 sly: true,
                 guard: 0.5,
+                errand: 0.9,
+                greed: 0.4,
+                doorkeep: 0.25,
                 ..medium
             },
         }
@@ -234,6 +258,10 @@ enum Hide {
     Fleeing { until: Tick },
     /// Off to thaw a frozen teammate.
     Rescue(PlayerId),
+    /// Off to pick up a glowing gift, or standing by it until it is.
+    Fetch(GiftId),
+    /// Carrying a gift to the door of `World::houses[_]`.
+    Deliver(usize),
 }
 
 impl Brain {
@@ -302,11 +330,13 @@ impl Brain {
                 s.sees(a.body, view, fov)
             })
             .min_by(|a, b| {
-                let (da, db) = (
-                    a.body.pos.distance(me.body.pos),
-                    b.body.pos.distance(me.body.pos),
-                );
-                da.total_cmp(&db)
+                // A hider carrying a gift looks nearer than it is.
+                let d = |x: &AvatarState| {
+                    let carrying = s.gifts.iter().any(|g| g.carrier() == Some(x.id));
+                    let greed = if carrying { skill.greed } else { 1.0 };
+                    x.body.pos.distance(me.body.pos) * greed
+                };
+                d(a).total_cmp(&d(b))
             });
         // A hider newly in view is chased only once it has been
         // watched for `react` ticks running.
@@ -373,6 +403,10 @@ impl Brain {
                 None if jailed && rng.chance(skill.guard) => {
                     let p = tree_slot(rng.below(HANG_COLUMNS));
                     Some(Vec2::new(p.x, p.z) * 1.6)
+                }
+                None if !s.world.houses.is_empty() && rng.chance(skill.doorkeep) => {
+                    let h = s.world.houses[rng.below(s.world.houses.len())];
+                    Some(h.door)
                 }
                 None => nearest_hunch(s, &seek.hunches)
                     .or_else(|| s.nav.random_reachable(rng).map(|c| s.nav.center(c))),
@@ -442,6 +476,7 @@ impl Brain {
             .filter(|a| a.body.pos.distance(me.body.pos) < RESCUE_DIST)
             .filter(|a| !guarded(a))
             .min_by(nearest);
+        let carrying = s.gifts.iter().any(|g| g.carrier() == Some(me.id));
         match (*hide, threat) {
             (Hide::Fleeing { until }, _) if s.now < until && !self.path.is_empty() => {}
             (_, Some(k)) => {
@@ -450,6 +485,15 @@ impl Brain {
                     until: s.now.plus(20),
                 };
             }
+            (Hide::Deliver(_), None) if !carrying => *hide = Hide::Choosing,
+            (Hide::Deliver(_), None) if !self.path.is_empty() => {}
+            (_, None) if carrying => match deliver(s) {
+                Some((house, path)) => {
+                    self.path = path;
+                    *hide = Hide::Deliver(house);
+                }
+                None => *hide = Hide::Covered,
+            },
             (_, None) => match *hide {
                 Hide::Rescue(was) if frozen.is_some_and(|f| f.id == was) => {}
                 _ if let Some(f) = frozen => {
@@ -457,13 +501,40 @@ impl Brain {
                     *hide = Hide::Rescue(f.id);
                 }
                 Hide::Rescue(_) => *hide = Hide::Choosing,
-                Hide::Choosing => {
-                    let from = seeker.map_or(me.body.pos, |k| k.body.pos);
-                    self.path = cover(s, from, skill, rng).unwrap_or_default();
-                    *hide = Hide::Covered;
+                Hide::Fetch(id) => match free_gift(s, id) {
+                    Some(at) if can_pick_up(me.body, at) => {
+                        // Hold still by it until it is ours.
+                        self.path.clear();
+                        return still(me.body.yaw);
+                    }
+                    Some(at) if self.path.is_empty() => {
+                        self.path = rescue(s, Vec2::new(at.x, at.z)).unwrap_or_default();
+                        if self.path.is_empty() {
+                            *hide = Hide::Choosing;
+                        }
+                    }
+                    Some(_) => {}
+                    None => *hide = Hide::Choosing,
+                },
+                Hide::Choosing | Hide::Deliver(_) => {
+                    if let Some((id, path)) = errand(s, skill, rng) {
+                        self.path = path;
+                        *hide = Hide::Fetch(id);
+                    } else {
+                        let from = seeker.map_or(me.body.pos, |k| k.body.pos);
+                        self.path = cover(s, from, skill, rng).unwrap_or_default();
+                        *hide = Hide::Covered;
+                    }
                 }
                 Hide::Fleeing { .. } => *hide = Hide::Covered,
-                Hide::Covered => {}
+                Hide::Covered => {
+                    let thinks =
+                        matches!(s.phase, Phase::Seeking { .. }) && rng.chance(ERRAND_THOUGHT);
+                    if thinks && let Some((id, path)) = errand(s, skill, rng) {
+                        self.path = path;
+                        *hide = Hide::Fetch(id);
+                    }
+                }
             },
         }
         self.follow(me.body.pos, me.body.yaw)
@@ -671,6 +742,51 @@ fn sweep(s: &Senses, near: Vec2, rng: &mut Rng) -> Option<Vec<Vec2>> {
 }
 
 /// A path to a frozen teammate at `at`, ending on it.
+/// Where gift `id` lies, if it is loose and nobody else is picking it up.
+fn free_gift(s: &Senses, id: GiftId) -> Option<crate::geom::Vec3> {
+    let g = s.gifts.iter().find(|g| g.id == id)?;
+    match g.state {
+        GiftState::Loose { at, picker } if picker.is_none_or(|p| p.by == s.me.id) => Some(at),
+        GiftState::Loose { .. } | GiftState::Carried { .. } | GiftState::Unwrapping { .. } => None,
+    }
+}
+
+/// A glowing gift worth fetching, if the hider feels like it (`skill`),
+/// and the way there: the nearest free one in reach. A sly hider leaves
+/// one a seeker stands near.
+fn errand(s: &Senses, skill: Skill, rng: &mut Rng) -> Option<(GiftId, Vec<Vec2>)> {
+    if !matches!(s.phase, Phase::Seeking { .. }) || !rng.chance(skill.errand) {
+        return None;
+    }
+    let me = s.me.body.pos;
+    let watched = |at: Vec2| {
+        skill.sly
+            && s.avatars
+                .iter()
+                .any(|k| k.role == Role::Seeker && k.body.pos.distance(at) < skill.flee_dist * 2.0)
+    };
+    let (id, at) = s
+        .gifts
+        .iter()
+        .filter_map(|g| free_gift(s, g.id).map(|at| (g.id, Vec2::new(at.x, at.z))))
+        .filter(|&(_, at)| at.distance(me) < ERRAND_DIST && !watched(at))
+        .min_by(|a, b| a.1.distance(me).total_cmp(&b.1.distance(me)))?;
+    let path = rescue(s, at)?;
+    Some((id, path))
+}
+
+/// The nearest Gingerbread House's index and the way to its door.
+fn deliver(s: &Senses) -> Option<(usize, Vec<Vec2>)> {
+    let me = s.me.body.pos;
+    let (i, h) = s
+        .world
+        .houses
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.door.distance(me).total_cmp(&b.1.door.distance(me)))?;
+    Some((i, rescue(s, h.door)?))
+}
+
 fn rescue(s: &Senses, at: Vec2) -> Option<Vec<Vec2>> {
     let mut path = s.nav.path(s.me.body.pos, s.nav.nearest_walkable(at)?)?;
     path.push(at);
@@ -786,6 +902,7 @@ mod tests {
             world,
             nav,
             tuning: Tuning::default(),
+            gifts: &[],
         }
     }
 
@@ -1072,6 +1189,7 @@ mod tests {
                     world: &world,
                     nav: &nav,
                     tuning: Tuning::default(),
+                    gifts: &[],
                 };
                 let input = brain.think(&senses, &mut rng).clamped();
                 seeker.body = physics::step(
@@ -1122,6 +1240,7 @@ mod tests {
                 world: &world,
                 nav: &nav,
                 tuning: Tuning::default(),
+                gifts: &[],
             };
             let input = brain.think(&senses, &mut rng).clamped();
             seeker.body = physics::step(
@@ -1170,6 +1289,7 @@ mod tests {
                 world,
                 nav: &nav,
                 tuning: Tuning::default(),
+                gifts: &[],
             };
             let input = brain.think(&senses, &mut rng).clamped();
             let before = seeker.body.vy;
@@ -1268,6 +1388,7 @@ mod tests {
             world: &world,
             nav: &nav,
             tuning: Tuning::default(),
+            gifts: &[],
         };
         assert_eq!(brain.think(&senses, &mut Rng::new(1)).mv, Vec2::ZERO);
     }

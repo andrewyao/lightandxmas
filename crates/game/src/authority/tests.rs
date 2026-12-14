@@ -1407,6 +1407,11 @@ fn timed_bot_round(
             .iter()
             .filter(|m| matches!(m, ServerMsg::Caught { .. }))
             .count();
+        // Friends out of the Gingerbread Houses hide too.
+        hiders += msgs
+            .iter()
+            .filter(|m| matches!(m, ServerMsg::Freed { .. }))
+            .count();
     }
     let frozen = net
         .room
@@ -1489,15 +1494,19 @@ fn cleverer_bots_catch_more_and_hide_better() {
     assert!(easy < hard, "Santas: {easy} {hard}");
     // Rescues on the tree's pads undo most tags, so how well hiders hide
     // shows in how often they are tagged at all.
+    // Each tag per hider that ever hid, friends out of the houses too.
     let tags = |hider| {
-        (0..4)
-            .map(|seed| timed_bot_round(seed, (Medium, hider), 5, 90).tags)
-            .sum::<usize>()
+        let runs: Vec<BotRound> = (0..4)
+            .map(|seed| timed_bot_round(seed, (Medium, hider), 5, 90))
+            .collect();
+        let tags: usize = runs.iter().map(|r| r.tags).sum();
+        let hiders: usize = runs.iter().map(|r| r.hiders).sum();
+        tags as f32 / hiders.max(1) as f32
     };
     let (plain, sly) = (tags(Easy), tags(Hard));
     assert!(
         sly < plain,
-        "hard hiders tagged {sly} times, easy ones {plain}"
+        "hard hiders tagged {sly} times each, easy ones {plain}"
     );
 }
 
@@ -1980,4 +1989,33 @@ fn a_full_round_lets_no_more_friends_out() {
         round(&mut net).releases.is_empty(),
         "the owed friend is let go"
     );
+}
+
+#[test]
+fn bot_hiders_fetch_gifts_and_bring_new_friends_out_of_the_houses() {
+    let (mut delivered, mut freed) = (0, 0);
+    for seed in 0..3 {
+        let mut net = Net::new(7);
+        net.join(1, None);
+        net.configure(
+            1,
+            LobbyConfig {
+                seed: Some(seed),
+                difficulty: Difficulty::Hard,
+                seek_secs: 90,
+                ..config(6)
+            },
+        );
+        net.start(1);
+        net.tick_until(20 * 110, |p| matches!(p, Phase::Results { .. }));
+        for m in net.take(1) {
+            match m {
+                ServerMsg::Delivered { .. } => delivered += 1,
+                ServerMsg::Freed { .. } => freed += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(delivered > 0, "bots deliver gifts");
+    assert!(freed > 0, "and friends come out");
 }
