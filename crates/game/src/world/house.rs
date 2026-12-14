@@ -60,18 +60,43 @@ const BAUBLES: [Paint; 4] = [
     paint([40, 90, 180], Material::Metal),
     paint([210, 210, 220], Material::Metal),
 ];
-const WRAP: [Paint; 5] = [
-    paint([196, 36, 44], Material::Plain),
-    paint([36, 120, 64], Material::Plain),
-    paint([40, 90, 176], Material::Plain),
-    paint([236, 214, 120], Material::Plain),
-    paint([236, 236, 232], Material::Plain),
+/// Dull, so the glowing gifts that can be carried stand out.
+pub(super) const WRAP: [Paint; 5] = [
+    paint([150, 78, 78], Material::Plain),
+    paint([74, 104, 82], Material::Plain),
+    paint([78, 94, 130], Material::Plain),
+    paint([184, 172, 130], Material::Plain),
+    paint([190, 188, 182], Material::Plain),
 ];
 const RIBBON: [Paint; 3] = [
-    paint([250, 214, 80], Material::Fabric),
-    paint([220, 30, 40], Material::Fabric),
-    paint([250, 250, 250], Material::Fabric),
+    paint([196, 176, 114], Material::Fabric),
+    paint([168, 74, 74], Material::Fabric),
+    paint([206, 204, 198], Material::Fabric),
 ];
+/// The share of the gift boxes about the room that glow and can be
+/// carried, rather than stand as dull cover.
+const GLOWING: f32 = 0.2;
+const COOKIE: Paint = paint([156, 92, 46], Material::Plain);
+const ICING: Paint = paint([250, 248, 240], Material::Plain);
+const CANDY_DOOR: Paint = paint([176, 40, 48], Material::Wood);
+const WINDOW: Paint = paint([255, 206, 110], Material::Glow);
+const WELCOME: Paint = paint([255, 214, 120], Material::Glow);
+const GUMDROPS: [Paint; 5] = [
+    paint([236, 50, 60], Material::Plain),
+    paint([60, 190, 90], Material::Plain),
+    paint([250, 200, 50], Material::Plain),
+    paint([150, 80, 220], Material::Plain),
+    paint([60, 150, 240], Material::Plain),
+];
+/// A Gingerbread House's footprint, half a side; its walls' height; and
+/// its roof's ridge.
+const GINGER_HALF: f32 = 2.8;
+const GINGER_WALL: f32 = 3.6;
+const GINGER_RIDGE: f32 = 6.4;
+/// How far in front of its wall a Gingerbread House's door point lies.
+const DOORSTEP: f32 = 1.0;
+/// Gingerbread Houses this far apart, if they fit; any distance if not.
+const HOUSE_SPREAD: f32 = 30.0;
 const BOOKS: [Paint; 4] = [
     paint([150, 44, 40], Material::Fabric),
     paint([44, 76, 128], Material::Fabric),
@@ -141,7 +166,7 @@ fn hang_column(column: usize) -> Vec2 {
     Vec2::new(a.cos(), a.sin()) * (cone_at(middle) * 0.85)
 }
 
-pub(super) fn build(b: &mut Builder) {
+pub(super) fn build(b: &mut Builder, houses: usize) {
     b.perimeter(WALL_HEIGHT, WALL);
     let h = b.bounds.max.x;
     floor(b, h);
@@ -181,6 +206,7 @@ pub(super) fn build(b: &mut Builder) {
 
     let k = &mut Kit { b, turn: 0 };
     let room = rect(-h + 10.0, -h + 10.0, h - 10.0, h - 10.0);
+    gingerbread_houses(k, room, houses);
     for _ in 0..k.b.count(2, 3) {
         if let Some(c) = k.scatter_clear(room, Vec2::new(4.5, 4.5), 2.0) {
             armchair(k, c);
@@ -408,6 +434,10 @@ fn presents(b: &mut Builder) {
         let a = (i as f32 + b.rng.range(-0.2, 0.2)) / n as f32 * TAU;
         let r = SKIRT_R + b.rng.range(0.5, 2.5);
         let c = Vec2::new(a.cos(), a.sin()) * r;
+        if b.rng.chance(GLOWING) {
+            b.gift_spots.push(Vec3::new(c.x, 0.0, c.y));
+            continue;
+        }
         let half = Vec2::new(b.rng.range(1.2, 2.2), b.rng.range(1.2, 2.2));
         let tall = b.rng.range(1.4, 3.4);
         let wrap = b.pick(&WRAP);
@@ -855,6 +885,11 @@ fn present_pile(k: &mut Kit, c: Vec2) {
     for i in 0..n {
         let a = i as f32 / n as f32 * TAU + k.b.rng.range(0.0, 1.0);
         let at = c + Vec2::new(a.cos(), a.sin()) * 1.2;
+        if k.b.rng.chance(GLOWING) {
+            let p = k.pt(at);
+            k.b.gift_spots.push(Vec3::new(p.x, 0.0, p.y));
+            continue;
+        }
         let half = Vec2::new(k.b.rng.range(0.7, 1.3), k.b.rng.range(0.7, 1.3));
         let tall = k.b.rng.range(1.2, 2.6);
         let wrap = k.b.pick(&WRAP);
@@ -883,6 +918,161 @@ fn gift_sack(k: &mut Kit, c: Vec2) {
         4.2,
         wrap,
     );
+}
+
+/// `n` Gingerbread Houses about `room`, spread apart if they fit, each
+/// door facing the tree.
+fn gingerbread_houses(k: &mut Kit, room: Aabb2, n: usize) {
+    let reach = GINGER_HALF + DOORSTEP + 0.8;
+    let half = Vec2::new(reach, reach);
+    for _ in 0..n {
+        let apart =
+            |c: Vec2, b: &Builder| b.houses.iter().all(|h| h.center.distance(c) > HOUSE_SPREAD);
+        let mut spot = None;
+        for _ in 0..4 {
+            match k.scatter_clear(room, half, 2.0) {
+                Some(c) if apart(c, k.b) => {
+                    spot = Some(c);
+                    break;
+                }
+                Some(c) => spot = spot.or(Some(c)),
+                None => {}
+            }
+        }
+        if let Some(c) = spot {
+            gingerbread_house(k.b, c);
+        }
+    }
+}
+
+fn at3(p: Vec2, y: f32) -> Vec3 {
+    Vec3::new(p.x, y, p.y)
+}
+
+/// A Gingerbread House on `c`: cookie walls with icing at the corners and
+/// eaves, an iced roof with gumdrops along the ridge, glowing windows, a
+/// candy door on the side that faces the tree, and a glowing mat before
+/// it where gifts are delivered.
+fn gingerbread_house(b: &mut Builder, c: Vec2) {
+    let (g, w, ridge) = (GINGER_HALF, GINGER_WALL, GINGER_RIDGE);
+    // The door faces whichever side looks most toward the tree.
+    let out = if c.x.abs() > c.y.abs() {
+        Vec2::new(-c.x.signum(), 0.0)
+    } else {
+        Vec2::new(0.0, -c.y.signum())
+    };
+    let side = Vec2::new(-out.y, out.x);
+    b.solid(
+        Footprint::Aabb(Aabb2::centered(c, Vec2::new(g, g))),
+        ridge - 0.8,
+    );
+    b.deco(
+        Shape::Box,
+        at3(c, w / 2.0),
+        Vec3::new(2.0 * g, w, 2.0 * g),
+        COOKIE,
+    );
+    b.deco(
+        Shape::Prism,
+        at3(c, (w + ridge) / 2.0),
+        Vec3::new(2.0 * g + 0.8, ridge - w, 2.0 * g + 0.8),
+        ICING,
+    );
+    // Icing down every corner and round the eaves.
+    for (x, z) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+        b.deco(
+            Shape::Rounded,
+            at3(c + Vec2::new(x * g, z * g), w / 2.0),
+            Vec3::new(0.4, w, 0.4),
+            ICING,
+        );
+    }
+    let long = 2.0 * g + 0.6;
+    for k in [-1.0, 1.0] {
+        b.deco(
+            Shape::Rounded,
+            at3(c + Vec2::new(k * g, 0.0), w),
+            Vec3::new(0.35, 0.3, long),
+            ICING,
+        );
+        b.deco(
+            Shape::Rounded,
+            at3(c + Vec2::new(0.0, k * g), w),
+            Vec3::new(long, 0.3, 0.35),
+            ICING,
+        );
+    }
+    // Gumdrops along the ridge, which runs along Z.
+    for i in 0..5 {
+        let at = c + Vec2::new(0.0, (i as f32 - 2.0) / 2.0 * (g + 0.2));
+        let drop = b.pick(&GUMDROPS);
+        b.deco(
+            Shape::Sphere,
+            at3(at, ridge - 0.1),
+            Vec3::new(0.6, 0.5, 0.6),
+            drop,
+        );
+    }
+    // And round the foot of the walls.
+    for i in 0..8 {
+        let a = i as f32 / 8.0 * TAU + 0.4;
+        let ring = c + Vec2::new(a.cos(), a.sin()) * (g * 1.12);
+        let at = Vec2::new(
+            ring.x.clamp(c.x - g - 0.25, c.x + g + 0.25),
+            ring.y.clamp(c.y - g - 0.25, c.y + g + 0.25),
+        );
+        let drop = b.pick(&GUMDROPS);
+        b.deco(
+            Shape::Sphere,
+            at3(at, 0.2),
+            Vec3::new(0.45, 0.4, 0.45),
+            drop,
+        );
+    }
+    // The door in its icing frame, and a glowing window either side, all
+    // flat against the wall that faces out.
+    let panel =
+        |b: &mut Builder, at: Vec2, y: f32, across: f32, tall: f32, proud: f32, p: Paint| {
+            let thick = 0.06;
+            let size = Vec2::new(
+                side.x.abs() * across + out.x.abs() * thick,
+                side.y.abs() * across + out.y.abs() * thick,
+            );
+            let shape = if p.material == Material::Glow {
+                Shape::Box
+            } else {
+                Shape::Rounded
+            };
+            b.deco(
+                shape,
+                at3(at + out * (g + proud), y),
+                Vec3::new(size.x, tall, size.y),
+                p,
+            );
+        };
+    panel(b, c, 1.15, 1.7, 2.3, 0.02, ICING);
+    panel(b, c, 1.0, 1.3, 2.0, 0.06, CANDY_DOOR);
+    for k in [-1.0, 1.0] {
+        let at = c + side * (k * 1.6);
+        panel(b, at, 2.2, 0.95, 0.95, 0.02, ICING);
+        panel(b, at, 2.2, 0.7, 0.7, 0.06, WINDOW);
+    }
+    let door = c + out * (g + DOORSTEP);
+    b.deco(
+        Shape::Cylinder,
+        at3(door, 0.03),
+        Vec3::new(1.6, 0.04, 1.6),
+        WELCOME,
+    );
+    b.keep_out.push(Aabb2::centered(
+        door,
+        Vec2::new(DOORSTEP + 0.6, DOORSTEP + 0.6),
+    ));
+    b.houses.push(super::House {
+        center: c,
+        door,
+        facing: crate::geom::yaw_toward(out),
+    });
 }
 
 fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Aabb2 {

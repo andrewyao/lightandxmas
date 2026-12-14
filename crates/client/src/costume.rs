@@ -800,7 +800,11 @@ fn polar_bear(pose: Pose) -> Vec<Instance> {
     out.push(ball(head + Vec3::new(0.0, -0.02, 0.17), 0.045, DARK));
     eyes(head + Vec3::new(0.0, 0.04, 0.1), 0.09, 0.035, &mut out);
     for k in [-1.0f32, 1.0] {
-        out.push(fur(ball(head + Vec3::new(0.08 * k, 0.09, -0.03), 0.07, POLAR)));
+        out.push(fur(ball(
+            head + Vec3::new(0.08 * k, 0.09, -0.03),
+            0.07,
+            POLAR,
+        )));
     }
     out.push(fur(ball(Vec3::new(0.0, 0.4, -0.3), 0.08, POLAR)));
     let bob = 0.015 * m * (2.0 * TAU * pose.phase).cos().abs();
@@ -848,8 +852,13 @@ fn angel(pose: Pose) -> Vec<Instance> {
     ));
     eyes(head + Vec3::new(0.0, 0.0, 0.09), 0.07, 0.035, &mut out);
     out.push(
-        part(Shape::Torus, Vec3::Y * 0.92, Vec3::new(0.2, 0.15, 0.2), GOLD)
-            .with_material(Material::Glow),
+        part(
+            Shape::Torus,
+            Vec3::Y * 0.92,
+            Vec3::new(0.2, 0.15, 0.2),
+            GOLD,
+        )
+        .with_material(Material::Glow),
     );
     // Wings: spread wide and beating in the air, folded back on the
     // ground.

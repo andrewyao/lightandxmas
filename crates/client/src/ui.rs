@@ -393,10 +393,7 @@ mod tests {
         v.paused = true;
         assert_eq!(cover(&v), Some(Cover::Host));
         v.you = PlayerId(2);
-        assert_eq!(
-            cover(&v),
-            Some(Cover::Guest("Ada paused the game".into()))
-        );
+        assert_eq!(cover(&v), Some(Cover::Guest("Ada paused the game".into())));
     }
 
     #[test]
@@ -570,17 +567,26 @@ mod tests {
         let roster = [];
         let mut me = avatar(1, Role::Hider, Status::Active);
         me.costume = game::Costume::Angel;
-        let h = hud(&view(&roster, SEEKING, Some(me), Vec::new()), Camera::Follow);
+        let h = hud(
+            &view(&roster, SEEKING, Some(me), Vec::new()),
+            Camera::Follow,
+        );
         assert_eq!((h.role.as_str(), h.wings), ("Angel · flies", true));
         me.costume = game::Costume::Snowman;
-        let h = hud(&view(&roster, SEEKING, Some(me), Vec::new()), Camera::Follow);
+        let h = hud(
+            &view(&roster, SEEKING, Some(me), Vec::new()),
+            Camera::Follow,
+        );
         assert_eq!(
             (h.role.as_str(), h.wings),
             ("Snowman · runs fast, jumps low", false)
         );
         me.role = Role::Seeker;
         me.costume = game::Costume::Angel;
-        let h = hud(&view(&roster, SEEKING, Some(me), Vec::new()), Camera::Follow);
+        let h = hud(
+            &view(&roster, SEEKING, Some(me), Vec::new()),
+            Camera::Follow,
+        );
         assert!(!h.wings, "Santa flies his sleigh, not wings");
     }
 

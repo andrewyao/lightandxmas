@@ -590,6 +590,8 @@ fn a_round_with_two_santas_plays_to_its_end_and_a_bot_santa_tags() {
             .map(|a| a.id)
             .collect();
         assert_eq!(santas.len(), 2, "seed {seed}");
+        let houses = net.room.world().map(|w| w.houses.len());
+        assert_eq!(houses, Some(3), "seed {seed}: one more house than Santas");
         net.tick_until(20 * 150, |p| matches!(p, Phase::Results { .. }));
         let msgs = net.take(1);
         assert_eq!(round_ends(&msgs).len(), 1, "seed {seed}: one RoundEnd");
@@ -1707,8 +1709,11 @@ fn a_pause_holds_avatars_bots_catches_and_the_clock_and_acks_inputs() {
         .expect("a bot hider");
     let human_hider = ids.into_iter().find(|&id| id != santa);
     let target = human_hider.unwrap_or(hider);
-    round(&mut net).avatars.get_mut(&santa).expect("santa").driver =
-        Driver::Human(Inputs::default());
+    round(&mut net)
+        .avatars
+        .get_mut(&santa)
+        .expect("santa")
+        .driver = Driver::Human(Inputs::default());
     net.ticks(20);
 
     net.send(1, &ClientMsg::Pause(true));
@@ -1729,7 +1734,11 @@ fn a_pause_holds_avatars_bots_catches_and_the_clock_and_acks_inputs() {
         assert_eq!(last_snapshot(&net.take(conn)).1, Tick(tick), "acked");
     }
     assert_eq!(bodies(&net), held, "nobody moved, bots included");
-    assert_eq!(status(&net, target), Status::Active, "no catch while paused");
+    assert_eq!(
+        status(&net, target),
+        Status::Active,
+        "no catch while paused"
+    );
     assert_eq!(ticks_left(&net), left, "the clock stood still");
 
     net.send(1, &ClientMsg::Pause(false));

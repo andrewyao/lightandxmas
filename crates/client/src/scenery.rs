@@ -43,6 +43,7 @@ pub fn prop(p: &Prop, out: &mut Vec<Instance>, models: &mut Vec<Placed>) {
         game::Shape::Sphere => Shape::Sphere,
         game::Shape::Rounded => Shape::Rounded,
         game::Shape::Blob => Shape::Blob,
+        game::Shape::Prism => Shape::Prism,
         game::Shape::Fir => {
             models.push(fir(p));
             return;

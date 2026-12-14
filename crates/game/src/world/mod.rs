@@ -34,6 +34,10 @@ pub const MAX_SOLIDS: usize = 4096;
 pub const MAX_PROPS: usize = 8192;
 pub const MAX_SPAWNS: usize = 256;
 pub const MAX_PADS: usize = 64;
+pub const MAX_HOUSES: usize = 64;
+pub const MAX_GIFT_SPOTS: usize = 256;
+/// Gingerbread Houses in a world generated without a count.
+pub const DEFAULT_HOUSES: usize = 2;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shape {
@@ -51,6 +55,9 @@ pub enum Shape {
     /// The Christmas tree, its foot at the bottom of its size and its tip
     /// at the top, its boughs reaching out across the rest.
     Fir,
+    /// A wedge: flat across the bottom of its size, rising to a ridge
+    /// along Z at the top. A roof.
+    Prism,
 }
 
 /// What a surface is made of. The renderer draws each as a pattern over
@@ -131,6 +138,20 @@ pub struct Pad {
     pub boost: f32,
 }
 
+/// A Gingerbread House. A hider who brings a gift to its door unwraps it,
+/// and a new friend comes out.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct House {
+    /// The middle of its footprint.
+    pub center: Vec2,
+    /// On the floor just outside its door: deliveries are made here, and
+    /// new friends come out here.
+    pub door: Vec2,
+    /// The way out of the door, as a yaw (`geom::facing`).
+    #[serde(deserialize_with = "finite")]
+    pub facing: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct World {
     /// Avatars are kept inside this box.
@@ -140,6 +161,10 @@ pub struct World {
     /// Walkable, mutually reachable, and spread apart. Index 0 is the seeker's.
     pub spawns: Vec<Vec2>,
     pub pads: Vec<Pad>,
+    pub houses: Vec<House>,
+    /// Where glowing gifts lie on the floor when the round starts, and
+    /// where a new one appears after a delivery.
+    pub gift_spots: Vec<Vec3>,
 }
 
 impl World {
@@ -151,13 +176,22 @@ impl World {
             props: Vec::new(),
             spawns: Vec::new(),
             pads: Vec::new(),
+            houses: Vec::new(),
+            gift_spots: Vec::new(),
         }
     }
 
-    /// A house, deterministic in `seed`. Retries with `seed + 1` until
-    /// the walkable area is at least `MIN_CONNECTED` connected.
+    /// A house with `DEFAULT_HOUSES` Gingerbread Houses in it,
+    /// deterministic in `seed`.
     pub fn generate(seed: u64) -> World {
-        generate_counted(seed).0
+        World::with_houses(seed, DEFAULT_HOUSES)
+    }
+
+    /// A house with `houses` Gingerbread Houses in it, or as many as fit,
+    /// deterministic in `seed`. Retries with `seed + 1` until the walkable
+    /// area is at least `MIN_CONNECTED` connected.
+    pub fn with_houses(seed: u64, houses: usize) -> World {
+        generate_counted(seed, houses.min(MAX_HOUSES)).0
     }
 
     /// Distance from `from` along the segment to `to` where it first enters a
@@ -199,6 +233,8 @@ impl World {
             && self.props.len() <= MAX_PROPS
             && self.spawns.len() <= MAX_SPAWNS
             && self.pads.len() <= MAX_PADS
+            && self.houses.len() <= MAX_HOUSES
+            && self.gift_spots.len() <= MAX_GIFT_SPOTS
             && self
                 .solids
                 .iter()
@@ -212,6 +248,11 @@ impl World {
                 .pads
                 .iter()
                 .all(|p| near2(p.center) && size(p.radius) && near(p.y) && near(p.boost))
+            && self
+                .houses
+                .iter()
+                .all(|h| near2(h.center) && near2(h.door) && near(h.facing))
+            && self.gift_spots.iter().all(|&p| near3(p))
     }
 
     /// Whether a level ray at height `y` from `a` reaches `b`. Solids no
@@ -227,18 +268,20 @@ fn square() -> Aabb2 {
 }
 
 /// The world and how many seeds it tried.
-pub(crate) fn generate_counted(seed: u64) -> (World, u64) {
+pub(crate) fn generate_counted(seed: u64, houses: usize) -> (World, u64) {
     let mut best: Option<(f32, World)> = None;
     for attempt in 0..MAX_ATTEMPTS {
         let mut rng = Rng::new(seed.wrapping_add(attempt));
         let mut b = Builder::new(&mut rng);
-        house::build(&mut b);
+        house::build(&mut b, houses);
         let mut world = World {
             bounds: b.bounds,
             solids: b.solids,
             props: b.props,
             spawns: Vec::new(),
             pads: b.pads,
+            houses: b.houses,
+            gift_spots: b.gift_spots,
         };
         let grid = NavGrid::new(&world);
         let connected = grid.connectivity();
@@ -263,6 +306,8 @@ struct Builder<'a> {
     solids: Vec<Solid>,
     props: Vec<Prop>,
     pads: Vec<Pad>,
+    houses: Vec<House>,
+    gift_spots: Vec<Vec3>,
     /// Regions nothing may be placed in, such as doorways.
     keep_out: Vec<Aabb2>,
     /// `solids[..structure]` are walls. Furniture may sit flush against them.
@@ -277,6 +322,8 @@ impl<'a> Builder<'a> {
             solids: Vec::new(),
             props: Vec::new(),
             pads: Vec::new(),
+            houses: Vec::new(),
+            gift_spots: Vec::new(),
             keep_out: Vec::new(),
             structure: 0,
         }
@@ -318,7 +365,7 @@ impl<'a> Builder<'a> {
     fn platform(&mut self, shape: Shape, b: Aabb2, y0: f32, y1: f32, paint: Paint) {
         let c = b.center();
         let footprint = match shape {
-            Shape::Box | Shape::Rounded => Footprint::Aabb(b),
+            Shape::Box | Shape::Rounded | Shape::Prism => Footprint::Aabb(b),
             Shape::Cylinder | Shape::Cone | Shape::Sphere | Shape::Blob | Shape::Fir => {
                 Footprint::Circle {
                     center: c,
@@ -474,7 +521,7 @@ mod tests {
     fn the_house_is_deterministic_connected_and_spawnable_across_20_seeds() {
         let mut worst_attempts = 0;
         for seed in 0..20 {
-            let (world, attempts) = generate_counted(seed);
+            let (world, attempts) = generate_counted(seed, DEFAULT_HOUSES);
             worst_attempts = worst_attempts.max(attempts);
             assert!(attempts < MAX_ATTEMPTS, "seed {seed} never connected");
             assert_eq!(world, World::generate(seed), "seed {seed}");
@@ -499,6 +546,64 @@ mod tests {
             }
         }
         assert!(worst_attempts <= 4, "needed {worst_attempts} attempts");
+    }
+
+    #[test]
+    fn the_house_holds_the_gingerbread_houses_asked_for_with_doors_one_can_reach() {
+        for (seed, n) in [(0, 1), (1, 2), (2, 3), (3, 5), (4, 12)] {
+            let w = World::with_houses(seed, n);
+            assert_eq!(w.houses.len(), n, "seed {seed}");
+            let grid = NavGrid::new(&w);
+            for h in &w.houses {
+                assert!(h.center.length() > 15.0, "{seed}: clear of the tree");
+                assert!(
+                    grid.in_largest(h.door),
+                    "{seed}: door {:?} reachable",
+                    h.door
+                );
+                let out = crate::geom::facing(h.facing);
+                assert!(out.dot(-h.center) > 0.0, "{seed}: the door faces the tree");
+                assert!(
+                    w.solids
+                        .iter()
+                        .filter(|x| blocks(x, 0.0))
+                        .all(|x| x.shape.distance(h.door) > RADIUS),
+                    "{seed}: nothing stands on the doorstep"
+                );
+            }
+            assert!(w.within_limits());
+        }
+        assert_eq!(World::generate(7).houses.len(), DEFAULT_HOUSES);
+    }
+
+    #[test]
+    fn about_a_fifth_of_the_gift_boxes_glow_on_the_floor_where_one_can_reach() {
+        let (mut spots, mut boxes) = (0, 0);
+        for seed in 0..10 {
+            let w = World::generate(seed);
+            let grid = NavGrid::new(&w);
+            for g in &w.gift_spots {
+                assert_eq!(g.y, 0.0, "on the floor");
+                let at = Vec2::new(g.x, g.z);
+                assert!(
+                    grid.nearest_walkable(at)
+                        .is_some_and(|c| grid.in_largest(grid.center(c))),
+                    "{seed}: gift at {at:?} reachable"
+                );
+            }
+            spots += w.gift_spots.len();
+            boxes += w
+                .props
+                .iter()
+                .filter(|p| {
+                    let wrapped = house::WRAP.iter().any(|w| w.color == p.color);
+                    wrapped && p.shape == Shape::Rounded && p.center.y * 2.0 == p.size.y
+                })
+                .count();
+            assert!(!w.gift_spots.is_empty(), "{seed}: some gifts glow");
+        }
+        let share = spots as f32 / (spots + boxes) as f32;
+        assert!((0.1..0.3).contains(&share), "{spots} of {}", spots + boxes);
     }
 
     #[test]

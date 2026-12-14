@@ -61,6 +61,11 @@ pub fn santas(players: u8, difficulty: Difficulty) -> u8 {
     (players / players_per_santa(difficulty)).clamp(1, most)
 }
 
+/// Gingerbread Houses in a round with `santas` Santas: one more.
+pub fn houses(santas: u8) -> usize {
+    usize::from(santas) + 1
+}
+
 /// The lobby's balance runs from -`MAX_BALANCE` (favour the hiders) to
 /// `MAX_BALANCE` (favour the seekers) in steps of `BALANCE_STEP`.
 pub const MAX_BALANCE: i8 = 100;
@@ -303,8 +308,14 @@ mod tests {
         let (plain, plain_jump) = run_and_jump(Costume::Gingerbread, 20);
         let (bouncy, bouncy_jump) = run_and_jump(Costume::MarchingBand, 20);
         assert!((plain - HIDER_SPEED).abs() < 1e-3, "{plain}");
-        assert!((speedy - HIDER_SPEED * SPEEDY_SPEED).abs() < 1e-3, "{speedy}");
-        assert!((bouncy - HIDER_SPEED * BOUNCY_SPEED).abs() < 1e-3, "{bouncy}");
+        assert!(
+            (speedy - HIDER_SPEED * SPEEDY_SPEED).abs() < 1e-3,
+            "{speedy}"
+        );
+        assert!(
+            (bouncy - HIDER_SPEED * BOUNCY_SPEED).abs() < 1e-3,
+            "{bouncy}"
+        );
         assert!((speedy_jump - SPEEDY_JUMP).abs() < 0.05, "{speedy_jump}");
         assert!((plain_jump - JUMP_APEX).abs() < 0.05, "{plain_jump}");
         assert!((bouncy_jump - BOUNCY_JUMP).abs() < 0.05, "{bouncy_jump}");

@@ -575,10 +575,10 @@ impl Room {
             self.bots.push(id);
         }
         seated.extend(self.bots.iter().take(players.saturating_sub(seated.len())));
-        let world = World::generate(self.rng.next_u64());
+        let santas = rules::santas(self.config.players, self.config.difficulty);
+        let world = World::with_houses(self.rng.next_u64(), rules::houses(santas));
         let nav = NavGrid::new(&world);
 
-        let santas = rules::santas(self.config.players, self.config.difficulty);
         let places = seat(&seated, santas, &mut self.rng, &world);
         let mut avatars = BTreeMap::new();
         for &Place { id, role, pos } in &places {

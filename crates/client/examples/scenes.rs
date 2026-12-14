@@ -2,7 +2,7 @@
 //! afar, and through Santa's follow camera on the ground and aloft; his
 //! sleigh up close, landed and flying; and every hider costume in a row,
 //! one frozen, up close and from behind one of them; and frozen hiders
-//! hanging on the tree over its ring of pads.
+//! hanging on the tree over its ring of pads; and a Gingerbread House.
 //!
 //! cargo run -p client --example scenes -- [out-dir]
 
@@ -69,6 +69,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &format!("scene-house-{name}"),
             &view,
             &scene,
+        )?;
+    }
+    if let Some(h) = world.houses.first() {
+        let mut cam = OrbitCamera::new(Vec3::new(h.center.x, 2.5, h.center.y));
+        cam.yaw = h.facing + std::f32::consts::PI + 0.5;
+        cam.pitch = 0.25;
+        cam.distance = 14.0;
+        let houses = draw::scene(&world, &avatars, None, &gaits);
+        save(
+            &mut off,
+            &dir,
+            "scene-gingerbread",
+            &cam.view(aspect),
+            &houses,
         )?;
     }
     avatars[0].body.y = ALOFT;
