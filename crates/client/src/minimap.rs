@@ -1,5 +1,6 @@
 //! The HUD's minimap: who can catch you nearby, the teammates you could
-//! thaw, and the walls around you, turned with the camera.
+//! thaw, and the walls around you, turned with the camera. A seeker also
+//! gets hints at where the hiders are, sharper as the round runs out.
 //!
 //! Most of it is in local metres: you stand at the origin, the camera looks
 //! up the screen (-y), and strafe-right is +x. Values are rounded to 0.1 m so
@@ -10,7 +11,7 @@
 use std::fmt::Write;
 
 use game::geom::{facing, right};
-use game::{Aabb2, AvatarView, Footprint, Phase, Role, Vec2, ViewState};
+use game::{Aabb2, AvatarView, Footprint, Phase, Role, Status, Vec2, ViewState};
 use serde::Serialize;
 
 /// How far the map reaches, in metres: close enough that walls and
@@ -39,6 +40,60 @@ pub struct Minimap {
     pub land: [[f32; 2]; 4],
     /// Degrees clockwise from screen-up to world north, the +Z axis.
     pub north: f32,
+    /// A seeker's hints at the hiders still free; empty for a hider.
+    pub hints: Vec<Hint>,
+}
+
+/// Where a free hider is, as far as a seeker may know it.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize)]
+pub enum Hint {
+    /// Roughly this way, in degrees clockwise from screen-up. `strength`
+    /// runs from 0, a faint guess, to 1, nearly true.
+    Arrow { bearing: f32, strength: f32 },
+    /// Exactly here, in local metres, pulled in to the rim when out of range.
+    Dot { x: f32, y: f32 },
+}
+
+/// In the round's last seconds a seeker sees every free hider exactly.
+pub const EXACT_SECS: f32 = 30.0;
+/// The share of the seeking time before that with no hint at all.
+const QUIET: f32 = 0.2;
+/// How far off a faint arrow may point, in degrees.
+const MAX_ERROR: f32 = 75.0;
+
+/// How much a seeker knows, `seconds_left` into a seek of `seek_secs`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Sense {
+    Nothing,
+    /// The arrows' strength, in (0, 1].
+    Rough(f32),
+    Exact,
+}
+
+fn sense(seek_secs: f32, seconds_left: f32) -> Sense {
+    if seconds_left <= EXACT_SECS {
+        return Sense::Exact;
+    }
+    let span = seek_secs - EXACT_SECS;
+    if span <= 0.0 {
+        return Sense::Exact;
+    }
+    let ran = (1.0 - (seconds_left - EXACT_SECS) / span).clamp(0.0, 1.0);
+    if ran <= QUIET {
+        Sense::Nothing
+    } else {
+        Sense::Rough((ran - QUIET) / (1.0 - QUIET))
+    }
+}
+
+/// A steady number in [-1, 1] for this hider in this round, so its arrow's
+/// error holds still rather than flickering, and differs between hiders.
+fn wobble(seed: u64, id: u32) -> f32 {
+    let mut h = seed ^ (u64::from(id).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    h ^= h >> 33;
+    (h >> 40) as f32 / (1u64 << 23) as f32 - 1.0
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Serialize)]
@@ -78,8 +133,8 @@ fn bearing(p: [f32; 2]) -> f32 {
     p[0].atan2(-p[1]).to_degrees().rem_euclid(360.0).round() % 360.0
 }
 
-/// Whether `o` can catch `me`: a seeker, to a hider. A seeker may not
-/// learn where the hiders are.
+/// Whether `o` can catch `me`: a seeker, to a hider. A seeker learns where
+/// the hiders are only through the map's `hints`.
 pub fn threatens(me: &AvatarView, o: &AvatarView) -> bool {
     me.role == Role::Hider && o.role == Role::Seeker
 }
@@ -153,6 +208,40 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
         })
         .collect();
 
+    let hints = if me.role == Role::Seeker && matches!(view.phase, Phase::Seeking { .. }) {
+        let sense = sense(f32::from(view.config.seek_secs), view.seconds_left);
+        let seed = view.config.seed.unwrap_or(0);
+        view.others
+            .iter()
+            .filter(|o| o.role == Role::Hider && o.status == Status::Active)
+            .filter_map(|o| {
+                let at = local(o.body.pos);
+                match sense {
+                    Sense::Nothing => None,
+                    Sense::Rough(strength) => {
+                        let off = wobble(seed, o.id.0) * MAX_ERROR * (1.0 - strength);
+                        let bearing = (bearing(at) + off).rem_euclid(360.0).round() % 360.0;
+                        Some(Hint::Arrow {
+                            bearing,
+                            strength: round(strength),
+                        })
+                    }
+                    Sense::Exact => {
+                        let d = (at[0] * at[0] + at[1] * at[1]).sqrt();
+                        let edge = reach * (DISC - 2.0) / DISC;
+                        let k = if d > edge { edge / d } else { 1.0 };
+                        Some(Hint::Dot {
+                            x: round(at[0] * k),
+                            y: round(at[1] * k),
+                        })
+                    }
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let k = DISC / reach.max(1.0);
     let [a, c, b, d] = [k * side.x, k * side.y, -k * ahead.x, -k * ahead.y];
     let at = me.body.pos;
@@ -177,6 +266,7 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
         frame,
         land,
         north: bearing([side.y, -ahead.y]),
+        hints,
     })
 }
 
@@ -263,6 +353,15 @@ pub fn people(map: &Minimap) -> String {
             r##"<circle class="threat" cx="{x}" cy="{y}" r="1.9" fill="#ff3b2f" stroke="#2a0805" stroke-width="0.4"/>"##
         );
     }
+    for h in &map.hints {
+        if let Hint::Dot { x, y } = *h {
+            let (x, y) = (round(x * k), round(y * k));
+            let _ = write!(
+                s,
+                r##"<circle class="hider" cx="{x}" cy="{y}" r="1.9" fill="#ff3b2f" stroke="#2a0805" stroke-width="0.4"/>"##
+            );
+        }
+    }
     s
 }
 
@@ -279,6 +378,20 @@ pub fn rim(map: &Minimap) -> String {
         s,
         r##"<text class="north" x="{nx}" y="{ny}" font-size="5" font-weight="700" fill="#f3efe6" text-anchor="middle" dominant-baseline="central">N</text>"##
     );
+    for h in &map.hints {
+        if let Hint::Arrow { bearing, strength } = *h {
+            // A wedge just inside the rim, pointing out: fainter and blunter
+            // while the guess is rough.
+            let tip = -(r - 1.0);
+            let base = round(-(r - 4.5 - 2.0 * strength));
+            let half = round(2.6 - 1.2 * strength);
+            let opacity = round(0.35 + 0.6 * strength);
+            let _ = write!(
+                s,
+                r##"<polygon class="hint" points="0,{tip} {half},{base} -{half},{base}" transform="rotate({bearing})" fill="#ffb347" fill-opacity="{opacity}"/>"##
+            );
+        }
+    }
     s
 }
 
@@ -406,6 +519,91 @@ mod tests {
         ];
         let map = build(&view(&world, seeker, others), YAW).unwrap();
         assert_eq!(map.blips, []);
+    }
+
+    /// A seeker's hints `left` seconds before the end of a 180 s seek.
+    fn hints(others: Vec<AvatarView>, left: f32) -> Vec<Hint> {
+        let world = World::open();
+        let seeker = avatar(1, Role::Seeker, Status::Active, ME);
+        let mut v = view(&world, seeker, others);
+        v.seconds_left = left;
+        build(&v, YAW).unwrap().hints
+    }
+
+    fn ahead_hider() -> Vec<AvatarView> {
+        vec![avatar(
+            2,
+            Role::Hider,
+            Status::Active,
+            at(facing(YAW), 20.0),
+        )]
+    }
+
+    #[test]
+    fn a_seeker_gets_no_hint_early_on() {
+        assert_eq!(hints(ahead_hider(), 179.0), []);
+        assert_eq!(hints(ahead_hider(), 160.0), []);
+    }
+
+    #[test]
+    fn the_arrows_sharpen_as_the_round_runs() {
+        // Errors from screen-up, the hider's true bearing, for many hiders.
+        let errors = |left: f32| -> Vec<(f32, f32)> {
+            (2..40)
+                .flat_map(|id| {
+                    let h = avatar(id, Role::Hider, Status::Active, at(facing(YAW), 20.0));
+                    hints(vec![h], left)
+                })
+                .map(|h| match h {
+                    Hint::Arrow { bearing, strength } => {
+                        let e = if bearing > 180.0 {
+                            360.0 - bearing
+                        } else {
+                            bearing
+                        };
+                        (e, strength)
+                    }
+                    Hint::Dot { .. } => panic!("an arrow before the last 30 s"),
+                })
+                .collect()
+        };
+        let (early, late) = (errors(110.0), errors(35.0));
+        assert_eq!(early.len(), 38);
+        let worst = |v: &[(f32, f32)]| v.iter().map(|e| e.0).fold(0.0, f32::max);
+        assert!(worst(&early) > 10.0, "early arrows are rough: {early:?}");
+        assert!(worst(&early) <= MAX_ERROR + 0.5);
+        assert!(worst(&late) < 5.0, "late arrows nearly true: {late:?}");
+        assert!(early[0].1 < late[0].1, "and stronger");
+        assert_eq!(errors(110.0), early, "an arrow holds still");
+    }
+
+    #[test]
+    fn the_last_30_seconds_show_every_free_hider_exactly() {
+        let others = vec![
+            avatar(2, Role::Hider, Status::Active, at(facing(YAW), 10.0)),
+            avatar(3, Role::Hider, Status::Active, at(right(YAW), RANGE * 3.0)),
+            avatar(4, Role::Hider, Status::Frozen, at(right(YAW), 5.0)),
+        ];
+        let got = hints(others, EXACT_SECS);
+        assert_eq!(got.len(), 2, "not the frozen one: {got:?}");
+        let Hint::Dot { x, y } = got[0] else {
+            panic!("{got:?}")
+        };
+        assert!(near(x, 0.0) && near(y, -10.0), "{x} {y}");
+        let Hint::Dot { x, y } = got[1] else {
+            panic!("{got:?}")
+        };
+        assert!(
+            x > RANGE * 0.9 && x < RANGE && near(y, 0.0),
+            "pinned to the rim: {x} {y}"
+        );
+    }
+
+    #[test]
+    fn a_hider_gets_no_hints() {
+        let world = World::open();
+        let map = build(&view(&world, hider(), ahead_hider()), YAW).unwrap();
+        assert_eq!(map.hints, []);
     }
 
     #[test]
@@ -576,6 +774,13 @@ mod tests {
             ],
             land: [[-36.0, -36.0], [36.0, -36.0], [36.0, 36.0], [-36.0, 36.0]],
             north: 90.0,
+            hints: vec![
+                Hint::Arrow {
+                    bearing: 45.0,
+                    strength: 0.5,
+                },
+                Hint::Dot { x: 2.0, y: 3.0 },
+            ],
         };
         let s = svg(&map);
         assert_eq!(s.matches(r#"class="threat""#).count(), 2);
@@ -586,6 +791,9 @@ mod tests {
         );
         assert_eq!(s.matches(r#"class="ally""#).count(), 1);
         assert_eq!(s.matches(r#"class="wall""#).count(), 2);
+        assert_eq!(s.matches(r#"class="hint""#).count(), 1);
+        assert!(s.contains(r#"transform="rotate(45)""#), "{s}");
+        assert!(s.contains(r#"class="hider" cx="2" cy="3""#), "{s}");
         assert!(
             s.contains(r#"x="31" y="0""#),
             "N sits on the right rim: {s}"
