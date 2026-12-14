@@ -1,7 +1,7 @@
 //! What the chrome shows, as plain values derived from a `ViewState`: the
 //! screen, the camera mode, the HUD, and the lobby rules.
 
-use game::rules::{MAX_EASE, MAX_PLAYERS, MIN_PLAYERS, players_per_santa, santas};
+use game::rules::{Knob, MAX_EASE, MAX_PLAYERS, MIN_PLAYERS, players_per_santa, santas};
 use game::{
     Control, Difficulty, Link, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Status,
     ViewState,
@@ -200,36 +200,20 @@ pub fn skill_name(skill: Difficulty) -> &'static str {
     }
 }
 
-/// What `skill` means, for the lobby: the Santa ratio, then how bots play.
-pub fn skill_note(skill: Difficulty) -> String {
-    let bots = match skill {
-        Difficulty::Easy => "bots see less and react late.",
-        Difficulty::Medium => "bots search at random and forget whoever slips out of sight.",
-        Difficulty::Hard => {
-            "bots chase where you were headed, search where you'd hide, and hide out of sight."
-        }
+/// What `config.difficulty` means, in one line: how bots play, and the
+/// Santas it draws from `config.players`.
+pub fn skill_note(config: LobbyConfig) -> String {
+    let bots = match config.difficulty {
+        Difficulty::Easy => "Bots play gently",
+        Difficulty::Medium => "Bots play smart",
+        Difficulty::Hard => "Bots play their best",
     };
-    format!(
-        "1 Santa for every {} players · {bots}",
-        players_per_santa(skill)
-    )
-}
-
-/// The round the host's settings make, e.g. "10 players · 3 Santas".
-pub fn split(config: LobbyConfig) -> String {
     let n = santas(config.players, config.difficulty);
     let s = if n == 1 { "" } else { "s" };
-    format!("{} players · {n} Santa{s}", config.players)
-}
-
-/// The roster's heading: humans here out of the round's players.
-pub fn roster_heading(humans: u8, players: u8) -> String {
-    let fill = if humans < players {
-        " (bots fill the rest)"
-    } else {
-        ""
-    };
-    format!("Players · {humans} of {players}{fill}")
+    format!(
+        "{bots} · {n} Santa{s}, 1 per {} players",
+        players_per_santa(config.difficulty)
+    )
 }
 
 /// "Starting in 3…" while the room counts down to the round.
@@ -318,6 +302,64 @@ pub fn ease_of(value: f64) -> u8 {
 pub fn eased(config: LobbyConfig, value: f64) -> LobbyConfig {
     LobbyConfig {
         ease: ease_of(value),
+        ..config
+    }
+}
+
+pub fn knob_name(knob: Knob) -> &'static str {
+    match knob {
+        Knob::HiderSpeed => "Hider speed",
+        Knob::HiderJump => "Jump height",
+        Knob::GiftWeight => "Gift weight",
+        Knob::Unwrap => "Unwrap time",
+        Knob::Houses => "Gingerbread Houses",
+        Knob::Reach => "Santa's reach",
+    }
+}
+
+/// Where `knob`'s slider sits: its pin, or else the ease it follows.
+pub fn knob_ease(config: LobbyConfig, knob: Knob) -> u8 {
+    config.pins.get(knob).unwrap_or(config.ease)
+}
+
+/// The number `knob` plays at in `config`'s round. An unpinned knob strays
+/// a little at random at Start, so its number is marked "≈".
+pub fn knob_value(config: LobbyConfig, knob: Knob) -> String {
+    let v = knob.at(
+        knob_ease(config, knob),
+        santas(config.players, config.difficulty),
+    );
+    let text = match knob {
+        Knob::HiderSpeed => format!("{v:.1} u/s"),
+        Knob::HiderJump => format!("×{v:.2}"),
+        Knob::GiftWeight => match ((1.0 - v) * 100.0).round() as u8 {
+            0 => "full speed".into(),
+            slow => format!("−{slow}% speed"),
+        },
+        // `Tuning::at` plays whole seconds.
+        Knob::Unwrap => format!("{} s", v.round()),
+        Knob::Houses if v == 1.0 => "1 house".into(),
+        Knob::Houses => format!("{v} houses"),
+        Knob::Reach => format!("{v:.1} u"),
+    };
+    match config.pins.get(knob) {
+        Some(_) => text,
+        None => format!("≈ {text}"),
+    }
+}
+
+/// `config` with `knob` pinned at the slider's `value`.
+pub fn pinned(config: LobbyConfig, knob: Knob, value: f64) -> LobbyConfig {
+    LobbyConfig {
+        pins: config.pins.with(knob, Some(ease_of(value))),
+        ..config
+    }
+}
+
+/// `config` with `knob` following the ease again.
+pub fn unpinned(config: LobbyConfig, knob: Knob) -> LobbyConfig {
+    LobbyConfig {
+        pins: config.pins.with(knob, None),
         ..config
     }
 }
@@ -465,31 +507,82 @@ mod tests {
     }
 
     #[test]
-    fn each_bot_skill_has_its_own_name_and_note() {
+    fn each_bot_skill_has_its_own_name_and_a_one_line_note_with_its_santas() {
         let names: std::collections::BTreeSet<_> =
             Difficulty::ALL.into_iter().map(skill_name).collect();
-        let notes: std::collections::BTreeSet<_> =
-            Difficulty::ALL.into_iter().map(skill_note).collect();
         assert_eq!(names.len(), Difficulty::ALL.len());
-        assert_eq!(notes.len(), Difficulty::ALL.len());
-        assert!(skill_note(Difficulty::Easy).starts_with("1 Santa for every 3 players · "));
-        assert!(skill_note(Difficulty::Hard).starts_with("1 Santa for every 5 players · "));
-    }
-
-    #[test]
-    fn the_host_sees_the_split_and_everyone_the_roster_heading() {
         let c = |players, difficulty| LobbyConfig {
             players,
             difficulty,
             ..LobbyConfig::default()
         };
-        assert_eq!(split(c(10, Difficulty::Easy)), "10 players · 3 Santas");
-        assert_eq!(split(c(4, Difficulty::Medium)), "4 players · 1 Santa");
         assert_eq!(
-            roster_heading(3, 10),
-            "Players · 3 of 10 (bots fill the rest)"
+            skill_note(c(10, Difficulty::Easy)),
+            "Bots play gently · 3 Santas, 1 per 3 players"
         );
-        assert_eq!(roster_heading(2, 2), "Players · 2 of 2");
+        assert_eq!(
+            skill_note(c(4, Difficulty::Medium)),
+            "Bots play smart · 1 Santa, 1 per 4 players"
+        );
+        assert_eq!(
+            skill_note(c(10, Difficulty::Hard)),
+            "Bots play their best · 2 Santas, 1 per 5 players"
+        );
+    }
+
+    #[test]
+    fn an_unpinned_knob_follows_the_ease_roughly_and_a_pinned_one_holds_exactly() {
+        let c = LobbyConfig {
+            players: 6,
+            difficulty: Difficulty::Easy,
+            ease: 0,
+            ..LobbyConfig::default()
+        };
+        let names: std::collections::BTreeSet<_> = Knob::ALL.into_iter().map(knob_name).collect();
+        assert_eq!(names.len(), Knob::ALL.len());
+        let values = |c| Knob::ALL.map(|k| knob_value(c, k));
+        assert_eq!(
+            values(c),
+            [
+                "≈ 3.2 u/s",
+                "≈ ×0.75",
+                "≈ −50% speed",
+                "≈ 12 s",
+                "≈ 1 house",
+                "≈ 2.5 u"
+            ]
+        );
+        let easy = LobbyConfig {
+            ease: MAX_EASE,
+            ..c
+        };
+        assert_eq!(
+            values(easy),
+            [
+                "≈ 4.8 u/s",
+                "≈ ×1.25",
+                "≈ full speed",
+                "≈ 3 s",
+                "≈ 3 houses",
+                "≈ 1.5 u"
+            ]
+        );
+
+        let held = pinned(c, Knob::Houses, 100.4);
+        assert_eq!(knob_ease(held, Knob::Houses), MAX_EASE);
+        assert_eq!(knob_value(held, Knob::Houses), "3 houses");
+        assert_eq!(knob_ease(held, Knob::Reach), 0, "the others still follow");
+        let moved = eased(held, 50.0);
+        assert_eq!(
+            knob_value(moved, Knob::Houses),
+            "3 houses",
+            "a pin ignores the ease"
+        );
+        assert_eq!(knob_ease(moved, Knob::Reach), 50);
+        assert_eq!(knob_value(moved, Knob::Unwrap), "≈ 8 s");
+        let freed = unpinned(moved, Knob::Houses);
+        assert_eq!(knob_ease(freed, Knob::Houses), 50);
+        assert_eq!(knob_value(freed, Knob::Houses), "≈ 2 houses");
     }
 
     #[test]
@@ -684,7 +777,11 @@ mod tests {
         assert_eq!(eased(c, 32.4).ease, 32);
         assert_eq!(eased(c, 400.0).ease, MAX_EASE);
         assert_eq!(eased(c, -1e9).ease, 0);
-        assert_eq!(eased(c, f64::NAN).ease, MAX_EASE / 2, "a junk value is even");
+        assert_eq!(
+            eased(c, f64::NAN).ease,
+            MAX_EASE / 2,
+            "a junk value is even"
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ use client::rooms;
 use client::touch::Rocker;
 use client::ui::{self, Camera, Cover, Screen};
 use game::rooms::Listing;
+use game::rules::{Knob, MAX_EASE};
 use game::{Difficulty, LobbyConfig};
 use leptos::ev;
 use leptos::html;
@@ -528,14 +529,11 @@ fn RoomView(entry: Entry) -> impl IntoView {
 
 #[component]
 fn PlayersStepper(config: Signal<LobbyConfig>, send: Callback<LobbyConfig>) -> impl IntoView {
-    let (label, testid) = ("Players", "players");
-    let value = move || config.get().players;
     let step = move |up: bool| ui::players_stepped(config.get(), up);
     view! {
         <div class="stepper">
-            <span class="label">{label}</span>
             <button
-                aria-label=format!("Decrease {label}") data-testid=format!("{testid}-minus")
+                aria-label="Decrease Players" data-testid="players-minus"
                 disabled=move || step(false).is_none()
                 on:click=move |_| {
                     if let Some(c) = step(false) {
@@ -545,9 +543,9 @@ fn PlayersStepper(config: Signal<LobbyConfig>, send: Callback<LobbyConfig>) -> i
             >
                 "−"
             </button>
-            <output data-testid=testid>{value}</output>
+            <output data-testid="players">{move || config.get().players}</output>
             <button
-                aria-label=format!("Increase {label}") data-testid=format!("{testid}-plus")
+                aria-label="Increase Players" data-testid="players-plus"
                 disabled=move || step(true).is_none()
                 on:click=move |_| {
                     if let Some(c) = step(true) {
@@ -558,6 +556,33 @@ fn PlayersStepper(config: Signal<LobbyConfig>, send: Callback<LobbyConfig>) -> i
                 "+"
             </button>
         </div>
+    }
+}
+
+/// A slider from "Easy for Santa" (0) to "Easy for Hiders" (`MAX_EASE`).
+#[component]
+fn EaseSlider(
+    #[prop(into)] value: Signal<u8>,
+    #[prop(into)] testid: String,
+    #[prop(into)] label: String,
+    on_input: Callback<f64>,
+) -> impl IntoView {
+    view! {
+        <input
+            type="range"
+            class="ease-track"
+            min="0"
+            max=MAX_EASE.to_string()
+            step="1"
+            aria-label=label
+            data-testid=testid
+            prop:value=move || value.get().to_string()
+            on:input=move |e| {
+                if let Ok(v) = event_target_value(&e).parse::<f64>() {
+                    on_input.run(v);
+                }
+            }
+        />
     }
 }
 
@@ -585,12 +610,71 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
         .and_then(|w| w.location().href().ok())
         .unwrap_or_default();
 
+    let players = move || {
+        view! {
+            <div class="players-head" data-testid="roster-heading">
+                <span class="label">
+                    "Players"
+                    <Show when=move || {
+                        ui.lobby.get().is_some_and(|l| l.humans < config.get().players)
+                    }>
+                        <small class="hint-text">" (Bots fill the rest)"</small>
+                    </Show>
+                </span>
+                {move || {
+                    if is_host() && !ui.benched.get() {
+                        view! { <PlayersStepper config send/> }.into_any()
+                    } else {
+                        view! { <output class="count">{move || config.get().players}</output> }
+                            .into_any()
+                    }
+                }}
+            </div>
+            <ul class="roster" data-testid="roster">
+                {move || {
+                    ui.lobby
+                        .get()
+                        .map(|l| l.roster)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|line| view! { <li>{line}</li> })
+                        .collect_view()
+                }}
+            </ul>
+        }
+    };
+    let knob_row = move |k: Knob| {
+        let pin = move || config.get().pins.get(k);
+        view! {
+            <div class="knob" class:loose=move || pin().is_none() data-testid=format!("knob-{}", k as u8)>
+                <div class="knob-head">
+                    <span class="label">{ui::knob_name(k)}</span>
+                    <output>{move || ui::knob_value(config.get(), k)}</output>
+                    <button
+                        class="reset"
+                        title="Follow the main slider again"
+                        aria-label=format!("Reset {}", ui::knob_name(k))
+                        disabled=move || pin().is_none()
+                        on:click=move |_| send.run(ui::unpinned(config.get(), k))
+                    >
+                        "↺"
+                    </button>
+                </div>
+                <EaseSlider
+                    value=Signal::derive(move || ui::knob_ease(config.get(), k))
+                    testid=format!("knob-{}-ease", k as u8)
+                    label=ui::knob_name(k)
+                    on_input=Callback::new(move |v| send.run(ui::pinned(config.get(), k, v)))
+                />
+            </div>
+        }
+    };
     let host_controls = move || {
         view! {
-            <fieldset class="controls" data-testid="host-controls" disabled=move || countdown().is_some()>
-                <PlayersStepper config send/>
+            <div class="host" data-testid="host-controls">
+            <section class="block">
+                <span class="label">"Difficulty"</span>
                 <div class="row difficulty">
-                    <span class="label">"Difficulty"</span>
                     {Difficulty::ALL
                         .into_iter()
                         .map(|k| {
@@ -598,7 +682,6 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                                 <button
                                     aria-pressed=move || (config.get().difficulty == k).to_string() class:on=move || config.get().difficulty == k
                                     data-testid=format!("skill-{}", ui::skill_name(k).to_lowercase())
-                                    title=ui::skill_note(k)
                                     on:click=move |_| {
                                         send.run(LobbyConfig { difficulty: k, ..config.get() })
                                     }
@@ -610,26 +693,25 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         .collect_view()}
                 </div>
                 <p class="note" data-testid="skill-note">
-                    {move || ui::skill_note(config.get().difficulty)}
+                    {move || ui::skill_note(config.get())}
                 </p>
-                <p class="split" data-testid="split">{move || ui::split(config.get())}</p>
-                <label class="row ease">
-                    <span class="label">"Easy for Santa ← → Easy for Hiders"</span>
-                    <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="1"
-                        data-testid="ease"
-                        prop:value=move || config.get().ease.to_string()
-                        on:input=move |e| {
-                            if let Ok(v) = event_target_value(&e).parse::<f64>() {
-                                send.run(ui::eased(config.get(), v));
-                            }
-                        }
-                    />
-                </label>
-                <details><summary>"Advanced"</summary>
+            </section>
+            <section class="block ease">
+                <div class="ends" aria-hidden="true">
+                    <span class="santa">"Easy for Santa"</span>
+                    <span class="hiders">"Easy for Hiders"</span>
+                </div>
+                <EaseSlider
+                    value=Signal::derive(move || config.get().ease)
+                    testid="ease"
+                    label="Easy for Santa to easy for hiders"
+                    on_input=Callback::new(move |v| send.run(ui::eased(config.get(), v)))
+                />
+            </section>
+            <details class="advanced"><summary>"Advanced"</summary>
+                <p class="note">"Each follows the slider above, give or take a little at random. Move one to set it exactly."</p>
+                {Knob::ALL.into_iter().map(knob_row).collect_view()}
+                <div class="fields">
                     <label class="row">
                         <span class="label">"Seed"</span>
                         <input
@@ -671,8 +753,9 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                             }
                         />
                     </label>
-                </details>
-            </fieldset>
+                </div>
+            </details>
+            </div>
         }
     };
     let start = move || {
@@ -706,27 +789,15 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     };
 
     view! {
-        <section class="card lobby" data-testid="lobby">
+        <section class="card lobby room" data-testid="lobby">
             <p class="eyebrow">{move || if is_host() { "Host a game" } else { "Game lobby" }}</p>
             <h1>{rooms::title(&room)}</h1>
-            <Show when=move || is_host() && !ui.benched.get()>
-                {host_controls}
-            </Show>
-            <h2 data-testid="roster-heading">
-                {move || ui.lobby.get().map(|l| ui::roster_heading(l.humans, config.get().players))}
-            </h2>
-
-            <ul class="roster" data-testid="roster">
-                {move || {
-                    ui.lobby
-                        .get()
-                        .map(|l| l.roster)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|line| view! { <li>{line}</li> })
-                        .collect_view()
-                }}
-            </ul>
+            <fieldset class="controls" disabled=move || countdown().is_some()>
+                <section class="block">{players}</section>
+                <Show when=move || is_host() && !ui.benched.get()>
+                    {host_controls}
+                </Show>
+            </fieldset>
             <p class="countdown" data-testid="countdown">{countdown}</p>
             {move || {
                 if ui.benched.get() {
