@@ -1,8 +1,9 @@
 //! The game's numbers, and who may move and catch.
 
+use crate::costume::{Build, Costume};
 use crate::geom::{Vec2, Vec3, facing};
-use crate::model::{Body, Difficulty, Input, Phase, Role, Status};
-use crate::physics::{self, Stride};
+use crate::model::{AvatarState, Body, Difficulty, Input, Phase, Role, Status};
+use crate::physics::{self, Flight, JUMP_APEX, Stride};
 use crate::world::{World, tree_slot};
 
 pub const TICK_HZ: u32 = 20;
@@ -116,36 +117,54 @@ pub fn secs(s: u32) -> u32 {
     s * TICK_HZ
 }
 
-/// The speed an avatar moves at in `phase` under `tuning`, or `None`
-/// while it is held still: frozen, or a seeker while the hiders hide.
-pub fn mobility(phase: Phase, role: Role, status: Status, tuning: Tuning) -> Option<Stride> {
-    let moving = status == Status::Active
+/// What each build does to the hider speed, and how high it jumps.
+/// Retune the characters here.
+pub const SPEEDY_SPEED: f32 = 1.3;
+pub const SPEEDY_JUMP: f32 = 0.55;
+pub const BOUNCY_SPEED: f32 = 0.8;
+pub const BOUNCY_JUMP: f32 = 1.9;
+/// An angel rises, glides, and dives at this share of Santa's speeds.
+pub const WINGED_LIFT: f32 = 0.6;
+
+/// How a hider in `costume` moves when hiders run at `speed`.
+pub fn stride(costume: Costume, speed: f32) -> Stride {
+    match costume.build() {
+        Build::Plain => Stride::hop(speed, JUMP_APEX),
+        Build::Speedy => Stride::hop(speed * SPEEDY_SPEED, SPEEDY_JUMP),
+        Build::Bouncy => Stride::hop(speed * BOUNCY_SPEED, BOUNCY_JUMP),
+        Build::Winged => Stride::wings(speed, Flight::SLEIGH.scaled(WINGED_LIFT)),
+    }
+}
+
+/// How `a` moves in `phase` under `tuning`, or `None` while it is held
+/// still: frozen, or a seeker while the hiders hide. Santa flies his
+/// sleigh; a hider moves as its costume does.
+pub fn mobility(phase: Phase, a: &AvatarState, tuning: Tuning) -> Option<Stride> {
+    let moving = a.status == Status::Active
         && matches!(
-            (phase, role),
+            (phase, a.role),
             (Phase::Hiding { .. }, Role::Hider) | (Phase::Seeking { .. }, _)
         );
-    let speed = tuning.speed(role);
-    moving.then_some(match role {
+    let speed = tuning.speed(a.role);
+    moving.then(|| match a.role {
         Role::Seeker => Stride::fly(speed),
-        Role::Hider => Stride::walk(speed),
+        Role::Hider => stride(a.costume, speed),
     })
 }
 
-/// `body` one step on under `input`: moving as `mobility` allows, held in
-/// place while frozen on the tree, or else only falling.
+/// `a`'s body one step on under `input`: moving as `mobility` allows,
+/// held in place while frozen on the tree, or else only falling.
 pub fn advance(
     phase: Phase,
-    role: Role,
-    status: Status,
+    a: &AvatarState,
     tuning: Tuning,
-    body: Body,
     input: &Input,
     world: &World,
 ) -> Body {
-    match mobility(phase, role, status, tuning) {
-        Some(stride) => physics::step(body, input, stride, world),
-        None if status == Status::Frozen => body,
-        None => physics::fall(body, world),
+    match mobility(phase, a, tuning) {
+        Some(stride) => physics::step(a.body, input, stride, world),
+        None if a.status == Status::Frozen => a.body,
+        None => physics::fall(a.body, world),
     }
 }
 
@@ -208,26 +227,120 @@ mod tests {
     use crate::geom::Vec2;
     use crate::model::Tick;
 
+    use crate::model::PlayerId;
+
+    fn avatar(role: Role, status: Status, costume: Costume) -> AvatarState {
+        AvatarState {
+            id: PlayerId(1),
+            body: Body::default(),
+            role,
+            status,
+            costume,
+        }
+    }
+
+    fn plain(role: Role, status: Status) -> AvatarState {
+        avatar(role, status, Costume::Gingerbread)
+    }
+
     #[test]
     fn only_an_active_avatar_moves_the_seeker_waits_out_the_hide_and_flies() {
         let seek = Phase::Seeking { until: Tick(9) };
         let hide = Phase::Hiding { until: Tick(9) };
         let t = Tuning::default();
+        let (hider, seeker) = (Role::Hider, Role::Seeker);
+        let (active, frozen) = (Status::Active, Status::Frozen);
+        let walk = Some(Stride::walk(HIDER_SPEED));
+        assert_eq!(mobility(seek, &plain(hider, active), t), walk);
+        assert_eq!(mobility(seek, &plain(hider, frozen), t), None);
         assert_eq!(
-            mobility(seek, Role::Hider, Status::Active, t),
-            Some(Stride::walk(HIDER_SPEED))
-        );
-        assert_eq!(mobility(seek, Role::Hider, Status::Frozen, t), None);
-        assert_eq!(
-            mobility(seek, Role::Seeker, Status::Active, t),
+            mobility(seek, &plain(seeker, active), t),
             Some(Stride::fly(SEEKER_SPEED))
         );
+        let angel_santa = avatar(seeker, active, Costume::Angel);
         assert_eq!(
-            mobility(hide, Role::Hider, Status::Active, t),
-            Some(Stride::walk(HIDER_SPEED))
+            mobility(seek, &angel_santa, t),
+            Some(Stride::fly(SEEKER_SPEED)),
+            "a seeker is Santa whatever it wears"
         );
-        assert_eq!(mobility(hide, Role::Seeker, Status::Active, t), None);
-        assert_eq!(mobility(Phase::Lobby, Role::Hider, Status::Active, t), None);
+        assert_eq!(mobility(hide, &plain(hider, active), t), walk);
+        assert_eq!(mobility(hide, &plain(seeker, active), t), None);
+        assert_eq!(mobility(Phase::Lobby, &plain(hider, active), t), None);
+    }
+
+    /// Where `costume` ends after `ticks` of running ahead from the
+    /// origin, and the highest its feet got jumping from standing.
+    fn run_and_jump(costume: Costume, ticks: usize) -> (f32, f32) {
+        let world = World::open();
+        let seek = Phase::Seeking { until: Tick(999) };
+        let t = Tuning::default();
+        let mut a = avatar(Role::Hider, Status::Active, costume);
+        let run = Input {
+            mv: Vec2::new(1.0, 0.0),
+            ..Input::default()
+        };
+        for _ in 0..ticks {
+            a.body = advance(seek, &a, t, &run, &world);
+        }
+        let ran = a.body.pos.length();
+        let mut a = avatar(Role::Hider, Status::Active, costume);
+        let jump = Input {
+            jump: true,
+            ..Input::default()
+        };
+        let mut top: f32 = 0.0;
+        for i in 0..40 {
+            let input = if i == 0 { jump } else { Input::default() };
+            a.body = advance(seek, &a, t, &input, &world);
+            top = top.max(a.body.y);
+        }
+        (ran, top)
+    }
+
+    #[test]
+    fn speedy_costumes_outrun_plain_ones_which_outrun_bouncy_ones_who_jump_highest() {
+        let (speedy, speedy_jump) = run_and_jump(Costume::Snowman, 20);
+        let (plain, plain_jump) = run_and_jump(Costume::Gingerbread, 20);
+        let (bouncy, bouncy_jump) = run_and_jump(Costume::MarchingBand, 20);
+        assert!((plain - HIDER_SPEED).abs() < 1e-3, "{plain}");
+        assert!((speedy - HIDER_SPEED * SPEEDY_SPEED).abs() < 1e-3, "{speedy}");
+        assert!((bouncy - HIDER_SPEED * BOUNCY_SPEED).abs() < 1e-3, "{bouncy}");
+        assert!((speedy_jump - SPEEDY_JUMP).abs() < 0.05, "{speedy_jump}");
+        assert!((plain_jump - JUMP_APEX).abs() < 0.05, "{plain_jump}");
+        assert!((bouncy_jump - BOUNCY_JUMP).abs() < 0.05, "{bouncy_jump}");
+        for c in [Costume::Elf, Costume::PolarBear] {
+            assert_eq!(run_and_jump(c, 20), (speedy, speedy_jump), "{c:?}");
+        }
+        assert_eq!(run_and_jump(Costume::CandyCane, 20), (bouncy, bouncy_jump));
+    }
+
+    #[test]
+    fn an_angel_runs_at_the_plain_speed_and_flies_slower_up_than_santa() {
+        let (ran, _) = run_and_jump(Costume::Angel, 20);
+        assert!((ran - HIDER_SPEED).abs() < 1e-3, "{ran}");
+        let world = World::open();
+        let seek = Phase::Seeking { until: Tick(999) };
+        let t = Tuning::default();
+        let climb = Input {
+            jump: true,
+            ..Input::default()
+        };
+        let mut angel = avatar(Role::Hider, Status::Active, Costume::Angel);
+        let mut santa = plain(Role::Seeker, Status::Active);
+        for _ in 0..20 {
+            angel.body = advance(seek, &angel, t, &climb, &world);
+            santa.body = advance(seek, &santa, t, &climb, &world);
+        }
+        assert!(
+            (angel.body.y - physics::RISE * WINGED_LIFT).abs() < 0.05,
+            "a second of climbing: {}",
+            angel.body.y
+        );
+        assert!((angel.body.y / santa.body.y - WINGED_LIFT).abs() < 0.01);
+        for _ in 0..20 {
+            angel.body = advance(seek, &angel, t, &Input::default(), &world);
+        }
+        assert!(angel.body.y > 0.0, "glides down slowly, not falls");
     }
 
     #[test]
@@ -264,7 +377,7 @@ mod tests {
         }
 
         let seek = Phase::Seeking { until: Tick(9) };
-        let stride = |role, t| mobility(seek, role, Status::Active, t);
+        let stride = |role, t| mobility(seek, &plain(role, Status::Active), t);
         assert_eq!(
             stride(Role::Seeker, seekers),
             Some(Stride::fly(seekers.seeker_speed))

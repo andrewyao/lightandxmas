@@ -764,6 +764,7 @@ mod tests {
             },
             role,
             status: Status::Active,
+            costume: crate::costume::Costume::Gingerbread,
         }
     }
 

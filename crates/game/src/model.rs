@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::costume::Costume;
 use crate::geom::{Vec2, finite};
 
 /// A player in one room. Never reused within the room. Bots get one too.
@@ -203,6 +204,8 @@ pub struct AvatarState {
     pub body: Body,
     pub role: Role,
     pub status: Status,
+    /// What a hider is dressed as, and so how it moves. A seeker is Santa.
+    pub costume: Costume,
 }
 
 /// Why the room ignored a `Configure` or `Start`.

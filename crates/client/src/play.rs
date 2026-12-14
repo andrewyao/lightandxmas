@@ -283,6 +283,9 @@ impl Play {
             }
             self.controls
                 .set_santa(me.is_some_and(|me| me.role == game::Role::Seeker));
+            self.controls.set_wings(me.is_some_and(|me| {
+                me.role == game::Role::Hider && me.costume.build() == game::Build::Winged
+            }));
             let (mv, yaw) = self.controls.intent();
             let jump = self.controls.take_jump();
             let climb = self.controls.climb();

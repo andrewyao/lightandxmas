@@ -110,7 +110,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &scene,
         )?;
     }
-    for (name, yaw, at) in [("front", 3.4, 0.0), ("side", 1.9, 0.0), ("elf", 3.5, 2.9)] {
+    for (name, yaw, at) in [
+        ("front", 3.4, 0.0),
+        ("side", 1.9, 0.0),
+        ("elf", 3.5, 0.6),
+        ("band", 3.5, 1.7),
+        ("snowman", 3.3, 2.9),
+        ("bear", 3.8, 4.0),
+        ("angel", 3.3, 5.2),
+    ] {
         let (view, scene) = hiders(off.aspect(), yaw, at, false);
         save(
             &mut off,
@@ -164,6 +172,7 @@ fn avatar(id: u32, x: f32, z: f32, role: Role, control: Control) -> AvatarView {
         role,
         status: Status::Active,
         control,
+        costume: game::Costume::of(PlayerId(id)),
     }
 }
 
@@ -191,18 +200,36 @@ fn sleighs(aspect: f32, yaw: f32, close: bool) -> (View, draw::Scene) {
 }
 
 /// Every hider costume in a row facing +Z, the elf a bot's and the teddy
-/// bear frozen, the rest walking, seen from `yaw`, or from the follow
-/// camera behind the candy cane.
+/// bear frozen, the rest walking and the angel aloft, seen from `yaw`, or
+/// from the follow camera behind the candy cane.
 fn hiders(aspect: f32, yaw: f32, at: f32, follow: bool) -> (View, draw::Scene) {
     let world = World::open();
-    let x = |i: u32| (i as f32 - 2.5) * 1.15;
-    let mut avatars: Vec<AvatarView> = (0..5)
+    let n = game::Costume::WARDROBE.len() as u32;
+    let x = |i: u32| (i as f32 - (n as f32 - 1.0) / 2.0) * 1.15;
+    let mut avatars: Vec<AvatarView> = (0..n)
         .map(|i| avatar(i, x(i), 0.0, Role::Hider, Control::Human))
         .collect();
-    avatars.push(avatar(5, x(5), 0.0, Role::Hider, Control::Bot));
+    avatars[5].control = Control::Bot;
     avatars[3].status = Status::Frozen;
-    let walking = [(0.3, 1.6); 6];
-    let gaits = posed(&avatars, &walking);
+    let angel = avatars
+        .iter()
+        .position(|a| a.costume == game::Costume::Angel)
+        .expect("the wardrobe has an angel");
+    avatars[angel].body.y = 0.5;
+    let gaits: Gaits = avatars
+        .iter()
+        .map(|a| {
+            let aloft = a.body.y > 0.0;
+            let pose = Pose {
+                phase: 0.3,
+                speed: 1.6,
+                air: if aloft { 1.0 } else { 0.0 },
+                clock: 0.1,
+                ..Pose::default()
+            };
+            (a.id, pose)
+        })
+        .collect();
     let scene = draw::scene(&world, &avatars, None, &gaits);
     if follow {
         let mut me = avatars[1].body;
@@ -216,7 +243,7 @@ fn hiders(aspect: f32, yaw: f32, at: f32, follow: bool) -> (View, draw::Scene) {
     let mut cam = OrbitCamera::new(Vec3::new(at, 0.5, 0.0));
     cam.yaw = yaw;
     cam.pitch = 0.2;
-    cam.distance = if at == 0.0 { 5.0 } else { 2.0 };
+    cam.distance = if at == 0.0 { 8.0 } else { 2.0 };
     (cam.view(aspect), scene)
 }
 
@@ -233,6 +260,7 @@ fn place(world: &World) -> Vec<AvatarView> {
         role,
         status,
         control,
+        costume: game::Costume::of(PlayerId(i as u32)),
     };
     let seeker = world.spawns[0];
     let near = world.spawns[1..4]

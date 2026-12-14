@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use client::input::Dir;
+use client::input::{Controls, Dir};
 use client::minimap;
 use client::rooms;
 use client::touch::Rocker;
@@ -96,6 +96,9 @@ fn on_key(sv: Sv, e: &KeyboardEvent, down: bool) {
     if e.code() == "Space" && !on_button(e) {
         e.prevent_default();
         sv.with_value(|sh| sh.borrow_mut().controls.jump(down));
+    }
+    if Controls::is_dive(&e.code()) {
+        sv.with_value(|sh| sh.borrow_mut().controls.dive(down));
     }
 }
 
@@ -899,6 +902,8 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                         <p class="hint mouse-only">
                             {if seeker {
                                 "Your sleigh flies by itself! · A/D or ←/→ to steer · Space, W, or ↑ to fly up · S or ↓ to swoop down · tag them all! · M for music"
+                            } else if h.wings {
+                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · hold Space to fly up · C or Shift to swoop down · bounce on a pad by the tree to thaw a frozen friend · M for music"
                             } else {
                                 "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · bounce on a pad by the tree to thaw a frozen friend · click to look with the mouse · M for music"
                             }}

@@ -32,25 +32,78 @@ const STANDING: f32 = 1e-3;
 const SUBSTEPS: usize = 2;
 const PUSH_ROUNDS: usize = 4;
 
-/// How an avatar may move this step: its speed, and whether it flies.
+/// How an avatar may move this step: its speed, how high it jumps, and
+/// whether it flies.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Stride {
     pub speed: f32,
-    /// Santa's sleigh: holding jump climbs at `RISE` up to `FLY_TOP`, and
-    /// letting go glides down no faster than `GLIDE`.
-    pub flies: bool,
+    /// How high a jump from standing lifts the feet. A flyer never jumps.
+    pub jump_apex: f32,
+    /// Wings or a sleigh: holding jump climbs at `rise` up to `FLY_TOP`,
+    /// and letting go glides down no faster than `glide`.
+    pub flight: Option<Flight>,
+}
+
+/// A flyer's vertical speeds, in u/s.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Flight {
+    /// Climbing while jump is held.
+    pub rise: f32,
+    /// Sinking, at most, when it is let go.
+    pub glide: f32,
+    /// Dropping while dive is held.
+    pub dive: f32,
+}
+
+impl Flight {
+    /// Santa's sleigh.
+    pub const SLEIGH: Flight = Flight {
+        rise: RISE,
+        glide: GLIDE,
+        dive: DIVE,
+    };
+
+    /// Every vertical speed times `k`.
+    pub fn scaled(self, k: f32) -> Flight {
+        Flight {
+            rise: self.rise * k,
+            glide: self.glide * k,
+            dive: self.dive * k,
+        }
+    }
 }
 
 impl Stride {
+    /// On foot, jumping `JUMP_APEX` high.
     pub fn walk(speed: f32) -> Stride {
+        Stride::hop(speed, JUMP_APEX)
+    }
+
+    /// On foot, jumping `jump_apex` high.
+    pub fn hop(speed: f32, jump_apex: f32) -> Stride {
         Stride {
             speed,
-            flies: false,
+            jump_apex,
+            flight: None,
         }
     }
 
+    /// In Santa's sleigh.
     pub fn fly(speed: f32) -> Stride {
-        Stride { speed, flies: true }
+        Stride::wings(speed, Flight::SLEIGH)
+    }
+
+    /// Flying with `flight`'s vertical speeds.
+    pub fn wings(speed: f32, flight: Flight) -> Stride {
+        Stride {
+            speed,
+            jump_apex: 0.0,
+            flight: Some(flight),
+        }
+    }
+
+    pub fn flies(self) -> bool {
+        self.flight.is_some()
     }
 }
 
@@ -76,7 +129,7 @@ pub(crate) fn blocks(s: &Solid, y: f32) -> bool {
 
 /// Turns to `input.yaw`, moves `speed * DT` along `input.mv` (already
 /// clamped) sliding along whatever blocks at the avatar's height, then
-/// falls, lands, or jumps `JUMP_APEX` high. Never ends inside a solid: a
+/// falls, lands, or jumps `stride.jump_apex` high. Never ends inside a solid: a
 /// substep whose push-out cannot settle keeps the previous position.
 pub fn step(body: Body, input: &Input, stride: Stride, world: &World) -> Body {
     let yaw = input.yaw;
@@ -88,7 +141,7 @@ pub fn step(body: Body, input: &Input, stride: Stride, world: &World) -> Body {
             pos = next;
         }
     }
-    let (y, vy) = vertical(pos, body.y, body.vy, input, stride.flies, world);
+    let (y, vy) = vertical(pos, body.y, body.vy, input, stride, world);
     Body { pos, yaw, y, vy }
 }
 
@@ -107,9 +160,10 @@ fn over(s: &Solid, p: Vec2) -> bool {
     s.shape.distance(p) < RADIUS
 }
 
-/// `input.jump` asks for a jump this step, or for a flyer to climb at
-/// `RISE`, and `input.climb` for a flyer to hold a vertical speed.
-fn vertical(p: Vec2, y: f32, vy: f32, input: &Input, flies: bool, world: &World) -> (f32, f32) {
+/// `input.jump` asks for a jump this step, or for a flyer to climb at its
+/// `rise`, and `input.climb` for a flyer to hold a vertical speed.
+fn vertical(p: Vec2, y: f32, vy: f32, input: &Input, stride: Stride, world: &World) -> (f32, f32) {
+    let flies = stride.flies();
     let jump = input.jump;
     let under = world.solids.iter().filter(|s| over(s, p));
     let floor = under
@@ -122,13 +176,13 @@ fn vertical(p: Vec2, y: f32, vy: f32, input: &Input, flies: bool, world: &World)
         .map(|s| s.base - HEIGHT)
         .fold(if flies { FLY_TOP } else { f32::INFINITY }, f32::min);
     let climb = if jump { Some(1.0) } else { input.climb };
-    match climb {
-        Some(r) if flies && r >= 0.0 && vy <= RISE => {
-            return ((y + r * RISE * DT).min(ceiling).max(floor), 0.0);
+    match (climb, stride.flight) {
+        (Some(r), Some(f)) if r >= 0.0 && vy <= f.rise => {
+            return ((y + r * f.rise * DT).min(ceiling).max(floor), 0.0);
         }
-        Some(r) if flies && r < 0.0 && y > floor => {
-            let y = (y + r * DIVE * DT).max(floor);
-            return (y, if y > floor { r * DIVE } else { 0.0 });
+        (Some(r), Some(f)) if r < 0.0 && y > floor => {
+            let y = (y + r * f.dive * DT).max(floor);
+            return (y, if y > floor { r * f.dive } else { 0.0 });
         }
         _ => {}
     }
@@ -141,14 +195,15 @@ fn vertical(p: Vec2, y: f32, vy: f32, input: &Input, flies: bool, world: &World)
             .find(|d| (d.y - floor).abs() < STANDING && d.center.distance(p) < d.radius);
         vy = match pad {
             Some(d) => d.boost,
-            None if jump => launch_speed(JUMP_APEX),
+            None if jump && !flies => launch_speed(stride.jump_apex),
             None => return (floor, 0.0),
         };
     }
     // Exact for constant gravity, so the apex is the same at any tick rate.
-    // A sleigh past its glide speed sinks at it.
-    let (mut y, mut vy) = if flies && vy - GRAVITY * DT < -GLIDE {
-        (y - GLIDE * DT, -GLIDE)
+    // A flyer past its glide speed sinks at it.
+    let glide = stride.flight.map(|f| f.glide);
+    let (mut y, mut vy) = if let Some(g) = glide.filter(|&g| vy - GRAVITY * DT < -g) {
+        (y - g * DT, -g)
     } else {
         (
             y + vy * DT - 0.5 * GRAVITY * DT * DT,

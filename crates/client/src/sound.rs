@@ -287,6 +287,7 @@ pub(crate) mod tests {
             role,
             status: Status::Active,
             control: Control::Human,
+            costume: game::Costume::of(PlayerId(id)),
         }
     }
 

@@ -2,6 +2,7 @@
 //! with no I/O.
 //!
 //! - `geom`       ground-plane vectors, footprints, the yaw convention.
+//! - `costume`    what each hider wears, and how that lets it move.
 //! - `model`      ids, roles, `Input`, `Phase`, `LobbyConfig`, the roster.
 //! - `rng`        a seeded PCG32. The only source of randomness.
 //! - `world`      the house generator, `World`, `ray_hit`, the server-only nav grid.
@@ -20,6 +21,7 @@
 
 mod authority;
 mod bots;
+pub mod costume;
 pub mod geom;
 mod model;
 pub mod physics;
@@ -31,6 +33,7 @@ mod wire;
 mod world;
 
 pub use authority::{Room, Step, To};
+pub use costume::{Build, Costume};
 pub use geom::{Aabb2, Footprint, Vec2, Vec3};
 pub use model::{
     AvatarState, Body, ConnId, Control, Difficulty, Input, Link, LobbyConfig, Member, Phase,

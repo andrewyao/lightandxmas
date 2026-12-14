@@ -1,7 +1,8 @@
-//! What each player wears for Christmas: Santa in his reindeer sleigh for
-//! every seeker, an elf for every bot hider, and for people a gingerbread
-//! man, a candy cane, a marching ornament, a teddy bear, or a stocking,
-//! fixed by id. Only the client knows; the game sees a seeker and hiders.
+//! What each player wears for Christmas, as drawn: Santa in his reindeer
+//! sleigh for every seeker, and for a hider the costume the game gave it
+//! (`game::Costume`): a gingerbread man, a candy cane, a marching
+//! ornament, a teddy bear, a stocking, an elf, a marching band drummer, a
+//! snowman, a little polar bear, or an angel.
 //!
 //! Costumes made of shapes are built about their feet facing +Z, +X on
 //! their left, and about 1 tall, then moved to the avatar.
@@ -16,46 +17,32 @@ use lightrender::{Instance, Material, Shape, Veil, Wedge, facing};
 
 use crate::draw::{ICE, character};
 
+/// What a player looks like: Santa, whatever the game dressed a seeker
+/// in, or a hider's costume.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Costume {
     Santa,
-    Elf,
-    Gingerbread,
-    CandyCane,
-    Ornament,
-    TeddyBear,
-    Stocking,
+    Hider(game::Costume),
 }
 
 impl Costume {
     /// The hiders drawn from shapes rather than a skinned figure.
-    pub const HIDERS: [Costume; 5] = [
-        Costume::Gingerbread,
-        Costume::CandyCane,
-        Costume::Ornament,
-        Costume::TeddyBear,
-        Costume::Stocking,
-    ];
-
-    /// What hiders wear, in turn by id, bots and people alike.
-    pub const WARDROBE: [Costume; 6] = [
-        Costume::Gingerbread,
-        Costume::CandyCane,
-        Costume::Ornament,
-        Costume::TeddyBear,
-        Costume::Stocking,
-        Costume::Elf,
+    pub const SHAPED: [game::Costume; 9] = [
+        game::Costume::Gingerbread,
+        game::Costume::CandyCane,
+        game::Costume::Ornament,
+        game::Costume::TeddyBear,
+        game::Costume::Stocking,
+        game::Costume::MarchingBand,
+        game::Costume::Snowman,
+        game::Costume::PolarBear,
+        game::Costume::Angel,
     ];
 
     pub fn of(a: &AvatarView) -> Costume {
-        Costume::choose(a.id, a.role)
-    }
-
-    /// Santa for a seeker; a hider's is fixed by its id.
-    pub fn choose(id: PlayerId, role: Role) -> Costume {
-        match role {
+        match a.role {
             Role::Seeker => Costume::Santa,
-            Role::Hider => Costume::WARDROBE[id.0 as usize % Costume::WARDROBE.len()],
+            Role::Hider => Costume::Hider(a.costume),
         }
     }
 
@@ -64,8 +51,8 @@ impl Costume {
     pub fn stride(self, id: PlayerId) -> (Character, f32) {
         match self {
             Costume::Santa => (Character::Stag, REINDEER_SCALE),
-            Costume::Elf => (character(id), ELF_SCALE),
-            _ => (character(id), 1.0),
+            Costume::Hider(game::Costume::Elf) => (character(id), ELF_SCALE),
+            Costume::Hider(_) => (character(id), 1.0),
         }
     }
 }
@@ -89,6 +76,13 @@ const BAUBLES: [[f32; 3]; 5] = [
     [0.95, 0.65, 0.12],
 ];
 const SKIN: [f32; 3] = [0.96, 0.76, 0.62];
+const NAVY: [f32; 3] = [0.08, 0.1, 0.25];
+const SNOWBALL: [f32; 3] = [0.97, 0.99, 1.0];
+const CARROT: [f32; 3] = [0.95, 0.45, 0.08];
+const TWIG: [f32; 3] = [0.35, 0.22, 0.12];
+const POLAR: [f32; 3] = [1.0, 1.0, 0.98];
+const HAIR: [f32; 3] = [0.95, 0.78, 0.35];
+const FEATHER: [f32; 3] = [0.98, 0.97, 0.93];
 const SLEIGH: [f32; 3] = [0.72, 0.05, 0.07];
 const REIN: [f32; 3] = [0.3, 0.16, 0.08];
 const BLANKET: [f32; 3] = [0.07, 0.34, 0.15];
@@ -121,11 +115,10 @@ pub fn dress(a: &AvatarView, feet: Vec3, pose: Pose) -> Dressed {
     let mut d = Dressed::default();
     match costume {
         Costume::Santa => santa(a.id, feet, a.body.yaw, pose, &mut d),
-        Costume::Elf => elf(a.id, feet, a.body.yaw, pose, &mut d),
-        _ => {
+        Costume::Hider(game::Costume::Elf) => elf(a.id, feet, a.body.yaw, pose, &mut d),
+        Costume::Hider(c) => {
             let place = Mat4::from_translation(feet) * Mat4::from_rotation_y(a.body.yaw);
-            d.instances
-                .extend(placed(place, hider(costume, a.id, pose)));
+            d.instances.extend(placed(place, hider(c, a.id, pose)));
         }
     }
     if frozen {
@@ -252,15 +245,21 @@ fn eyes(at: Vec3, apart: f32, size: f32, out: &mut Vec<Instance>) {
     }
 }
 
-/// A costume made of shapes, about its feet facing +Z.
-pub fn hider(costume: Costume, id: PlayerId, pose: Pose) -> Vec<Instance> {
+/// A costume made of shapes, about its feet facing +Z. The elf is a
+/// skinned figure, so it has none.
+pub fn hider(costume: game::Costume, id: PlayerId, pose: Pose) -> Vec<Instance> {
+    use game::Costume as C;
     match costume {
-        Costume::Gingerbread => gingerbread(pose),
-        Costume::CandyCane => candy_cane(pose),
-        Costume::Ornament => ornament(BAUBLES[id.0 as usize % BAUBLES.len()], pose),
-        Costume::TeddyBear => teddy_bear(pose),
-        Costume::Stocking => stocking(pose),
-        Costume::Santa | Costume::Elf => Vec::new(),
+        C::Gingerbread => gingerbread(pose),
+        C::CandyCane => candy_cane(pose),
+        C::Ornament => ornament(BAUBLES[id.0 as usize % BAUBLES.len()], pose),
+        C::TeddyBear => teddy_bear(pose),
+        C::Stocking => stocking(pose),
+        C::MarchingBand => drummer(pose),
+        C::Snowman => snowman(pose),
+        C::PolarBear => polar_bear(pose),
+        C::Angel => angel(pose),
+        C::Elf => Vec::new(),
     }
 }
 
@@ -587,6 +586,293 @@ fn stocking(pose: Pose) -> Vec<Instance> {
         * Mat4::from_rotation_x(-0.2 * hop)
         * Mat4::from_translation(-heel);
     placed(tip, out).collect()
+}
+
+/// A marching band drummer in a red coat with gold frogging and white
+/// cross belts, a tall black shako with a white plume, and a drum at the
+/// waist. He marches knees up, beating the drum in time.
+fn drummer(pose: Pose) -> Vec<Instance> {
+    let (m, s) = motion(pose);
+    let mut out = Vec::new();
+    for (k, side) in [(0.0, 1.0f32), (0.5, -1.0)] {
+        let lift = m * (TAU * (pose.phase + k)).sin().max(0.0);
+        let hip = Vec3::new(0.08 * side, 0.36, 0.0);
+        let ankle = Vec3::new(0.08 * side, 0.05 + 0.13 * lift, 0.03 * lift);
+        let knee = (hip + ankle) / 2.0 + Vec3::Z * (0.02 + 0.12 * lift);
+        out.push(limb(hip, knee, 0.09, NAVY));
+        out.push(limb(knee, ankle, 0.085, NAVY));
+        out.push(part(
+            Shape::Capsule,
+            ankle + Vec3::new(0.0, -0.02, 0.03),
+            Vec3::new(0.09, 0.035, 0.14),
+            DARK,
+        ));
+    }
+    let coat = |i: Instance| i.with_material(Material::Fabric);
+    out.push(coat(part(
+        Shape::Capsule,
+        Vec3::Y * 0.52,
+        Vec3::new(0.3, 0.12, 0.22),
+        RED,
+    )));
+    for y in [0.46, 0.53, 0.6] {
+        out.push(rod(
+            Vec3::new(-0.08, y, 0.11),
+            Vec3::new(0.08, y, 0.11),
+            [0.018, 0.018],
+            GOLD,
+            Material::Metal,
+        ));
+    }
+    for k in [-1.0f32, 1.0] {
+        out.push(rod(
+            Vec3::new(0.12 * k, 0.66, 0.1),
+            Vec3::new(-0.12 * k, 0.4, 0.1),
+            [0.035, 0.012],
+            WHITE,
+            Material::Plain,
+        ));
+        out.push(ball(Vec3::new(0.15 * k, 0.66, 0.0), 0.07, GOLD).with_material(Material::Metal));
+    }
+    let head = Vec3::Y * 0.76;
+    out.push(ball(head, 0.2, SKIN));
+    eyes(head + Vec3::new(0.0, 0.01, 0.09), 0.07, 0.035, &mut out);
+    out.push(part(
+        Shape::Cylinder,
+        Vec3::Y * 0.9,
+        Vec3::new(0.19, 0.2, 0.19),
+        DARK,
+    ));
+    out.push(
+        part(Shape::Ring, Vec3::Y * 0.82, Vec3::new(0.2, 0.4, 0.2), GOLD)
+            .with_material(Material::Metal),
+    );
+    out.push(ball(Vec3::new(0.0, 0.97, 0.06), 0.035, GOLD).with_material(Material::Metal));
+    out.push(ball(Vec3::new(0.0, 1.02, 0.0), 0.08, WHITE).with_material(Material::Fabric));
+    let drum = Vec3::new(0.0, 0.4, 0.2);
+    let side_on = Quat::from_rotation_z(PI / 2.0);
+    out.push(turned(
+        Shape::Cylinder,
+        drum,
+        Vec3::new(0.24, 0.2, 0.24),
+        side_on,
+        WHITE,
+    ));
+    for x in [-0.1f32, 0.1] {
+        out.push(turned(
+            Shape::Torus,
+            drum + Vec3::X * x,
+            Vec3::new(0.25, 0.15, 0.25),
+            side_on,
+            RED,
+        ));
+    }
+    let beat = (2.0 * TAU * pose.phase).sin();
+    for k in [-1.0f32, 1.0] {
+        let hand = Vec3::new(0.13 * k, 0.56 + 0.04 * m * beat * k, 0.2);
+        out.push(limb(Vec3::new(0.16 * k, 0.64, 0.0), hand, 0.08, RED));
+        out.push(rod(
+            hand,
+            drum + Vec3::new(0.05 * k, 0.12, 0.0),
+            [0.015, 0.015],
+            GOLD,
+            Material::Wood,
+        ));
+    }
+    let bob = 0.02 * m * s.abs();
+    placed(Mat4::from_translation(Vec3::Y * bob), out).collect()
+}
+
+/// Three snowballs with coal buttons and eyes, a carrot nose, a red
+/// scarf, stick arms, and a black top hat. It slides along, swaying.
+fn snowman(pose: Pose) -> Vec<Instance> {
+    let (m, s) = motion(pose);
+    let snow = |i: Instance| i.with_material(Material::Plain);
+    let mut out = vec![
+        snow(ball(Vec3::Y * 0.21, 0.42, SNOWBALL)),
+        snow(ball(Vec3::Y * 0.52, 0.32, SNOWBALL)),
+        snow(ball(Vec3::Y * 0.76, 0.24, SNOWBALL)),
+    ];
+    for y in [0.46, 0.54, 0.62] {
+        let z = (0.16f32.powi(2) - (y - 0.52f32).powi(2)).max(0.0).sqrt();
+        out.push(ball(Vec3::new(0.0, y, z), 0.035, DARK));
+    }
+    let head = Vec3::Y * 0.76;
+    eyes(head + Vec3::new(0.0, 0.03, 0.1), 0.08, 0.035, &mut out);
+    out.push(along(
+        Shape::Cone,
+        head + Vec3::new(0.0, -0.01, 0.1),
+        head + Vec3::new(0.0, -0.02, 0.24),
+        0.05,
+        CARROT,
+        Material::Plain,
+    ));
+    let knit = |i: Instance| i.with_material(Material::Fabric);
+    out.push(knit(part(
+        Shape::Torus,
+        Vec3::Y * 0.65,
+        Vec3::new(0.24, 0.35, 0.24),
+        RED,
+    )));
+    out.push(knit(rod(
+        Vec3::new(0.07, 0.64, 0.1),
+        Vec3::new(0.1, 0.46, 0.13),
+        [0.06, 0.02],
+        RED,
+        Material::Fabric,
+    )));
+    let wave = 0.06 * m * s;
+    for k in [-1.0f32, 1.0] {
+        let shoulder = Vec3::new(0.14 * k, 0.56, 0.0);
+        let hand = Vec3::new(0.36 * k, 0.66 + wave * k, 0.0);
+        out.push(rod(shoulder, hand, [0.02, 0.02], TWIG, Material::Wood));
+        out.push(rod(
+            shoulder.lerp(hand, 0.75),
+            hand + Vec3::new(-0.02 * k, 0.07, 0.0),
+            [0.015, 0.015],
+            TWIG,
+            Material::Wood,
+        ));
+    }
+    out.push(part(
+        Shape::Cylinder,
+        Vec3::Y * 0.875,
+        Vec3::new(0.24, 0.02, 0.24),
+        DARK,
+    ));
+    out.push(part(
+        Shape::Cylinder,
+        Vec3::Y * 0.95,
+        Vec3::new(0.15, 0.13, 0.15),
+        DARK,
+    ));
+    out.push(part(
+        Shape::Cylinder,
+        Vec3::Y * 0.9,
+        Vec3::new(0.152, 0.025, 0.152),
+        RED,
+    ));
+    let sway = Mat4::from_rotation_z(0.08 * m * s);
+    placed(sway, out).collect()
+}
+
+/// A little white polar bear on all fours, with round ears, a black nose
+/// and eyes, its legs walking in diagonal pairs.
+fn polar_bear(pose: Pose) -> Vec<Instance> {
+    let (m, _) = motion(pose);
+    let fur = |i: Instance| i.with_material(Material::Fabric);
+    let mut out = vec![fur(part(
+        Shape::Sphere,
+        Vec3::new(0.0, 0.34, -0.02),
+        Vec3::new(0.34, 0.3, 0.56),
+        POLAR,
+    ))];
+    for (x, z, k) in [
+        (-1.0f32, 1.0f32, 0.0),
+        (1.0, -1.0, 0.0),
+        (1.0, 1.0, 0.5),
+        (-1.0, -1.0, 0.5),
+    ] {
+        let swing = 0.07 * m * (TAU * (pose.phase + k)).sin();
+        let hip = Vec3::new(0.1 * x, 0.3, 0.16 * z);
+        let paw = Vec3::new(0.1 * x, 0.05, 0.16 * z + swing);
+        out.push(fur(limb(hip, paw, 0.12, POLAR)));
+        out.push(fur(part(
+            Shape::Sphere,
+            paw + Vec3::new(0.0, -0.01, 0.02),
+            Vec3::new(0.12, 0.08, 0.15),
+            POLAR,
+        )));
+    }
+    let head = Vec3::new(0.0, 0.46, 0.3);
+    out.push(fur(part(
+        Shape::Sphere,
+        head,
+        Vec3::new(0.22, 0.2, 0.24),
+        POLAR,
+    )));
+    out.push(fur(part(
+        Shape::Sphere,
+        head + Vec3::new(0.0, -0.04, 0.11),
+        Vec3::new(0.11, 0.09, 0.12),
+        POLAR,
+    )));
+    out.push(ball(head + Vec3::new(0.0, -0.02, 0.17), 0.045, DARK));
+    eyes(head + Vec3::new(0.0, 0.04, 0.1), 0.09, 0.035, &mut out);
+    for k in [-1.0f32, 1.0] {
+        out.push(fur(ball(head + Vec3::new(0.08 * k, 0.09, -0.03), 0.07, POLAR)));
+    }
+    out.push(fur(ball(Vec3::new(0.0, 0.4, -0.3), 0.08, POLAR)));
+    let bob = 0.015 * m * (2.0 * TAU * pose.phase).cos().abs();
+    placed(Mat4::from_translation(Vec3::Y * bob), out).collect()
+}
+
+/// An angel in a white robe with a gold sash and a glowing halo, golden
+/// hair, and two feathered wings that beat while it is aloft and fold
+/// back on the ground.
+fn angel(pose: Pose) -> Vec<Instance> {
+    let (m, _) = motion(pose);
+    let robe = |i: Instance| i.with_material(Material::Fabric);
+    let mut out = vec![
+        robe(along(
+            Shape::Cone,
+            Vec3::ZERO,
+            Vec3::Y * 0.8,
+            0.5,
+            WHITE,
+            Material::Fabric,
+        )),
+        robe(part(
+            Shape::Torus,
+            Vec3::Y * 0.5,
+            Vec3::new(0.26, 0.15, 0.26),
+            GOLD,
+        )),
+    ];
+    for k in [-1.0f32, 1.0] {
+        out.push(robe(limb(
+            Vec3::new(0.08 * k, 0.62, 0.0),
+            Vec3::new(0.03 * k, 0.48, 0.12),
+            0.08,
+            WHITE,
+        )));
+    }
+    out.push(ball(Vec3::new(0.0, 0.47, 0.13), 0.06, SKIN));
+    let head = Vec3::Y * 0.74;
+    out.push(ball(head, 0.2, SKIN));
+    out.push(part(
+        Shape::Sphere,
+        head + Vec3::new(0.0, 0.04, -0.06),
+        Vec3::new(0.22, 0.2, 0.18),
+        HAIR,
+    ));
+    eyes(head + Vec3::new(0.0, 0.0, 0.09), 0.07, 0.035, &mut out);
+    out.push(
+        part(Shape::Torus, Vec3::Y * 0.92, Vec3::new(0.2, 0.15, 0.2), GOLD)
+            .with_material(Material::Glow),
+    );
+    // Wings: spread wide and beating in the air, folded back on the
+    // ground.
+    let beat = pose.air * (TAU * 2.5 * pose.clock).sin();
+    let flap = 0.2 + 0.5 * beat;
+    for k in [-1.0f32, 1.0] {
+        let root = Vec3::new(0.06 * k, 0.62, -0.1);
+        let spread = Vec3::new(k * flap.cos(), flap.sin(), -0.45);
+        let folded = Vec3::new(0.35 * k, 0.25, -1.0);
+        let way = folded.lerp(spread, pose.air.max(0.15 * m)).normalize();
+        let turn = Quat::from_rotation_arc(Vec3::X * k, way);
+        for (out_by, size, drop) in [
+            (0.18, Vec3::new(0.34, 0.17, 0.04), 0.0),
+            (0.13, Vec3::new(0.24, 0.14, 0.035), 0.08),
+        ] {
+            let at = root + way * out_by - Vec3::Y * drop;
+            out.push(
+                turned(Shape::Sphere, at, size, turn, FEATHER).with_material(Material::Fabric),
+            );
+        }
+    }
+    let hover = 0.02 * (1.0 - pose.air) * (TAU * pose.clock * 0.5).sin().abs();
+    placed(Mat4::from_translation(Vec3::Y * hover), out).collect()
 }
 
 /// Where `joint` of `figure` is, or its feet if its body has none.
@@ -968,17 +1254,29 @@ mod tests {
             })
     }
 
+    fn avatar(role: Role, costume: game::Costume) -> AvatarView {
+        AvatarView {
+            id: PlayerId(1),
+            body: game::Body::default(),
+            role,
+            status: Status::Active,
+            control: game::Control::Human,
+            costume,
+        }
+    }
+
     #[test]
-    fn seekers_are_santa_and_hiders_take_turns_through_the_wardrobe() {
-        assert_eq!(Costume::choose(PlayerId(3), Role::Seeker), Costume::Santa);
-        let hiders: Vec<Costume> = (0..6)
-            .map(|id| Costume::choose(PlayerId(id), Role::Hider))
-            .collect();
-        assert_eq!(hiders, Costume::WARDROBE);
+    fn seekers_are_santa_and_hiders_wear_what_the_game_gave_them() {
+        let angel = game::Costume::Angel;
+        assert_eq!(Costume::of(&avatar(Role::Seeker, angel)), Costume::Santa);
         assert_eq!(
-            Costume::choose(PlayerId(8), Role::Hider),
-            Costume::choose(PlayerId(2), Role::Hider)
+            Costume::of(&avatar(Role::Hider, angel)),
+            Costume::Hider(angel)
         );
+        for c in game::Costume::WARDROBE {
+            let shaped = Costume::SHAPED.contains(&c);
+            assert_eq!(shaped, c != game::Costume::Elf, "{c:?}");
+        }
     }
 
     #[test]
@@ -988,10 +1286,16 @@ mod tests {
             speed: 4.0,
             ..Pose::default()
         };
-        for c in Costume::HIDERS {
+        for c in Costume::SHAPED {
             let (lo, hi) = span(&hider(c, PlayerId(1), Pose::default()));
             assert!(lo.abs() < 0.03, "{c:?} reaches down to {lo}");
-            assert!((0.9..1.1).contains(&hi), "{c:?} is {hi} tall");
+            // The polar bear is small and on all fours.
+            let tall = if c == game::Costume::PolarBear {
+                0.5..0.8
+            } else {
+                0.9..1.1
+            };
+            assert!(tall.contains(&hi), "{c:?} is {hi} tall");
             let (lo, _) = span(&hider(c, PlayerId(1), moving));
             assert!(lo > -0.03, "{c:?} sinks to {lo} on the move");
         }
@@ -999,13 +1303,7 @@ mod tests {
 
     #[test]
     fn a_frozen_hider_is_tinted_icy_inside_a_shell() {
-        let mut a = AvatarView {
-            id: PlayerId(1),
-            body: game::Body::default(),
-            role: Role::Hider,
-            status: Status::Active,
-            control: game::Control::Human,
-        };
+        let mut a = avatar(Role::Hider, game::Costume::Gingerbread);
         let warm = dress(&a, Vec3::ZERO, Pose::default());
         a.status = Status::Frozen;
         let cold = dress(&a, Vec3::ZERO, Pose::default());

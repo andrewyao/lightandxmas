@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::bots::{Brain, Senses};
+use crate::costume::Costume;
 use crate::geom::Vec2;
 use crate::model::{
     AvatarState, Body, ConnId, Control, Input, Link, LobbyConfig, Member, Phase, PlayerId, Refusal,
@@ -594,6 +595,7 @@ impl Room {
                 },
                 role,
                 status: Status::Active,
+                costume: Costume::of(id),
             };
             avatars.insert(
                 id,
@@ -891,16 +893,7 @@ impl Round {
                     brain.think(&senses, rng).clamped()
                 }
             };
-            let s = &mut a.state;
-            s.body = advance(
-                phase,
-                s.role,
-                s.status,
-                self.tuning,
-                s.body,
-                &input,
-                &self.world,
-            );
+            a.state.body = advance(phase, &a.state, self.tuning, &input, &self.world);
         }
     }
 }

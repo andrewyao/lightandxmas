@@ -417,6 +417,7 @@ mod tests {
             role,
             status,
             control: Control::Human,
+            costume: game::Costume::of(PlayerId(id)),
         }
     }
 

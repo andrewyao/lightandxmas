@@ -96,15 +96,49 @@ pub struct Hud {
     pub blind: bool,
     /// Whom a spectator is watching.
     pub watching: Option<String>,
+    /// You are a hider with wings.
+    pub wings: bool,
+}
+
+/// A hider costume's name and what it is good at, for the HUD.
+pub fn character(c: game::Costume) -> (&'static str, &'static str) {
+    use game::Costume as C;
+    let name = match c {
+        C::Gingerbread => "Gingerbread man",
+        C::CandyCane => "Candy cane",
+        C::Ornament => "Ornament",
+        C::TeddyBear => "Teddy bear",
+        C::Stocking => "Stocking",
+        C::Elf => "Elf",
+        C::MarchingBand => "Drummer",
+        C::Snowman => "Snowman",
+        C::PolarBear => "Polar bear",
+        C::Angel => "Angel",
+    };
+    let talent = match c.build() {
+        game::Build::Plain => "steady on your feet",
+        game::Build::Speedy => "runs fast, jumps low",
+        game::Build::Bouncy => "walks slowly, jumps high",
+        game::Build::Winged => "flies",
+    };
+    (name, talent)
 }
 
 pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
     let role = match view.me {
-        Some(m) if m.status == Status::Frozen => "Frozen under the tree · a friend can thaw you",
-        Some(m) if m.role == Role::Seeker => "Santa",
-        Some(_) => "Hider",
-        None => "Spectating",
+        Some(m) if m.status == Status::Frozen => {
+            "Frozen under the tree · a friend can thaw you".to_owned()
+        }
+        Some(m) if m.role == Role::Seeker => "Santa".to_owned(),
+        Some(m) => {
+            let (name, talent) = character(m.costume);
+            format!("{name} · {talent}")
+        }
+        None => "Spectating".to_owned(),
     };
+    let wings = view
+        .me
+        .is_some_and(|m| m.role == Role::Hider && m.costume.build() == game::Build::Winged);
     let phase = match view.phase {
         Phase::Lobby | Phase::Starting { .. } => "Lobby",
         Phase::Hiding { .. } => "Hide!",
@@ -116,12 +150,13 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
         Camera::Follow => None,
     };
     Hud {
-        role: role.into(),
+        role,
         phase,
         seconds: view.seconds_left.ceil() as u32,
         hiders_left: (!view.blind()).then_some(view.hiders_left),
         blind: view.blind(),
         watching,
+        wings,
     }
 }
 
@@ -316,6 +351,7 @@ mod tests {
             role,
             status,
             control: Control::Human,
+            costume: game::Costume::of(PlayerId(id)),
         }
     }
 
@@ -526,6 +562,26 @@ mod tests {
         assert_eq!(h.role, "Spectating");
         assert_eq!(h.watching.as_deref(), Some("p2"));
         assert!(!h.blind);
+        assert!(!h.wings);
+    }
+
+    #[test]
+    fn the_hud_names_a_hiders_character_and_whether_it_flies() {
+        let roster = [];
+        let mut me = avatar(1, Role::Hider, Status::Active);
+        me.costume = game::Costume::Angel;
+        let h = hud(&view(&roster, SEEKING, Some(me), Vec::new()), Camera::Follow);
+        assert_eq!((h.role.as_str(), h.wings), ("Angel · flies", true));
+        me.costume = game::Costume::Snowman;
+        let h = hud(&view(&roster, SEEKING, Some(me), Vec::new()), Camera::Follow);
+        assert_eq!(
+            (h.role.as_str(), h.wings),
+            ("Snowman · runs fast, jumps low", false)
+        );
+        me.role = Role::Seeker;
+        me.costume = game::Costume::Angel;
+        let h = hud(&view(&roster, SEEKING, Some(me), Vec::new()), Camera::Follow);
+        assert!(!h.wings, "Santa flies his sleigh, not wings");
     }
 
     #[test]

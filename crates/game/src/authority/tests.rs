@@ -1480,8 +1480,9 @@ fn bot_benchmark() {
 fn cleverer_bots_catch_more_and_hide_better() {
     use Difficulty::{Easy, Hard, Medium};
     // Hiders thaw each other at the tree, so neighbouring levels are close;
-    // levels far enough apart tell in a few rounds.
-    let rate = |seeker, hider| catch_rate(0..4, seeker, hider);
+    // levels far enough apart tell in a few rounds. Costumes that only walk
+    // are easy prey for any Santa, so it takes eight.
+    let rate = |seeker, hider| catch_rate(0..8, seeker, hider);
     let (easy, hard) = (rate(Easy, Easy), rate(Hard, Easy));
     assert!(easy < hard, "Santas: {easy} {hard}");
     // Rescues on the tree's pads undo most tags, so how well hiders hide

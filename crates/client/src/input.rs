@@ -5,6 +5,9 @@
 //! Santa is simpler, for children: the sleigh always flies forward, A/D or
 //! Left/Right steer, Space, W, or Up climb, and S or Down drop fast.
 //!
+//! An angel walks like any hider, holding Space to fly up and C or Shift
+//! to swoop down; let go of both and it glides.
+//!
 //! The touch pads (`touch`) push by how far the thumb is from their middle:
 //! they walk slower, turn gentler, and hold Santa level in between.
 //!
@@ -70,6 +73,9 @@ pub struct Controls {
     script: Option<Script>,
     /// Steering Santa's sleigh: see the module docs.
     santa: bool,
+    /// Flying an angel: see the module docs.
+    wings: bool,
+    dive_held: bool,
     /// The left touch pad's push, 1 forward or up, while a thumb is on it.
     lift: Option<f32>,
     /// The right touch pad's push, 1 turning right.
@@ -80,6 +86,21 @@ impl Controls {
     /// Whether the keys steer Santa's sleigh rather than walk.
     pub fn set_santa(&mut self, santa: bool) {
         self.santa = santa;
+    }
+
+    /// Whether the player flies on wings, so the dive key drops.
+    pub fn set_wings(&mut self, wings: bool) {
+        self.wings = wings;
+    }
+
+    /// The dive key, C or Shift, went down or up.
+    pub fn dive(&mut self, down: bool) {
+        self.dive_held = down;
+    }
+
+    /// Whether `code`, a `KeyboardEvent.code`, is the dive key.
+    pub fn is_dive(code: &str) -> bool {
+        matches!(code, "KeyC" | "ShiftLeft" | "ShiftRight")
     }
 
     pub fn key(&mut self, dir: Dir, down: bool) {
@@ -103,6 +124,7 @@ impl Controls {
         self.steer = None;
         self.jump_held = false;
         self.jump_queued = false;
+        self.dive_held = false;
     }
 
     /// The jump key or button went down or up.
@@ -123,11 +145,16 @@ impl Controls {
         jump
     }
 
-    /// How Santa's sleigh climbs this tick, as `game::Input::climb`: S or
-    /// Down dives, a thumb on the left pad holds its push, and otherwise
-    /// the sleigh glides.
+    /// How Santa's sleigh or an angel climbs this tick, as
+    /// `game::Input::climb`. Santa: S or Down dives, a thumb on the left pad
+    /// holds its push, and otherwise the sleigh glides. An angel: the dive
+    /// key drops, and otherwise it glides, or climbs on jump.
     pub fn climb(&self) -> Option<f32> {
-        if self.script.is_some() || !self.santa {
+        if self.script.is_some() {
+            None
+        } else if self.wings && !self.santa {
+            self.dive_held.then_some(-1.0)
+        } else if !self.santa {
             None
         } else if self.held[Dir::Back as usize] {
             Some(-1.0)
@@ -415,6 +442,23 @@ mod tests {
         c.jump(true);
         c.release_keys();
         assert!(!c.take_jump(), "focus lost drops the press");
+    }
+
+    #[test]
+    fn an_angel_walks_on_w_and_s_and_dives_on_c_but_a_walker_does_not() {
+        let mut c = Controls::default();
+        c.set_wings(true);
+        c.key(Dir::Back, true);
+        assert_eq!(c.intent().0, Vec2::new(-1.0, 0.0), "S walks back");
+        assert_eq!(c.climb(), None, "and glides");
+        assert!(Controls::is_dive("KeyC"));
+        c.dive(true);
+        assert_eq!(c.climb(), Some(-1.0));
+        c.release_keys();
+        assert_eq!(c.climb(), None);
+        c.set_wings(false);
+        c.dive(true);
+        assert_eq!(c.climb(), None, "a walker cannot dive");
     }
 
     #[test]

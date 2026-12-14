@@ -274,6 +274,7 @@ pub fn circling_santa(now_ms: f64) -> AvatarView {
         role: Role::Seeker,
         status: Status::Active,
         control: game::Control::Human,
+        costume: game::Costume::Gingerbread,
     }
 }
 
@@ -313,6 +314,7 @@ mod tests {
             role,
             status,
             control: Control::Human,
+            costume: game::Costume::of(PlayerId(id)),
         }
     }
 

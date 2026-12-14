@@ -14,6 +14,7 @@
 
 use std::collections::VecDeque;
 
+use crate::costume::Costume;
 use crate::geom::Vec2;
 use crate::model::{
     AvatarState, Body, Control, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Status,
@@ -64,6 +65,7 @@ pub struct AvatarView {
     pub role: Role,
     pub status: Status,
     pub control: Control,
+    pub costume: Costume,
 }
 
 /// Everything the engine and HUD read for one frame.
@@ -281,9 +283,7 @@ impl Replica {
         self.next_input += 1;
         if !self.paused {
             let tuning = Tuning::new(self.config.balance);
-            let body = advance(
-                self.phase, me.role, me.status, tuning, me.body, &input, world,
-            );
+            let body = advance(self.phase, &me, tuning, &input, world);
             self.predicted = Some(AvatarState { body, ..me });
         }
         if self.pending.len() == MAX_PENDING {
@@ -304,22 +304,14 @@ impl Replica {
             self.predicted = None;
             return;
         };
-        let mut body = server.body;
+        let mut me = server;
         let tuning = Tuning::new(self.config.balance);
         // The room consumes inputs sent while paused without moving anyone.
         let replayed = if self.paused { 0 } else { self.pending.len() };
         for input in self.pending.iter().take(replayed) {
-            body = advance(
-                self.phase,
-                server.role,
-                server.status,
-                tuning,
-                body,
-                input,
-                world,
-            );
+            me.body = advance(self.phase, &me, tuning, input, world);
         }
-        self.predicted = Some(AvatarState { body, ..server });
+        self.predicted = Some(me);
     }
 
     fn observe_clock(&mut self, tick: Tick, now_ms: f64) {
@@ -349,6 +341,7 @@ impl Replica {
             role: s.role,
             status: s.status,
             control: Control::Human,
+            costume: s.costume,
         });
         let at = self.server_ticks(now_ms) - INTERP_MS / TICK_MS;
         let others = match self.snapshots.back() {
@@ -363,6 +356,7 @@ impl Replica {
                     role: a.role,
                     status: a.status,
                     control: control(a.id),
+                    costume: a.costume,
                 })
                 .collect(),
         };

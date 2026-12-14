@@ -56,6 +56,7 @@ pub struct Avatar {
     pub yaw: f32,
     pub role: String,
     pub status: String,
+    pub costume: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -138,6 +139,7 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
                 yaw: a.body.yaw,
                 role: name(a.role),
                 status: name(a.status),
+                costume: name(a.costume),
             })
             .collect();
     p.world = v.world.map(|w| World {

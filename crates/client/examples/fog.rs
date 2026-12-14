@@ -32,6 +32,7 @@ fn main() {
                 role,
                 status: Status::Active,
                 control: Control::Human,
+                costume: game::Costume::of(id),
             }
         })
         .collect();

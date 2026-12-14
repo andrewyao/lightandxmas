@@ -170,6 +170,7 @@ mod tests {
             role: Role::Hider,
             status: Status::Active,
             control: Control::Human,
+            costume: game::Costume::of(PlayerId(id)),
         }
     }
 
