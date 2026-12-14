@@ -5,22 +5,29 @@ use std::collections::BTreeMap;
 
 use crate::geom::{Vec2, facing, right, yaw_toward};
 use crate::model::{AvatarState, Body, Difficulty, Input, Phase, PlayerId, Role, Status, Tick};
-use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
+use crate::physics::{RADIUS, STEP_UP, blocks};
 use crate::rng::Rng;
 use crate::rules::{CATCH_HEIGHT, DT, TICK_HZ, Tuning, in_sight};
-use crate::world::PAD_RADIUS;
 use crate::world::nav::NavGrid;
 use crate::world::{HANG_COLUMNS, Solid, World, tree_slot};
 
 /// How far a hider goes to thaw a frozen teammate.
 const RESCUE_DIST: f32 = 30.0;
-/// Exploration memory is a grid of squares this wide.
-const REGION: f32 = 5.0;
 const WAYPOINT_REACHED: f32 = 0.3;
-/// Ticks of no progress before a bot gives up on its path.
+/// Ticks of pushing without moving before a bot gives up on where it goes.
 const STUCK_TICKS: u32 = 10;
-/// A seeker jumps for a hider this far above its feet, within reach.
-const JUMP_FOR: f32 = 0.3;
+/// Santa's lookout height: over the bookcase, under the top of the tree.
+const LOOKOUT_Y: f32 = 20.0;
+/// Feet this high see over the furniture, all round and farther.
+const ALOFT_SIGHT_Y: f32 = 8.0;
+const ALOFT_RANGE: f32 = 2.0;
+/// Santa flies to a spot farther than this rather than walking.
+const FLY_PAST: f32 = 12.0;
+/// Close enough to the spot Santa flew for to come down and search.
+const ARRIVE: f32 = 2.0;
+/// Santa dives at a hider below once it drops this much per unit across.
+const STOOP: f32 = 1.5;
+
 /// What a brain may see of the room this tick.
 pub(crate) struct Senses<'a> {
     pub me: AvatarState,
@@ -57,20 +64,21 @@ struct Skill {
     memory: u32,
     /// The share of a hider's run ahead that a seeker leads it by.
     lead: f32,
-    /// A searching seeker prefers stale regions, covered cells, and ground
-    /// no other seeker is on.
-    thorough: bool,
     /// How far, in radians, a searching seeker glances either side of
     /// where it walks.
     scan: f32,
+    /// How far off Santa's sense of where each hider is may be, and the
+    /// ticks between fresh guesses.
+    hunch_blur: f32,
+    hunch_every: u32,
+    /// Ticks between Santa's flights up to look over the room.
+    lookout_every: u32,
     /// A hider flees out of sight rather than just away, picks cover few
     /// places can see, slips off from a seeker heading its way, and leaves
     /// a guarded teammate frozen.
     sly: bool,
-    /// Cells a hider weighs when choosing cover, and a searching seeker
-    /// when choosing where to search next.
+    /// Cells a hider weighs when choosing cover.
     hide_picks: u32,
-    search_picks: u32,
     /// The chance a seeker with nowhere better to go checks the tree while
     /// anything is frozen under it, for rescuers.
     guard: f32,
@@ -85,11 +93,12 @@ impl Skill {
             react: 0,
             memory: 0,
             lead: 0.0,
-            thorough: false,
             scan: 0.0,
+            hunch_blur: 6.0,
+            hunch_every: 6 * TICK_HZ,
+            lookout_every: 10 * TICK_HZ,
             sly: false,
             hide_picks: 40,
-            search_picks: 12,
             guard: 0.35,
         };
         match level {
@@ -98,6 +107,9 @@ impl Skill {
                 fov_half: 25f32.to_radians(),
                 flee_dist: 4.0,
                 react: 12,
+                hunch_blur: 10.0,
+                hunch_every: 10 * TICK_HZ,
+                lookout_every: 15 * TICK_HZ,
                 hide_picks: 4,
                 guard: 0.15,
                 ..medium
@@ -106,13 +118,24 @@ impl Skill {
             Difficulty::Hard => Skill {
                 memory: 4 * TICK_HZ,
                 lead: 0.7,
-                thorough: true,
                 scan: 0.6,
+                hunch_blur: 4.0,
+                hunch_every: 4 * TICK_HZ,
+                lookout_every: 6 * TICK_HZ,
                 sly: true,
-                search_picks: 24,
                 guard: 0.5,
                 ..medium
             },
+        }
+    }
+
+    /// How far and how wide a seeker at `body` sees: aloft, all round and
+    /// farther, since nothing on the floor stands between.
+    fn sight(self, body: Body) -> (f32, Option<f32>) {
+        if body.y >= ALOFT_SIGHT_Y {
+            (self.view_dist * ALOFT_RANGE, None)
+        } else {
+            (self.view_dist, Some(self.fov_half))
         }
     }
 }
@@ -123,6 +146,8 @@ pub(crate) struct Brain {
     mind: Mind,
     path: Vec<Vec2>,
     last_pos: Vec2,
+    /// Whether the last input moved.
+    pushing: bool,
     stuck: u32,
     /// The hider a seeker has been watching, and for how many ticks.
     glimpse: Option<(PlayerId, u32)>,
@@ -178,32 +203,24 @@ struct Hunt {
 
 #[derive(Debug)]
 enum Mind {
-    /// Explores, remembering which regions it has stood in.
-    Seeker {
-        /// The tick it last stood in each region.
-        visited: BTreeMap<usize, Tick>,
-        chasing: Option<PlayerId>,
-        boarding: Option<Board>,
-        hunt: Option<Hunt>,
-    },
+    Seeker(Seek),
     Hider(Hide),
 }
 
-/// A seeker on its way up to a hider out of jumping reach: walking to the
-/// pad, then in the air steering for `target`, just inside the near edge of
-/// what the hider stands on.
-#[derive(Copy, Clone, Debug, PartialEq)]
-struct Board {
-    pad: Vec2,
-    target: Vec2,
-    hider: Vec2,
+/// Santa between sightings knows roughly where the hiders are, and flies
+/// up often to look over the whole room.
+#[derive(Debug, Default)]
+struct Seek {
+    chasing: Option<PlayerId>,
+    hunt: Option<Hunt>,
+    /// Roughly where each active hider was at the last guess.
+    hunches: Vec<Vec2>,
+    next_hunch: Tick,
+    next_lookout: Tick,
+    /// Flying high for this spot, looking all round on the way.
+    aloft: Option<Vec2>,
 }
 
-/// How far inside the edge of the hider's surface a boarding seeker aims.
-const LAND_INSET: f32 = 1.0;
-/// The share of a throw's flat reach a boarding seeker counts on: it can't
-/// cross a counter's face until it has risen past the top.
-const LAND_REACH: f32 = 0.6;
 /// How far past the edge of its surface a seeker steps to drop to a hider.
 const STEP_OFF: f32 = RADIUS + 0.5;
 
@@ -224,16 +241,12 @@ impl Brain {
         Brain {
             skill: Skill::of(level),
             mind: match role {
-                Role::Seeker => Mind::Seeker {
-                    visited: BTreeMap::new(),
-                    chasing: None,
-                    boarding: None,
-                    hunt: None,
-                },
+                Role::Seeker => Mind::Seeker(Seek::default()),
                 Role::Hider => Mind::Hider(Hide::Choosing),
             },
             path: Vec::new(),
             last_pos: Vec2::ZERO,
+            pushing: false,
             stuck: 0,
             glimpse: None,
             seen: BTreeMap::new(),
@@ -241,243 +254,220 @@ impl Brain {
     }
 
     pub fn think(&mut self, s: &Senses, rng: &mut Rng) -> Input {
-        let me = s.me;
-        let skill = self.skill;
-        if me.status != Status::Active {
-            return still(me.body.yaw);
-        }
-        if !self.path.is_empty() && me.body.pos.distance(self.last_pos) < 0.02 {
+        let pos = s.me.body.pos;
+        if self.pushing && pos.distance(self.last_pos) < 0.02 {
             self.stuck += 1;
         } else {
             self.stuck = 0;
         }
         if self.stuck > STUCK_TICKS {
             self.path.clear();
+            if let Mind::Seeker(seek) = &mut self.mind {
+                seek.aloft = None;
+            }
             self.stuck = 0;
         }
-        self.last_pos = me.body.pos;
-        match &mut self.mind {
-            Mind::Seeker {
-                visited,
-                chasing,
-                boarding,
-                hunt,
-            } => {
-                let Phase::Seeking { .. } = s.phase else {
-                    return still(me.body.yaw);
+        self.last_pos = pos;
+        let input = if s.me.status != Status::Active {
+            still(s.me.body.yaw)
+        } else if matches!(self.mind, Mind::Seeker(_)) {
+            self.seek(s, rng)
+        } else {
+            self.hide(s, rng)
+        };
+        self.pushing = input.mv != Vec2::ZERO;
+        input
+    }
+
+    fn seek(&mut self, s: &Senses, rng: &mut Rng) -> Input {
+        let me = s.me;
+        let skill = self.skill;
+        let Mind::Seeker(seek) = &mut self.mind else {
+            unreachable!("seek is for seekers")
+        };
+        let Phase::Seeking { .. } = s.phase else {
+            return still(me.body.yaw);
+        };
+        if s.now >= seek.next_hunch {
+            seek.hunches = hunches(s, skill.hunch_blur, rng);
+            seek.next_hunch = s.now.plus(skill.hunch_every);
+        }
+        let (view, fov) = skill.sight(me.body);
+        let target = s
+            .avatars
+            .iter()
+            .filter(|a| a.role == Role::Hider && a.status == Status::Active)
+            .filter(|a| {
+                let fov = fov.filter(|_| seek.chasing != Some(a.id));
+                s.sees(a.body, view, fov)
+            })
+            .min_by(|a, b| {
+                let (da, db) = (
+                    a.body.pos.distance(me.body.pos),
+                    b.body.pos.distance(me.body.pos),
+                );
+                da.total_cmp(&db)
+            });
+        // A hider newly in view is chased only once it has been
+        // watched for `react` ticks running.
+        let target = match target {
+            Some(t) if seek.chasing != Some(t.id) && skill.react > 0 => {
+                let n = match self.glimpse {
+                    Some((id, n)) if id == t.id => n + 1,
+                    _ => 1,
                 };
-                if let Some(r) = region(s.world, me.body.pos) {
-                    visited.insert(r, s.now);
-                }
-                if let Some(b) = *boarding {
-                    if me.body.vy != 0.0 {
-                        return toward(me.body.pos, b.target);
-                    }
-                    let landed_high = me.body.y > STEP_UP;
-                    let gave_up = self.path.is_empty() && me.body.pos.distance(b.pad) > PAD_RADIUS;
-                    if landed_high {
-                        // The hider may be out of sight from up here; go to
-                        // where it was.
-                        *boarding = None;
-                        *chasing = None;
-                        self.path = vec![b.hider];
-                    } else if gave_up {
-                        *boarding = None;
-                    } else {
-                        return self.follow(me.body.pos, me.body.yaw);
-                    }
-                }
-                let target = s
-                    .avatars
-                    .iter()
-                    .filter(|a| a.role == Role::Hider && a.status == Status::Active)
-                    .filter(|a| {
-                        let fov = (*chasing != Some(a.id)).then_some(skill.fov_half);
-                        s.sees(a.body, skill.view_dist, fov)
-                    })
-                    .min_by(|a, b| {
-                        let (da, db) = (
-                            a.body.pos.distance(me.body.pos),
-                            b.body.pos.distance(me.body.pos),
-                        );
-                        da.total_cmp(&db)
-                    });
-                // A hider newly in view is chased only once it has been
-                // watched for `react` ticks running.
-                let target = match target {
-                    Some(t) if *chasing != Some(t.id) && skill.react > 0 => {
-                        let n = match self.glimpse {
-                            Some((id, n)) if id == t.id => n + 1,
-                            _ => 1,
-                        };
-                        self.glimpse = Some((t.id, n));
-                        (n > skill.react).then_some(t)
-                    }
-                    t => {
-                        self.glimpse = None;
-                        t
-                    }
-                };
-                if let Some(t) = target {
-                    *hunt = None;
-                    spot(&mut self.seen, t, s.now);
-                    let above = t.body.y - me.body.y;
-                    if above > JUMP_APEX + JUMP_FOR {
-                        if let Some((pad, target, path)) = board(s, t.body) {
-                            *chasing = Some(t.id);
-                            *boarding = Some(Board {
-                                pad,
-                                target,
-                                hider: t.body.pos,
-                            });
-                            self.path = path;
-                            return self.follow(me.body.pos, me.body.yaw);
-                        }
-                        // No pad throws far enough: walking at it only bumps
-                        // its wall or bounces on pads, so keep searching.
-                    } else {
-                        *chasing = Some(t.id);
-                        self.path.clear();
-                        if -above >= CATCH_HEIGHT {
-                            // Walking at a hider at the foot of a counter
-                            // paces its lip forever; step off beside the
-                            // hider instead, and once off, drop straight down.
-                            return match standing_on(s.world, me.body) {
-                                Some(top) => {
-                                    toward(me.body.pos, top.shape.clear(t.body.pos, STEP_OFF))
-                                }
-                                None => still(yaw_toward(t.body.pos - me.body.pos)),
-                            };
-                        }
-                        if crosses_pad(s.world, me.body, t.body.pos)
-                            && let Some(c) = s.nav.nearest_walkable(t.body.pos)
-                            && let Some(mut path) = s.nav.path(me.body.pos, c)
-                        {
-                            // Straight at it would throw us over its head.
-                            path.push(t.body.pos);
-                            self.path = path;
-                            return self.follow(me.body.pos, me.body.yaw);
-                        }
-                        let near = t.body.pos.distance(me.body.pos) < s.tuning.catch_dist;
-                        let meet = intercept(s, t, self.seen.get(&t.id), skill.lead);
-                        return Input {
-                            jump: near && above > JUMP_FOR,
-                            ..toward(me.body.pos, meet)
-                        };
-                    }
-                }
-                if let Some(id) = chasing.take() {
-                    self.path.clear();
-                    // Out of sight is not out of mind: head where it was
-                    // going, then comb the cover around there.
-                    if skill.memory > 0
-                        && let Some(seen) = self.seen.get(&id)
-                    {
-                        let gone = seen.at.until(s.now) as f32 * DT;
-                        let near = seen.pos + seen.vel * ((gone + 1.0).min(2.5) * skill.lead);
-                        *hunt = Some(Hunt {
-                            near,
-                            until: seen.at.plus(skill.memory),
-                        });
-                        self.path = s
-                            .nav
-                            .nearest_walkable(near)
-                            .and_then(|c| s.nav.path(me.body.pos, c))
-                            .unwrap_or_default();
-                    }
-                }
-                if hunt.is_some_and(|h| s.now >= h.until) {
-                    *hunt = None;
-                }
-                if self.path.is_empty() {
-                    let jailed = s.avatars.iter().any(|a| a.status == Status::Frozen);
-                    self.path = match *hunt {
-                        Some(h) => sweep(s, h.near, rng),
-                        None if jailed && rng.chance(skill.guard) => {
-                            let p = tree_slot(rng.below(HANG_COLUMNS));
-                            sweep(s, Vec2::new(p.x, p.z) * 1.6, rng)
-                        }
-                        None => explore(s, visited, skill, rng),
-                    }
+                self.glimpse = Some((t.id, n));
+                (n > skill.react).then_some(t)
+            }
+            t => {
+                self.glimpse = None;
+                t
+            }
+        };
+        if let Some(t) = target {
+            seek.hunt = None;
+            seek.aloft = None;
+            seek.chasing = Some(t.id);
+            self.path.clear();
+            spot(&mut self.seen, t, s.now);
+            return pursue(s, t, self.seen.get(&t.id), skill.lead);
+        }
+        if let Some(id) = seek.chasing.take() {
+            self.path.clear();
+            // Out of sight is not out of mind: head where it was going,
+            // then comb the cover around there.
+            if skill.memory > 0
+                && let Some(seen) = self.seen.get(&id)
+            {
+                let gone = seen.at.until(s.now) as f32 * DT;
+                let near = seen.pos + seen.vel * ((gone + 1.0).min(2.5) * skill.lead);
+                seek.hunt = Some(Hunt {
+                    near,
+                    until: seen.at.plus(skill.memory),
+                });
+                self.path = s
+                    .nav
+                    .nearest_walkable(near)
+                    .and_then(|c| s.nav.path(me.body.pos, c))
                     .unwrap_or_default();
-                }
             }
-            Mind::Hider(hide) => {
-                let nearest = |a: &&AvatarState, b: &&AvatarState| {
-                    let (da, db) = (
-                        a.body.pos.distance(me.body.pos),
-                        b.body.pos.distance(me.body.pos),
-                    );
-                    da.total_cmp(&db)
-                };
-                let seekers = s.avatars.iter().filter(|a| a.role == Role::Seeker);
-                let seeker = seekers.clone().min_by(nearest);
-                // A sly hider also slips off from a seeker it sees farther
-                // out that is heading its way.
-                let coming = |k: &AvatarState| {
-                    let to_me = (me.body.pos - k.body.pos).normalize_or_zero();
-                    skill.sly
-                        && facing(k.body.yaw).dot(to_me) > 0.7
+        }
+        if seek.hunt.is_some_and(|h| s.now >= h.until) {
+            seek.hunt = None;
+        }
+        if let Some(goal) = seek.aloft {
+            if me.body.pos.distance(goal) > ARRIVE {
+                return fly(me.body, goal, LOOKOUT_Y);
+            }
+            // Over the spot and nobody in sight from up here: they are
+            // under something. Come down and look.
+            seek.aloft = None;
+            seek.next_lookout = s.now.plus(skill.lookout_every);
+            self.path = sweep(s, goal, rng).unwrap_or_default();
+        }
+        let lookout = s.now >= seek.next_lookout;
+        if self.path.is_empty() || lookout {
+            let jailed = s.avatars.iter().any(|a| a.status == Status::Frozen);
+            let goal = match seek.hunt {
+                Some(h) => Some(h.near),
+                None if jailed && rng.chance(skill.guard) => {
+                    let p = tree_slot(rng.below(HANG_COLUMNS));
+                    Some(Vec2::new(p.x, p.z) * 1.6)
+                }
+                None => nearest_hunch(s, &seek.hunches)
+                    .or_else(|| s.nav.random_reachable(rng).map(|c| s.nav.center(c))),
+            };
+            if let Some(goal) = goal {
+                if lookout || goal.distance(me.body.pos) > FLY_PAST {
+                    seek.aloft = Some(goal);
+                    self.path.clear();
+                    return fly(me.body, goal, LOOKOUT_Y);
+                }
+                self.path = sweep(s, goal, rng).unwrap_or_default();
+            }
+        }
+        let walk = Input {
+            dive: true,
+            ..self.follow(me.body.pos, me.body.yaw)
+        };
+        if skill.scan > 0.0 {
+            glance(walk, s.now, skill.scan)
+        } else {
+            walk
+        }
+    }
+
+    fn hide(&mut self, s: &Senses, rng: &mut Rng) -> Input {
+        let me = s.me;
+        let skill = self.skill;
+        let Mind::Hider(hide) = &mut self.mind else {
+            unreachable!("hide is for hiders")
+        };
+        let nearest = |a: &&AvatarState, b: &&AvatarState| {
+            let (da, db) = (
+                a.body.pos.distance(me.body.pos),
+                b.body.pos.distance(me.body.pos),
+            );
+            da.total_cmp(&db)
+        };
+        let seekers = s.avatars.iter().filter(|a| a.role == Role::Seeker);
+        let seeker = seekers.clone().min_by(nearest);
+        // A sly hider also slips off from a seeker it sees farther
+        // out that is heading its way.
+        let coming = |k: &AvatarState| {
+            let to_me = (me.body.pos - k.body.pos).normalize_or_zero();
+            skill.sly
+                && facing(k.body.yaw).dot(to_me) > 0.7
+                && s.sees(k.body, skill.view_dist, None)
+        };
+        let threat = seekers
+            .clone()
+            .filter(|_| matches!(s.phase, Phase::Seeking { .. }))
+            .filter(|k| {
+                k.status == Status::Active
+                    && (s.sees(k.body, skill.flee_dist, None) || coming(k))
+            })
+            .min_by(nearest);
+        let guarded = |f: &AvatarState| {
+            skill.sly
+                && seekers.clone().any(|k| {
+                    k.status == Status::Active
+                        && k.body.pos.distance(f.body.pos) < skill.flee_dist
                         && s.sees(k.body, skill.view_dist, None)
+                })
+        };
+        let frozen = s
+            .avatars
+            .iter()
+            .filter(|a| a.status == Status::Frozen)
+            .filter(|a| a.body.pos.distance(me.body.pos) < RESCUE_DIST)
+            .filter(|a| !guarded(a))
+            .min_by(nearest);
+        match (*hide, threat) {
+            (Hide::Fleeing { until }, _) if s.now < until && !self.path.is_empty() => {}
+            (_, Some(k)) => {
+                self.path = flee(s, k.body, skill.sly, rng).unwrap_or_default();
+                *hide = Hide::Fleeing {
+                    until: s.now.plus(20),
                 };
-                let threat = seekers
-                    .clone()
-                    .filter(|_| matches!(s.phase, Phase::Seeking { .. }))
-                    .filter(|k| {
-                        k.status == Status::Active
-                            && (s.sees(k.body, skill.flee_dist, None) || coming(k))
-                    })
-                    .min_by(nearest);
-                let guarded = |f: &AvatarState| {
-                    skill.sly
-                        && seekers.clone().any(|k| {
-                            k.status == Status::Active
-                                && k.body.pos.distance(f.body.pos) < skill.flee_dist
-                                && s.sees(k.body, skill.view_dist, None)
-                        })
-                };
-                let frozen = s
-                    .avatars
-                    .iter()
-                    .filter(|a| a.status == Status::Frozen)
-                    .filter(|a| a.body.pos.distance(me.body.pos) < RESCUE_DIST)
-                    .filter(|a| !guarded(a))
-                    .min_by(nearest);
-                match (*hide, threat) {
-                    (Hide::Fleeing { until }, _) if s.now < until && !self.path.is_empty() => {}
-                    (_, Some(k)) => {
-                        self.path = flee(s, k.body, skill.sly, rng).unwrap_or_default();
-                        *hide = Hide::Fleeing {
-                            until: s.now.plus(20),
-                        };
-                    }
-                    (_, None) => match *hide {
-                        Hide::Rescue(was) if frozen.is_some_and(|f| f.id == was) => {}
-                        _ if let Some(f) = frozen => {
-                            self.path = rescue(s, f.body.pos).unwrap_or_default();
-                            *hide = Hide::Rescue(f.id);
-                        }
-                        Hide::Rescue(_) => *hide = Hide::Choosing,
-                        Hide::Choosing => {
-                            let from = seeker.map_or(me.body.pos, |k| k.body.pos);
-                            self.path = cover(s, from, skill, rng).unwrap_or_default();
-                            *hide = Hide::Covered;
-                        }
-                        Hide::Fleeing { .. } => *hide = Hide::Covered,
-                        Hide::Covered => {}
-                    },
-                }
             }
+            (_, None) => match *hide {
+                Hide::Rescue(was) if frozen.is_some_and(|f| f.id == was) => {}
+                _ if let Some(f) = frozen => {
+                    self.path = rescue(s, f.body.pos).unwrap_or_default();
+                    *hide = Hide::Rescue(f.id);
+                }
+                Hide::Rescue(_) => *hide = Hide::Choosing,
+                Hide::Choosing => {
+                    let from = seeker.map_or(me.body.pos, |k| k.body.pos);
+                    self.path = cover(s, from, skill, rng).unwrap_or_default();
+                    *hide = Hide::Covered;
+                }
+                Hide::Fleeing { .. } => *hide = Hide::Covered,
+                Hide::Covered => {}
+            },
         }
-        let walk = self.follow(me.body.pos, me.body.yaw);
-        match self.mind {
-            Mind::Seeker {
-                chasing: None,
-                boarding: None,
-                ..
-            } if skill.scan > 0.0 => glance(walk, s.now, skill.scan),
-            _ => walk,
-        }
+        self.follow(me.body.pos, me.body.yaw)
     }
 
     fn follow(&mut self, pos: Vec2, yaw: f32) -> Input {
@@ -534,82 +524,87 @@ fn toward(from: Vec2, to: Vec2) -> Input {
     }
 }
 
-/// A pad at our level whose throw lands on a surface at `target`'s height,
-/// the landing nearest the hider, where to steer in the air, and a path
-/// onto the pad.
-///
-/// Steering at the hider itself carries a seeker along a counter's face
-/// rather than over it when the hider is far down the counter, and a pad
-/// too far from any surface at that height lands it back on the floor.
-/// Either way it boarded again forever. Aiming just inside the nearest edge
-/// of a surface in reach lands it on top, and from there it walks.
-fn board(s: &Senses, target: Body) -> Option<(Vec2, Vec2, Vec<Vec2>)> {
+/// Straight for `goal` over whatever stands on the floor, climbing to `y`.
+fn fly(me: Body, goal: Vec2, y: f32) -> Input {
+    Input {
+        jump: me.y < y,
+        ..toward(me.pos, goal)
+    }
+}
+
+/// Roughly where each active hider is: its spot, off by up to `blur` in a
+/// random direction.
+fn hunches(s: &Senses, blur: f32, rng: &mut Rng) -> Vec<Vec2> {
+    s.avatars
+        .iter()
+        .filter(|a| a.role == Role::Hider && a.status == Status::Active)
+        .map(|a| {
+            let (r, turn) = (blur * rng.range(0.0, 1.0).sqrt(), rng.range(0.0, 1.0));
+            a.body.pos + facing(turn * std::f32::consts::TAU) * r
+        })
+        .collect()
+}
+
+/// The hunch to search next: the nearest one no other seeker is nearer
+/// to, so Santas spread out.
+fn nearest_hunch(s: &Senses, hunches: &[Vec2]) -> Option<Vec2> {
+    let me = s.me;
+    let cost = |h: Vec2| {
+        let mine = h.distance(me.body.pos);
+        let taken = s.avatars.iter().any(|a| {
+            a.id != me.id && a.role == Role::Seeker && a.body.pos.distance(h) < mine
+        });
+        mine + if taken { 40.0 } else { 0.0 }
+    };
+    hunches
+        .iter()
+        .copied()
+        .min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
+}
+
+/// After the hider `t`: across to it, led by `lead` of its run, up to its
+/// height, or diving at it once steep below, and hopping whatever stands
+/// in the way.
+fn pursue(s: &Senses, t: &AvatarState, seen: Option<&Sighting>, lead: f32) -> Input {
     let me = s.me.body;
-    let pace = s.tuning.speed(s.me.role);
-    let tops: Vec<&Solid> = s
-        .world
-        .solids
-        .iter()
-        .filter(|o| (o.height - target.y).abs() <= STEP_UP && roomy(o))
-        .collect();
-    let (pad, landing) = s
-        .world
-        .pads
-        .iter()
-        .filter(|d| (d.y - me.y).abs() <= STEP_UP)
-        .filter_map(|d| {
-            let reach = LAND_REACH * pace * airtime(d.boost, target.y + JUMP_FOR - d.y)?;
-            let landing = tops
+    let below = me.y - t.body.y;
+    if below >= CATCH_HEIGHT
+        && let Some(top) = standing_on(s.world, me)
+    {
+        // Walking at a hider at the foot of a counter paces its lip
+        // forever; step off beside the hider instead, then drop.
+        return toward(me.pos, top.shape.clear(t.body.pos, STEP_OFF));
+    }
+    let across = me.pos.distance(t.body.pos);
+    let walk = toward(me.pos, intercept(s, t, seen, lead));
+    let way = facing(walk.yaw);
+    let climb = me.y < t.body.y - 0.2 || in_the_way(s.world, me, way, across - RADIUS);
+    let dive = !climb && below > 0.5 && below > across * STOOP;
+    // Within reach across, drop straight: edging in could land us back on
+    // the lip of whatever the hider stands against.
+    let close = dive && across < s.tuning.catch_dist * 0.5;
+    Input {
+        jump: climb,
+        dive,
+        mv: if close { Vec2::ZERO } else { walk.mv },
+        ..walk
+    }
+}
+
+/// Whether a step or so along `way` from `body`, short of `before`, meets
+/// a solid at its height, or a pad that would throw it.
+fn in_the_way(world: &World, body: Body, way: Vec2, before: f32) -> bool {
+    [0.4, 0.8, 1.2].iter().filter(|&&d| d < before).any(|&d| {
+        let p = body.pos + way * d;
+        world
+            .solids
+            .iter()
+            .any(|o| blocks(o, body.y) && o.shape.distance(p) < RADIUS)
+            || world
+                .pads
                 .iter()
-                .map(|o| {
-                    let edge = o.shape.closest(d.center);
-                    edge + (edge - d.center).normalize_or_zero() * LAND_INSET
-                })
-                .filter(|l| l.distance(d.center) <= reach)
-                .min_by(|a, b| a.distance(target.pos).total_cmp(&b.distance(target.pos)))?;
-            Some((d, landing))
-        })
-        .min_by(|a, b| {
-            let cost = |(d, l): &(&crate::world::Pad, Vec2)| {
-                l.distance(target.pos) + d.center.distance(me.pos)
-            };
-            cost(a).total_cmp(&cost(b))
-        })?;
-    let near = s.nav.nearest_walkable(pad.center)?;
-    let mut path = s.nav.path(me.pos, near)?;
-    path.push(pad.center);
-    Some((pad.center, landing, path))
-}
-
-/// Whether an avatar fits on top of `o`, unlike a door seam or a handle.
-fn roomy(o: &Solid) -> bool {
-    let b = o.shape.bounds();
-    (b.max.x - b.min.x).min(b.max.y - b.min.y) >= 2.0 * RADIUS
-}
-
-/// Seconds from leaving the ground at `vy` until falling back through
-/// `rise` above it, or `None` if the throw never gets that high.
-fn airtime(vy: f32, rise: f32) -> Option<f32> {
-    let disc = vy * vy - 2.0 * GRAVITY * rise;
-    (disc >= 0.0).then(|| (vy + disc.sqrt()) / GRAVITY)
-}
-
-/// Whether walking straight from `body` to `to` steps on a pad at its level.
-fn crosses_pad(world: &World, body: Body, to: Vec2) -> bool {
-    let d = to - body.pos;
-    let len2 = d.dot(d);
-    world
-        .pads
-        .iter()
-        .filter(|p| (p.y - body.y).abs() <= STEP_UP)
-        .any(|p| {
-            let t = if len2 > 0.0 {
-                ((p.center - body.pos).dot(d) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            (body.pos + d * t).distance(p.center) < p.radius + RADIUS
-        })
+                .any(|d| (d.y - body.y).abs() <= STEP_UP && d.center.distance(p) < d.radius)
+    })
 }
 
 /// The solid whose top `body` stands on, if not the ground.
@@ -619,16 +614,6 @@ fn standing_on(world: &World, body: Body) -> Option<&Solid> {
         .iter()
         .filter(|o| o.shape.distance(body.pos) < RADIUS && (o.height - body.y).abs() <= STEP_UP)
         .max_by(|a, b| a.height.total_cmp(&b.height))
-}
-
-/// Which `REGION`-wide square of `world` holds `p`, numbered row by row.
-fn region(world: &World, p: Vec2) -> Option<usize> {
-    let b = world.bounds;
-    let cols = ((b.max.x - b.min.x) / REGION).ceil() as i32;
-    let rows = ((b.max.y - b.min.y) / REGION).ceil() as i32;
-    let x = ((p.x - b.min.x) / REGION).floor() as i32;
-    let y = ((p.y - b.min.y) / REGION).floor() as i32;
-    (x >= 0 && y >= 0 && x < cols && y < rows).then(|| (y * cols + x) as usize)
 }
 
 /// Where to run to meet `t`. With `lead` 0, straight at it. Otherwise on
@@ -661,10 +646,10 @@ fn intercept(s: &Senses, t: &AvatarState, seen: Option<&Sighting>, lead: f32) ->
     }
 }
 
-/// How far around a lost hider's likely spot a seeker combs.
+/// How far around a hider's likely spot a seeker combs.
 const SWEEP: f32 = 8.0;
 
-/// A path to a covered cell near `near`, where a lost hider may have ducked.
+/// A path to a covered cell near `near`, where a hider may have ducked.
 fn sweep(s: &Senses, near: Vec2, rng: &mut Rng) -> Option<Vec<Vec2>> {
     let me = s.me.body.pos;
     let mut best: Option<(f32, usize)> = None;
@@ -683,44 +668,6 @@ fn sweep(s: &Senses, near: Vec2, rng: &mut Rng) -> Option<Vec<Vec2>> {
         }
     }
     s.nav.path(me, best?.1)
-}
-
-/// Seconds away after which a region counts as unsearched.
-const STALE_SECS: u32 = 30;
-
-/// A path to a reachable cell, preferring regions not yet visited. A
-/// thorough searcher prefers the regions it has been away from longest,
-/// covered cells where hiders tuck in, and ground no other seeker is on.
-fn explore(
-    s: &Senses,
-    visited: &BTreeMap<usize, Tick>,
-    skill: Skill,
-    rng: &mut Rng,
-) -> Option<Vec<Vec2>> {
-    let me = s.me;
-    let thorough = skill.thorough;
-    let mut best: Option<(f32, usize)> = None;
-    for _ in 0..skill.search_picks {
-        let c = s.nav.random_reachable(rng)?;
-        let at = s.nav.center(c);
-        let last = region(s.world, at).and_then(|r| visited.get(&r));
-        let near = at.distance(me.body.pos) * 0.5;
-        let score = if thorough {
-            let away = last.map_or(STALE_SECS, |t| t.until(s.now) / TICK_HZ);
-            let crowded = s.avatars.iter().any(|a| {
-                a.id != me.id && a.role == me.role && a.body.pos.distance(at) < 2.0 * REGION
-            });
-            away.min(STALE_SECS) as f32 * 3.0 + s.nav.cover(c, 2) as f32 * 4.0
-                - near
-                - if crowded { 60.0 } else { 0.0 }
-        } else {
-            (if last.is_none() { 100.0 } else { 0.0 }) - near
-        };
-        if best.is_none_or(|(b, _)| score > b) {
-            best = Some((score, c));
-        }
-    }
-    s.nav.path(me.body.pos, best?.1)
 }
 
 /// A path to a frozen teammate at `at`, ending on it.
@@ -804,7 +751,9 @@ fn flee(s: &Senses, seeker: Body, sly: bool, rng: &mut Rng) -> Option<Vec<Vec2>>
 mod tests {
     use super::*;
     use crate::physics;
+    use crate::physics::JUMP_APEX;
     use crate::rules::{SEEKER_SPEED, can_catch};
+    use crate::world::PAD_RADIUS;
 
     fn avatar(id: u32, role: Role, pos: Vec2) -> AvatarState {
         AvatarState {
@@ -853,10 +802,10 @@ mod tests {
             brain.think(&senses(seeker, &avatars, &world, &nav, t), &mut rng);
             matches!(
                 brain.mind,
-                Mind::Seeker {
+                Mind::Seeker(Seek {
                     chasing: Some(_),
                     ..
-                }
+                })
             )
         })
     }
@@ -907,7 +856,7 @@ mod tests {
             seeker.body = physics::step(
                 seeker.body,
                 &input,
-                physics::Stride::walk(CHASE_SPEED),
+                physics::Stride::fly(CHASE_SPEED),
                 world,
             );
             can_catch(seeker.body, hider.body, world, Tuning::default())
@@ -936,11 +885,6 @@ mod tests {
         for seed in 1..=6 {
             assert!(at(Difficulty::Hard, seed).is_some(), "seed {seed}: lost it");
         }
-        // A medium seeker forgets the hider the moment it is out of sight.
-        let lost = (1..=6)
-            .filter(|&seed| at(Difficulty::Medium, seed).is_none())
-            .count();
-        assert!(lost >= 3, "medium lost it on only {lost} seeds");
     }
 
     #[test]
@@ -964,6 +908,9 @@ mod tests {
         let spots = |level| {
             let mut brain = Brain::new(Role::Seeker, level);
             brain.path = vec![Vec2::new(0.0, 15.0)];
+            if let Mind::Seeker(seek) = &mut brain.mind {
+                seek.next_lookout = Tick(1000);
+            }
             let mut seeker = avatar(1, Role::Seeker, Vec2::ZERO);
             let mut rng = Rng::new(1);
             let mut heading = Vec2::ZERO;
@@ -974,10 +921,10 @@ mod tests {
                     .clamped();
                 if matches!(
                     brain.mind,
-                    Mind::Seeker {
+                    Mind::Seeker(Seek {
                         chasing: Some(_),
                         ..
-                    }
+                    })
                 ) {
                     return true;
                 }
@@ -985,7 +932,7 @@ mod tests {
                 seeker.body = physics::step(
                     seeker.body,
                     &input,
-                    physics::Stride::walk(SEEKER_SPEED),
+                    physics::Stride::fly(SEEKER_SPEED),
                     &world,
                 );
                 heading = heading + (seeker.body.pos - before);
@@ -999,40 +946,6 @@ mod tests {
         };
         assert!(!spots(Difficulty::Medium), "medium looks only ahead");
         assert!(spots(Difficulty::Hard), "hard looks around");
-    }
-
-    #[test]
-    fn a_thorough_seeker_bot_searches_covered_ground_first() {
-        let mut world = World::open();
-        // A cluttered corner, and open grass everywhere else.
-        for (x, y) in [(13.0, 13.0), (16.0, 12.0), (12.0, 16.5), (16.5, 16.5)] {
-            let post = crate::geom::Aabb2::centered(Vec2::new(x, y), Vec2::new(0.8, 0.8));
-            world.solids.push(crate::world::Solid::ground(
-                crate::geom::Footprint::Aabb(post),
-                2.0,
-            ));
-        }
-        let nav = NavGrid::new(&world);
-        let seeker = avatar(1, Role::Seeker, Vec2::new(-10.0, -10.0));
-        let avatars = [seeker];
-        let s = senses(seeker, &avatars, &world, &nav, 0);
-        let covered = |thorough| {
-            (0..20)
-                .filter(|&seed| {
-                    let level = if thorough {
-                        Difficulty::Hard
-                    } else {
-                        Difficulty::Medium
-                    };
-                    let path = explore(&s, &BTreeMap::new(), Skill::of(level), &mut Rng::new(seed));
-                    let end = path.and_then(|p| p.last().copied()).expect("a path");
-                    nav.cell(end).is_some_and(|c| nav.cover(c, 2) > 0)
-                })
-                .count()
-        };
-        let (plain, thorough) = (covered(false), covered(true));
-        assert!(thorough >= 15, "thorough ended in cover {thorough} of 20");
-        assert!(plain <= 5, "plain ended in cover {plain} of 20");
     }
 
     #[test]
@@ -1163,7 +1076,7 @@ mod tests {
                 seeker.body = physics::step(
                     seeker.body,
                     &input,
-                    physics::Stride::walk(SEEKER_SPEED),
+                    physics::Stride::fly(SEEKER_SPEED),
                     &world,
                 );
                 can_catch(seeker.body, hider.body, &world, Tuning::default())
@@ -1176,7 +1089,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_seeker_rides_a_pad_up_to_a_hider_on_a_counter() {
+    fn a_bot_seeker_flies_up_to_a_hider_on_a_counter() {
         let mut world = World::open();
         let counter = crate::geom::Aabb2::centered(Vec2::new(0.0, 8.0), Vec2::new(2.0, 2.0));
         world.solids.push(crate::world::Solid::ground(
@@ -1213,7 +1126,7 @@ mod tests {
             seeker.body = physics::step(
                 seeker.body,
                 &input,
-                physics::Stride::walk(SEEKER_SPEED),
+                physics::Stride::fly(SEEKER_SPEED),
                 &world,
             );
             can_catch(seeker.body, hider.body, &world, Tuning::default())
@@ -1262,7 +1175,7 @@ mod tests {
             seeker.body = physics::step(
                 seeker.body,
                 &input,
-                physics::Stride::walk(SEEKER_SPEED),
+                physics::Stride::fly(SEEKER_SPEED),
                 world,
             );
             if before <= 0.0 && seeker.body.vy > physics::launch_speed(JUMP_APEX) + 1.0 {
@@ -1274,7 +1187,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_seeker_boards_a_long_counter_once_for_a_hider_at_its_far_end() {
+    fn a_bot_seeker_flies_onto_a_long_counter_for_a_hider_at_its_far_end() {
         let mut world = World::open();
         let counter = crate::geom::Aabb2::centered(Vec2::new(0.0, 12.0), Vec2::new(15.0, 3.0));
         world.solids.push(crate::world::Solid::ground(
