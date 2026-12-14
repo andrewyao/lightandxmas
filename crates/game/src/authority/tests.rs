@@ -375,8 +375,16 @@ fn the_room_takes_an_ease_in_range_and_runs_the_round_it_draws() {
     net.start(1);
     let santas = rules::santas(2, tilted.difficulty);
     let tuning = round(&mut net).tuning;
-    assert_eq!(tuning, Tuning::at([0; rules::KNOBS], santas), "the round runs it");
-    assert_eq!(round(&mut net).world.houses.len(), 1, "one house at Santa's end");
+    assert_eq!(
+        tuning,
+        Tuning::at([0; rules::KNOBS], santas),
+        "the round runs it"
+    );
+    assert_eq!(
+        round(&mut net).world.houses.len(),
+        1,
+        "one house at Santa's end"
+    );
     let sent = net.take(1).into_iter().find_map(|m| match m {
         ServerMsg::RoundStart { tuning, .. } => Some(tuning),
         _ => None,
@@ -600,7 +608,11 @@ fn a_round_with_two_santas_plays_to_its_end_and_a_bot_santa_tags() {
             .collect();
         assert_eq!(santas.len(), 2, "seed {seed}");
         let houses = net.room.world().map(|w| w.houses.len());
-        assert_eq!(houses, Some(3), "seed {seed}: at full ease, one more house than Santas");
+        assert_eq!(
+            houses,
+            Some(3),
+            "seed {seed}: at full ease, one more house than Santas"
+        );
         net.tick_until(20 * 150, |p| matches!(p, Phase::Results { .. }));
         let msgs = net.take(1);
         assert_eq!(round_ends(&msgs).len(), 1, "seed {seed}: one RoundEnd");

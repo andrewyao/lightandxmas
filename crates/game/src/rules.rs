@@ -1,13 +1,13 @@
 //! The game's numbers, and who may move and catch.
 
 use crate::costume::{Build, Costume};
+use crate::geom::finite;
 use crate::geom::{Vec2, Vec3, facing};
 use crate::model::{AvatarState, Body, Difficulty, Input, Phase, Role, Status};
-use crate::geom::finite;
 use crate::physics::{self, Flight, JUMP_APEX, Stride};
 use crate::rng::Rng;
-use serde::{Deserialize, Serialize};
 use crate::world::{House, World, tree_slot};
+use serde::{Deserialize, Serialize};
 
 pub const TICK_HZ: u32 = 20;
 /// Seconds per tick. Every step in the game is exactly this long.
@@ -394,7 +394,10 @@ mod tests {
         );
         assert_eq!(mobility(hide, &plain(hider, active), t, false), walk);
         assert_eq!(mobility(hide, &plain(seeker, active), t, false), None);
-        assert_eq!(mobility(Phase::Lobby, &plain(hider, active), t, false), None);
+        assert_eq!(
+            mobility(Phase::Lobby, &plain(hider, active), t, false),
+            None
+        );
     }
 
     /// Where `costume` ends after `ticks` of running ahead from the
@@ -520,7 +523,11 @@ mod tests {
             let mut rng = Rng::new(seed);
             for ease in [0, MAX_EASE] {
                 let drawn = Tuning::draw(ease, Pins::default(), 2, &mut rng);
-                assert_eq!(drawn, Tuning::at([ease; KNOBS], 2), "seed {seed} ease {ease}");
+                assert_eq!(
+                    drawn,
+                    Tuning::at([ease; KNOBS], 2),
+                    "seed {seed} ease {ease}"
+                );
             }
             for ease in [3, 40, 97] {
                 let e = jittered(ease, &mut rng);
@@ -536,7 +543,9 @@ mod tests {
 
     #[test]
     fn a_pinned_knob_ignores_the_ease_and_the_jitter() {
-        let pins = Pins::default().with(Knob::Houses, Some(0)).with(Knob::Unwrap, Some(MAX_EASE));
+        let pins = Pins::default()
+            .with(Knob::Houses, Some(0))
+            .with(Knob::Unwrap, Some(MAX_EASE));
         for seed in 0..20 {
             let t = Tuning::draw(60, pins, 4, &mut Rng::new(seed));
             assert_eq!(t.houses, 1);
@@ -558,7 +567,10 @@ mod tests {
         let santa = plain(Role::Seeker, Status::Active);
         for e in [0, 50, MAX_EASE] {
             let t = Tuning::at([e; KNOBS], 1);
-            assert_eq!(mobility(seek, &santa, t, false), Some(Stride::fly(SEEKER_SPEED)));
+            assert_eq!(
+                mobility(seek, &santa, t, false),
+                Some(Stride::fly(SEEKER_SPEED))
+            );
         }
     }
 
@@ -596,5 +608,4 @@ mod tests {
             }
         }
     }
-
 }

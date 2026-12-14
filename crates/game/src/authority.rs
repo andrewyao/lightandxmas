@@ -23,9 +23,9 @@ use crate::model::{
 use crate::rng::Rng;
 use crate::rooms;
 use crate::rules::{
-    self as rules, COUNTDOWN_SECS, GRACE_TICKS, MAX_NAME, MAX_PLAYERS, MIN_PLAYERS, RESULTS_TICKS,
-    THAW_GRACE_SECS, Tuning, advance, can_catch, can_thaw, capacity, free_slot, hung_on_tree, secs,
-    MAX_EASE,
+    self as rules, COUNTDOWN_SECS, GRACE_TICKS, MAX_EASE, MAX_NAME, MAX_PLAYERS, MIN_PLAYERS,
+    RESULTS_TICKS, THAW_GRACE_SECS, Tuning, advance, can_catch, can_thaw, capacity, free_slot,
+    hung_on_tree, secs,
 };
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
@@ -997,7 +997,11 @@ impl Round {
                     brain.think(&senses, rng).clamped()
                 }
             };
-            let carrying = self.gifts.all().iter().any(|g| g.carrier() == Some(a.state.id));
+            let carrying = self
+                .gifts
+                .all()
+                .iter()
+                .any(|g| g.carrier() == Some(a.state.id));
             a.state.body = advance(phase, &a.state, self.tuning, carrying, &input, &self.world);
         }
     }
