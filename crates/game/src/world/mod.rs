@@ -522,7 +522,9 @@ mod tests {
             for i in 0..HANG_COLUMNS {
                 let p = tree_slot(i);
                 assert!(
-                    w.pads.iter().any(|d| d.center.distance(Vec2::new(p.x, p.z)) < 0.01),
+                    w.pads
+                        .iter()
+                        .any(|d| d.center.distance(Vec2::new(p.x, p.z)) < 0.01),
                     "{seed}: a pad under slot {i}"
                 );
             }

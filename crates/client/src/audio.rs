@@ -135,7 +135,12 @@ impl Audio {
     fn records(&mut self, track: Option<(Track, f64)>) -> bool {
         let on = self.mixer.music_on();
         let mut playing = false;
-        for Record { track: t, el, level } in &mut self.records {
+        for Record {
+            track: t,
+            el,
+            level,
+        } in &mut self.records
+        {
             let wanted = track.filter(|&(w, _)| w == *t && on);
             let ready = el.ready_state() >= CAN_PLAY;
             let target = if wanted.is_some() && ready {
