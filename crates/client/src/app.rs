@@ -6,7 +6,7 @@ use client::input::{Controls, Dir};
 use client::minimap;
 use client::rooms;
 use client::touch::Rocker;
-use client::ui::{self, Camera, Cover, Screen};
+use client::ui::{self, Brief, Camera, Cover, Screen};
 use game::rooms::Listing;
 use game::rules::MAX_EASE;
 use game::{Difficulty, LobbyConfig};
@@ -968,12 +968,12 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
         </header>
         <MinimapPanel ui/>
         <Show when=move || ui.hud.with(Option::is_some)>
-            <TouchControls sv seeker=Signal::derive(move || ui.hud.with(|h| h.as_ref().is_some_and(|h| h.role == "Santa")))/>
+            <TouchControls sv seeker=Signal::derive(move || ui.hud.with(|h| h.as_ref().is_some_and(|h| h.seeker)))/>
         </Show>
         {move || {
             hud()
                 .map(|h| {
-                    let seeker = h.role == "Santa";
+                    let seeker = h.seeker;
                     view! {
                         <div class="hud" data-testid="hud">
                             <span class="role" class:seeker=seeker data-testid="role">
@@ -1011,16 +1011,18 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                     </div>
                                 }
                             })}
-                        {h
-                            .blind
-                            .then(|| {
-                                view! {
-                                    <div class="blind" data-testid="blind">
-                                        <p>{format!("Eyes shut, Santa… {}", h.seconds)}</p>
-                                        <p class="note">"Everyone is hiding round the house. Not yet, Santa!"</p>
-                                    </div>
-                                }
-                            })}
+                        {if h.blind {
+                            view! {
+                                <div class="blind" data-testid="blind">
+                                    <p>{format!("Eyes shut, Santa… {}", h.seconds)}</p>
+                                    <p class="note">"Everyone is hiding round the house. Not yet, Santa!"</p>
+                                    {h.brief.clone().map(|b| view! { <BriefCard brief=b/> })}
+                                </div>
+                            }
+                                .into_any()
+                        } else {
+                            h.brief.clone().map(|b| view! { <BriefCard brief=b/> }).into_any()
+                        }}
                         <p class="hint mouse-only">
                             {if seeker {
                                 "Your sleigh flies by itself! · A/D or ←/→ to steer · Space, W, or ↑ to fly up · S or ↓ to swoop down · tag them all! · M for music"
@@ -1034,6 +1036,16 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                     }
                 })
         }}
+    }
+}
+
+#[component]
+fn BriefCard(brief: Brief) -> impl IntoView {
+    view! {
+        <div class="brief" data-testid="brief">
+            <h1>{brief.title}</h1>
+            <ul>{brief.lines.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul>
+        </div>
     }
 }
 
