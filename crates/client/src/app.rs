@@ -282,8 +282,9 @@ fn NameForm(name: RwSignal<String>, done: Callback<String>) -> impl IntoView {
 fn Pitch() -> impl IntoView {
     view! {
         <p class="pitch" data-testid="pitch">
-            "Online multiplayer freeze tag. Join a room or make one and share the link: "
-            "Santa hunts, everyone else hides, and bots fill any empty seats."
+            "Christmas freeze tag, online. Santa flies around the living room "
+            "freezing hiders; hiders thaw each other and try to outlast the clock. "
+            "Share a room link to play with friends. Bots fill empty seats."
         </p>
     }
 }
