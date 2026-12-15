@@ -12,8 +12,27 @@ fn shape(shape: Shape, at: Vec3, size: Vec3, yaw: f32, color: [f32; 3], m: Mater
 }
 
 /// The room's lamps: the tree's lights, and the fire, found as the
-/// tallest glowing cone: candle flames are short.
+/// tallest glowing cone: candle flames are short. In the streets, the
+/// tree's lights reach farther, and each house's door is lit.
 pub fn lights(world: &game::World) -> Vec<PointLight> {
+    if world.setting == game::Setting::Outdoors {
+        let tree = PointLight {
+            pos: Vec3::new(0.0, 14.0, 0.0),
+            radius: 60.0,
+            color: [1.0, 0.8, 0.52],
+            intensity: 2.6,
+        };
+        let doors = world.houses.iter().map(|h| PointLight {
+            pos: Vec3::new(h.door.x, 1.5, h.door.y),
+            radius: 10.0,
+            color: [1.0, 0.72, 0.4],
+            intensity: 2.4,
+        });
+        return std::iter::once(tree)
+            .chain(doors)
+            .take(lightrender::MAX_LIGHTS)
+            .collect();
+    }
     let tree = PointLight {
         pos: Vec3::new(0.0, 10.0, 0.0),
         radius: 34.0,
@@ -49,14 +68,20 @@ pub fn prop(p: &Prop, out: &mut Vec<Instance>, models: &mut Vec<Placed>) {
             return;
         }
     };
-    out.push(shape(
+    let drawn = shape(
         s,
         Vec3::new(p.center.x, p.center.y, p.center.z),
         Vec3::new(p.size.x, p.size.y, p.size.z),
-        0.0,
+        p.yaw,
         p.color.map(|v| f32::from(v) / 255.0),
         crate::draw::material(p.material),
-    ));
+    );
+    // A building's wall: windows, bulbs, and wreaths over plaster.
+    out.push(if p.material == game::Material::Festive {
+        drawn.with_surface(art::FESTIVE)
+    } else {
+        drawn
+    });
 }
 
 /// The grown fir standing in `p`'s size: its foot at the bottom, as tall
@@ -144,6 +169,7 @@ mod tests {
             size: game::Vec3::new(0.6, 1.8, 0.6),
             color: [150, 100, 62],
             material: game::Material::Wood,
+            yaw: 0.0,
         };
         let (mut out, mut models) = (Vec::new(), Vec::new());
         prop(&leg, &mut out, &mut models);
@@ -166,6 +192,7 @@ mod tests {
             size: game::Vec3::new(16.0, 30.0, 16.0),
             color: [30, 92, 52],
             material: game::Material::Foliage,
+            yaw: 0.0,
         };
         let (mut out, mut models) = (Vec::new(), Vec::new());
         prop(&tree, &mut out, &mut models);

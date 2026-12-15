@@ -47,6 +47,13 @@ pub(crate) struct Senses<'a> {
 }
 
 impl Senses<'_> {
+    /// How many times wider the world is than the room: a hider goes as
+    /// much farther for a gift or a friend.
+    fn spread(&self) -> f32 {
+        let wide = self.world.bounds.max.x - self.world.bounds.min.x;
+        (wide / (2.0 * crate::world::HALF_EXTENT)).max(1.0)
+    }
+
     fn sees(&self, target: Body, dist: f32, half_angle: Option<f32>) -> bool {
         let to = target.pos - self.me.body.pos;
         let d = to.length();
@@ -251,7 +258,7 @@ struct Seek {
 }
 
 /// How far past the edge of its surface a seeker steps to drop to a hider.
-const STEP_OFF: f32 = RADIUS + 0.5;
+const STEP_OFF: f32 = crate::physics::TEAM_REACH + 0.1;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Hide {
@@ -479,7 +486,7 @@ impl Brain {
             .avatars
             .iter()
             .filter(|a| a.status == Status::Frozen)
-            .filter(|a| a.body.pos.distance(me.body.pos) < RESCUE_DIST)
+            .filter(|a| a.body.pos.distance(me.body.pos) < RESCUE_DIST * s.spread())
             .filter(|a| !guarded(a))
             .min_by(nearest);
         let carrying = s.gifts.iter().any(|g| g.carrier() == Some(me.id));
@@ -660,7 +667,7 @@ fn pursue(s: &Senses, t: &AvatarState, seen: Option<&Sighting>, lead: f32) -> In
     let dive = !climb && below > 0.5 && below > across * STOOP;
     // Within reach across, drop straight: edging in could land us back on
     // the lip of whatever the hider stands against.
-    let close = dive && across < s.tuning.catch_dist * 0.5;
+    let close = dive && across < STEP_OFF;
     Input {
         jump: climb,
         climb: dive.then_some(-1.0),
@@ -672,25 +679,26 @@ fn pursue(s: &Senses, t: &AvatarState, seen: Option<&Sighting>, lead: f32) -> In
 /// Whether a step or so along `way` from `body`, short of `before`, meets
 /// a solid at its height, or a pad that would throw it.
 fn in_the_way(world: &World, body: Body, way: Vec2, before: f32) -> bool {
-    [0.4, 0.8, 1.2].iter().filter(|&&d| d < before).any(|&d| {
-        let p = body.pos + way * d;
-        world
-            .solids
-            .iter()
-            .any(|o| blocks(o, body.y) && o.shape.distance(p) < RADIUS)
-            || world
-                .pads
-                .iter()
-                .any(|d| (d.y - body.y).abs() <= STEP_UP && d.center.distance(p) < d.radius)
-    })
+    [0.4, 0.8, 1.2, 1.6, crate::physics::TEAM_REACH]
+        .iter()
+        .filter(|&&d| d < before)
+        .any(|&d| {
+            let p = body.pos + way * d;
+            world
+                .solids_near(p)
+                .any(|o| blocks(o, body.y) && o.shape.distance(p) < RADIUS)
+                || world
+                    .pads
+                    .iter()
+                    .any(|d| (d.y - body.y).abs() <= STEP_UP && d.center.distance(p) < d.radius)
+        })
 }
 
 /// The solid whose top `body` stands on, if not the ground.
 fn standing_on(world: &World, body: Body) -> Option<&Solid> {
     world
-        .solids
-        .iter()
-        .filter(|o| o.shape.distance(body.pos) < RADIUS && (o.height - body.y).abs() <= STEP_UP)
+        .solids_near(body.pos)
+        .filter(|o| (o.height - body.y).abs() <= STEP_UP && crate::physics::under_sleigh(o, body))
         .max_by(|a, b| a.height.total_cmp(&b.height))
 }
 
@@ -776,7 +784,7 @@ fn errand(s: &Senses, skill: Skill, rng: &mut Rng) -> Option<(GiftId, Vec<Vec2>)
         .gifts
         .iter()
         .filter_map(|g| free_gift(s, g.id).map(|at| (g.id, Vec2::new(at.x, at.z))))
-        .filter(|&(_, at)| at.distance(me) < ERRAND_DIST && !watched(at))
+        .filter(|&(_, at)| at.distance(me) < ERRAND_DIST * s.spread() && !watched(at))
         .min_by(|a, b| a.1.distance(me).total_cmp(&b.1.distance(me)))?;
     let path = rescue(s, at)?;
     Some((id, path))

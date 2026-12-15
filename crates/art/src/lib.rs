@@ -69,6 +69,14 @@ pub async fn ready() -> Result<Installed, lightrender::web::LoadError> {
     .await
 }
 
+/// The surface slot (`Instance::with_surface`) of a building's wall:
+/// storeys of window bays over a lit shopfront (`surfaces.wgsl`).
+pub const FACADE: u8 = 0;
+/// The slot of a building's wall dressed for Christmas: a `FACADE` with
+/// bulbs under its roof, wreaths in some windows, and a garland over its
+/// shops.
+pub const FESTIVE: u8 = 1;
+
 /// Parses the assets into lightrender, once.
 pub fn install(files: Files<&[u8]>) -> Result<Installed, BadAsset> {
     assets::install(Assets {
@@ -76,6 +84,7 @@ pub fn install(files: Files<&[u8]>) -> Result<Installed, BadAsset> {
         beasts: files.beasts,
         models: &[files.props],
         info: &Model::ALL.map(Model::info),
+        surfaces: Some(include_str!("surfaces.wgsl")),
     })
 }
 

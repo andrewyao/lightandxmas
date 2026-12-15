@@ -5,6 +5,7 @@
 //! or RNG drift cannot desync the scene.
 
 mod house;
+pub mod streets;
 
 pub use house::{HANG_COLUMNS, tree_slot};
 pub(crate) mod nav;
@@ -12,9 +13,11 @@ pub(crate) mod nav;
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Aabb2, Footprint, Vec2, Vec3, clip, finite};
+use crate::model::MapChoice;
 use crate::physics::launch_speed;
 use crate::rng::Rng;
 use nav::NavGrid;
+use streets::Streets;
 
 /// Half the side of the square play area.
 pub const HALF_EXTENT: f32 = 60.0;
@@ -30,8 +33,8 @@ pub const PAD_RADIUS: f32 = 0.7;
 /// ground's edge. Scenery far outside the play area still fits.
 pub const MAX_REACH: f32 = 400.0;
 /// Caps on a world's lists, well above any generator's output.
-pub const MAX_SOLIDS: usize = 4096;
-pub const MAX_PROPS: usize = 8192;
+pub const MAX_SOLIDS: usize = 16384;
+pub const MAX_PROPS: usize = 32768;
 pub const MAX_SPAWNS: usize = 256;
 pub const MAX_PADS: usize = 64;
 pub const MAX_HOUSES: usize = 64;
@@ -84,6 +87,9 @@ pub enum Material {
     Stone,
     /// Lit from within: fairy lights, a fire, the night through a window.
     Glow,
+    /// A building's wall: rows of windows a storey high, lit shops on the
+    /// ground floor, bulbs under the roof, and wreaths and garlands.
+    Festive,
 }
 
 /// One drawable. `center` and `size` are world space with Y up. A cylinder's
@@ -95,7 +101,25 @@ pub struct Prop {
     pub size: Vec3,
     pub color: [u8; 3],
     pub material: Material,
+    /// Turned about Y by this (`geom::facing`): a street running
+    /// off the grid.
+    #[serde(deserialize_with = "finite")]
+    pub yaw: f32,
 }
+
+/// Where a world stands, which sets its light and its ground.
+/// WIRE STABILITY: append-only.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Setting {
+    /// The living room: lamplight, a plank floor.
+    #[default]
+    Indoors,
+    /// The streets on a snowy night.
+    Outdoors,
+}
+
+/// The highest `World::sky` may be.
+pub const MAX_SKY: f32 = 8.0;
 
 /// A colour on a material: how the generators name a finish.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -174,9 +198,115 @@ pub struct World {
     /// How many glowing gifts lie out at once: a fifth as many as the
     /// dull gift boxes about the room.
     pub gifts: u16,
+    pub setting: Setting,
+    /// The round's `Tuning::sleigh_top` times this: 1 in the room, more
+    /// in the streets, where the roofs are higher.
+    #[serde(deserialize_with = "finite")]
+    pub sky: f32,
+    /// Which solids lie near each spot, built when first asked for. Not
+    /// sent: each side builds its own.
+    #[serde(skip)]
+    pub(crate) near: Nearby,
+}
+
+/// How far round a spot `World::solids_near` promises every solid: past
+/// the reindeer's nose and a step's travel.
+pub(crate) const NEAR: f32 = 4.0;
+
+/// A grid over the world, `NEAR` a cell, listing in each cell, in order,
+/// the solids within `NEAR` of it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Nearby(std::sync::OnceLock<Box<NearGrid>>);
+
+/// Two worlds are alike whatever either has worked out about itself.
+impl PartialEq for Nearby {
+    fn eq(&self, _: &Nearby) -> bool {
+        true
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct NearGrid {
+    min: Vec2,
+    w: usize,
+    h: usize,
+    /// The solids it was built over: if they have changed since, it is
+    /// not used.
+    count: usize,
+    cells: Vec<Vec<u32>>,
+}
+
+impl NearGrid {
+    fn new(world: &World) -> NearGrid {
+        let area = world.bounds.grow(NEAR);
+        let cols = |d: f32| ((d / NEAR).ceil().max(1.0) as usize).min(4096);
+        let (w, h) = (cols(area.max.x - area.min.x), cols(area.max.y - area.min.y));
+        let mut cells = vec![Vec::new(); w * h];
+        for (i, s) in world.solids.iter().enumerate() {
+            let b = s.shape.bounds().grow(2.0 * NEAR);
+            let at =
+                |v: f32, o: f32, n: usize| (((v - o) / NEAR).floor().max(0.0) as usize).min(n - 1);
+            let (x0, x1) = (at(b.min.x, area.min.x, w), at(b.max.x, area.min.x, w));
+            let (y0, y1) = (at(b.min.y, area.min.y, h), at(b.max.y, area.min.y, h));
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    cells[y * w + x].push(i as u32);
+                }
+            }
+        }
+        NearGrid {
+            min: area.min,
+            w,
+            h,
+            count: world.solids.len(),
+            cells,
+        }
+    }
+
+    fn cell(&self, p: Vec2) -> Option<&[u32]> {
+        let (x, y) = ((p.x - self.min.x) / NEAR, (p.y - self.min.y) / NEAR);
+        let inside = x >= 0.0 && y >= 0.0 && (x as usize) < self.w && (y as usize) < self.h;
+        inside.then(|| self.cells[y as usize * self.w + x as usize].as_slice())
+    }
+}
+
+/// The solids `World::solids_near` gives, in the order `solids` holds them.
+pub(crate) enum Near<'a> {
+    Listed(std::slice::Iter<'a, u32>, &'a [Solid]),
+    All(std::slice::Iter<'a, Solid>),
+}
+
+impl<'a> Iterator for Near<'a> {
+    type Item = &'a Solid;
+
+    fn next(&mut self) -> Option<&'a Solid> {
+        match self {
+            Near::Listed(ids, solids) => ids.find_map(|&i| solids.get(i as usize)),
+            Near::All(all) => all.next(),
+        }
+    }
+}
+
+impl Clone for Near<'_> {
+    fn clone(&self) -> Self {
+        match self {
+            Near::Listed(ids, solids) => Near::Listed(ids.clone(), solids),
+            Near::All(all) => Near::All(all.clone()),
+        }
+    }
 }
 
 impl World {
+    /// Every solid within `NEAR` of `p`, and maybe some farther, in the
+    /// order `solids` holds them: what a body at `p` could touch.
+    pub(crate) fn solids_near(&self, p: Vec2) -> Near<'_> {
+        let grid = self.near.0.get_or_init(|| Box::new(NearGrid::new(self)));
+        match grid.cell(p).filter(|_| grid.count == self.solids.len()) {
+            Some(ids) => Near::Listed(ids.iter(), &self.solids),
+            None => Near::All(self.solids.iter()),
+        }
+    }
+
     /// An empty 40 m field, for tests and tools.
     pub fn open() -> World {
         World {
@@ -188,6 +318,9 @@ impl World {
             houses: Vec::new(),
             gift_spots: Vec::new(),
             gifts: 0,
+            setting: Setting::Indoors,
+            sky: 1.0,
+            near: Nearby::default(),
         }
     }
 
@@ -202,6 +335,49 @@ impl World {
     /// area is at least `MIN_CONNECTED` connected.
     pub fn with_houses(seed: u64, houses: usize) -> World {
         generate_counted(seed, houses.min(MAX_HOUSES)).0
+    }
+
+    /// The world for a round on `map`, deterministic in `seed`, with
+    /// `houses` Gingerbread Houses in the room or gift stations round the
+    /// tree in the streets.
+    pub fn for_map(map: MapChoice, seed: u64, houses: usize) -> World {
+        match map {
+            MapChoice::Room => World::with_houses(seed, houses),
+            // The baked maps are tested to decode; were one not to, the
+            // round still has somewhere to play.
+            MapChoice::Streets(l) => match Streets::decode(streets::baked(l)) {
+                Ok(s) => World::streets(seed, &s, houses),
+                Err(_) => World::with_houses(seed, houses),
+            },
+        }
+    }
+
+    /// The streets of `s`, with `stations` houses to deliver to for each
+    /// living room's worth of ground, and gifts in step.
+    pub fn streets(seed: u64, s: &Streets, stations: usize) -> World {
+        let mut rng = Rng::new(seed);
+        let mut b = Builder::new(&mut rng);
+        let rooms = (s.play * streets::STREETS_SCALE / HALF_EXTENT)
+            .max(1.0)
+            .powi(2);
+        let stations = (stations as f32 * rooms).ceil() as usize;
+        streets::build(&mut b, s, stations.min(MAX_HOUSES));
+        let mut world = World {
+            bounds: b.bounds,
+            solids: b.solids,
+            props: b.props,
+            spawns: Vec::new(),
+            pads: b.pads,
+            houses: b.houses,
+            gift_spots: Vec::new(),
+            gifts: (f32::from(streets::STREETS_GIFTS) * rooms).ceil() as u16,
+            setting: Setting::Outdoors,
+            sky: streets::STREETS_SKY,
+            near: Nearby::default(),
+        };
+        world.sky = streets::sky(&world);
+        place(&mut world, &mut rng);
+        world
     }
 
     /// Distance from `from` along the segment to `to` where it first enters a
@@ -263,6 +439,8 @@ impl World {
                 .iter()
                 .all(|h| near2(h.center) && near2(h.door) && near(h.facing))
             && self.gift_spots.iter().all(|&p| near3(p))
+            && (0.5..=MAX_SKY).contains(&self.sky)
+            && self.props.iter().all(|p| p.yaw.abs() <= 8.0)
     }
 
     /// Whether a level ray at height `y` from `a` reaches `b`. Solids no
@@ -293,15 +471,11 @@ pub(crate) fn generate_counted(seed: u64, houses: usize) -> (World, u64) {
             houses: b.houses,
             gift_spots: Vec::new(),
             gifts: (b.gift_boxes as f32 * GLOWING).round().max(1.0) as u16,
+            setting: Setting::Indoors,
+            sky: 1.0,
+            near: Nearby::default(),
         };
-        let grid = NavGrid::new(&world);
-        let connected = grid.connectivity();
-        world.spawns = grid.spawns(&mut rng, SPAWNS);
-        world.gift_spots = (0..GIFT_POOL)
-            .filter_map(|_| grid.random_reachable(&mut rng))
-            .map(|i| grid.center(i))
-            .map(|p| Vec3::new(p.x, 0.0, p.y))
-            .collect();
+        let connected = place(&mut world, &mut rng);
         if connected >= MIN_CONNECTED && world.spawns.len() == SPAWNS {
             return (world, attempt + 1);
         }
@@ -311,6 +485,19 @@ pub(crate) fn generate_counted(seed: u64, houses: usize) -> (World, u64) {
     }
     let (_, world) = best.expect("MAX_ATTEMPTS > 0");
     (world, MAX_ATTEMPTS)
+}
+
+/// Spawn points and gift spots for `world`, drawn from `rng`. Returns how
+/// much of the walkable ground is one connected region.
+fn place(world: &mut World, rng: &mut Rng) -> f32 {
+    let grid = NavGrid::new(world);
+    world.spawns = grid.spawns(rng, SPAWNS);
+    world.gift_spots = (0..GIFT_POOL)
+        .filter_map(|_| grid.random_reachable(rng))
+        .map(|i| grid.center(i))
+        .map(|p| Vec3::new(p.x, 0.0, p.y))
+        .collect();
+    grid.connectivity()
 }
 
 /// Accumulates matching props and solids, and keeps placements apart.
@@ -361,6 +548,7 @@ impl<'a> Builder<'a> {
             size: Vec3::new(b.max.x - b.min.x, height, b.max.y - b.min.y),
             color: paint.color,
             material: paint.material,
+            yaw: 0.0,
         });
     }
 
@@ -374,6 +562,7 @@ impl<'a> Builder<'a> {
             size: Vec3::new(radius * 2.0, height, radius * 2.0),
             color: paint.color,
             material: paint.material,
+            yaw: 0.0,
         });
     }
 
@@ -423,12 +612,18 @@ impl<'a> Builder<'a> {
 
     /// Drawn only. Canopies, roofs, shelves above head height.
     fn deco(&mut self, shape: Shape, center: Vec3, size: Vec3, paint: Paint) {
+        self.turned(shape, center, size, 0.0, paint);
+    }
+
+    /// Drawn only, turned about Y by `yaw`.
+    fn turned(&mut self, shape: Shape, center: Vec3, size: Vec3, yaw: f32, paint: Paint) {
         self.props.push(Prop {
             shape,
             center,
             size,
             color: paint.color,
             material: paint.material,
+            yaw,
         });
     }
 
@@ -484,6 +679,47 @@ impl<'a> Builder<'a> {
 mod tests {
     use super::*;
     use crate::physics::{RADIUS, blocks};
+
+    #[test]
+    fn solids_near_finds_every_solid_within_reach_in_order_and_notices_new_ones() {
+        let s = streets::Streets::decode(streets::baked(crate::model::Landmark::UnionSquare))
+            .expect("the baked map decodes");
+        let mut world = World::streets(3, &s, 3);
+        let mut rng = Rng::new(9);
+        let span = world.bounds.max - world.bounds.min;
+        for _ in 0..400 {
+            let p = world.bounds.min
+                + Vec2::new(rng.range(-0.1, 1.1) * span.x, rng.range(-0.1, 1.1) * span.y);
+            let near: Vec<&Solid> = world.solids_near(p).collect();
+            let within: Vec<&Solid> = world
+                .solids
+                .iter()
+                .filter(|s| s.shape.distance(p) <= NEAR)
+                .collect();
+            let kept: Vec<&Solid> = near
+                .iter()
+                .copied()
+                .filter(|s| s.shape.distance(p) <= NEAR)
+                .collect();
+            assert_eq!(kept, within, "at {p:?}");
+            let order: Vec<usize> = near
+                .iter()
+                .filter_map(|n| world.solids.iter().position(|s| std::ptr::eq(s, *n)))
+                .collect();
+            assert!(order.windows(2).all(|w| w[0] < w[1]), "in order at {p:?}");
+        }
+        // A solid added after the grid is built is still found.
+        let p = Vec2::new(1.0, 1.0);
+        world.solids_near(p).count();
+        world.solids.push(Solid::ground(
+            Footprint::Circle {
+                center: p,
+                radius: 0.5,
+            },
+            1.0,
+        ));
+        assert!(world.solids_near(p).any(|s| s.shape.distance(p) == 0.0));
+    }
 
     #[test]
     fn the_house_is_120_u_across_with_cover_in_every_40_u_square() {

@@ -19,7 +19,7 @@ use crate::world::World;
 /// sends more. A hello with the longest name is far below it.
 pub const MAX_CLIENT_FRAME: usize = 64 * 1024;
 
-pub(crate) const VERSION: u8 = 23;
+pub(crate) const VERSION: u8 = 24;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +226,7 @@ mod tests {
             size: Vec3::new(1e30, 0.04, 1e30),
             color: [1, 2, 3],
             material: Material::Plain,
+            yaw: 0.0,
         };
         let mut huge = World::open();
         huge.props.push(prop);
@@ -374,9 +375,17 @@ mod tests {
             };
             assert_eq!(decode::<LobbyConfig>(&encode(&config)), Ok(config));
         }
-        // The difficulty comes just before the host's part, here none.
+        for map in crate::model::MapChoice::ALL {
+            let config = LobbyConfig {
+                map,
+                ..LobbyConfig::default()
+            };
+            assert_eq!(decode::<LobbyConfig>(&encode(&config)), Ok(config));
+        }
+        // The difficulty comes just before the host's part, here none,
+        // and the map, here the room.
         let mut bytes = encode(&LobbyConfig::default());
-        let last = bytes.len() - 2;
+        let last = bytes.len() - 3;
         assert_eq!(bytes[last], Difficulty::Medium as u8);
         bytes[last] = Difficulty::ALL.len() as u8;
         assert_eq!(
@@ -410,12 +419,14 @@ mod tests {
             size: Vec3::new(1.0, 1.0, 1.0),
             color: [1, 2, 3],
             material: Material::Wood,
+            yaw: 0.0,
         });
         let mut bytes = encode(&world);
         assert_eq!(decode::<World>(&bytes), Ok(world));
-        // The prop's material is the last byte before the empty spawn,
-        // pad, house, and gift spot lists and the gift count.
-        let at = bytes.len() - 6;
+        // The prop's material is the last byte before its yaw, the empty
+        // spawn, pad, house, and gift spot lists, the gift count, the
+        // setting, and the sky.
+        let at = bytes.len() - 15;
         assert_eq!(bytes[at], Material::Wood as u8);
         bytes[at] = 200;
         assert_eq!(decode::<World>(&bytes).err(), Some(WireError::Malformed));

@@ -470,7 +470,20 @@ impl Replica {
             let t = f64::from(s.tick.0);
             if t <= at {
                 return match later {
-                    Some((lt, lb)) if lt > t => lerp(body, lb, ((at - t) / (lt - t)) as f32),
+                    Some((lt, lb)) if lt > t => {
+                        let fraction = ((at - t) / (lt - t)) as f32;
+                        let pose = lerp(body, lb, fraction);
+                        // A turn around a corner can sweep a deer through it
+                        // even when both snapshots are clear.
+                        if newest.role == Role::Seeker
+                            && let Some(world) = &self.world
+                            && !crate::physics::sleigh_fits(pose, world)
+                        {
+                            if fraction < 0.5 { body } else { lb }
+                        } else {
+                            pose
+                        }
+                    }
                     _ => body,
                 };
             }

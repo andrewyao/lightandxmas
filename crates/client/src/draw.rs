@@ -4,7 +4,7 @@
 //!
 //! `game::Vec2(x, y)` is world `(x, 0, y)`; both crates put yaw 0 on +Z.
 
-use game::{AvatarView, Body, PlayerId, Role, Status, Vec2, ViewState, World};
+use game::{AvatarView, Body, PlayerId, Role, Setting, Status, Vec2, ViewState, World};
 use glam::Vec3;
 use lightrender::figure::{Character, Figure};
 use lightrender::{
@@ -38,10 +38,43 @@ pub fn feet(body: Body) -> Vec3 {
     Vec3::new(body.pos.x, body.y, body.pos.y)
 }
 
+/// How `setting` is lit: the living room's lamplight, or a snowy night
+/// in the streets.
+pub fn environment(setting: Setting) -> Environment {
+    match setting {
+        Setting::Indoors => room(),
+        Setting::Outdoors => night(),
+    }
+}
+
+/// Christmas Eve in the streets: a deep blue night sky, snow on the
+/// ground, a cool high moon, and fog far enough off to see down a block.
+fn night() -> Environment {
+    Environment {
+        sky: [0.16, 0.2, 0.36],
+        ground: [0.86, 0.9, 0.98],
+        sun: Vec3::new(-0.35, 1.0, 0.45),
+        sun_color: [0.62, 0.7, 0.92],
+        haze: [0.32, 0.36, 0.52, 0.12],
+        ground_material: Material::Plain,
+        fog: [160.0, 520.0],
+        grade: Grade {
+            gain: [1.02, 1.0, 1.06],
+            saturation: 1.1,
+            contrast: 1.06,
+            shadows: [0.86, 0.9, 1.08],
+            ..Grade::NONE
+        },
+        // The facade counts storeys up a building, and buildings stand
+        // at their own, flatter scale.
+        metres_per_unit: 1.0 / game::streets::RISE_SCALE,
+    }
+}
+
 /// Christmas Eve in the living room: a warm lamplit ceiling for a sky, a
 /// plank floor, a low golden overhead light, and a cosy grade with deep,
 /// slightly blue shadows.
-pub fn environment() -> Environment {
+fn room() -> Environment {
     Environment {
         // Ambient light mixes sky and ground; a warm, dimmer ceiling
         // keeps the room lamplit without going muddy.
@@ -80,6 +113,7 @@ pub(crate) fn material(m: game::Material) -> Material {
         game::Material::Bark => Material::Bark,
         game::Material::Stone => Material::Stone,
         game::Material::Glow => Material::Glow,
+        game::Material::Festive => Material::Plaster,
     }
 }
 
@@ -156,7 +190,7 @@ pub fn scene(
         wedges,
         veils,
         lights: scenery::lights(world),
-        env: environment(),
+        env: environment(world.setting),
         // Wrapped, so f32 keeps sub-frame precision in a long session.
         seconds: (gaits.at_ms() / 1000.0 % 3600.0) as f32,
     }
@@ -177,17 +211,34 @@ fn pad_rings(at: Vec3, radius: f32, now_ms: f64) -> impl Iterator<Item = Wedge> 
     })
 }
 
-/// Third person behind `body`, looking along `yaw`.
-pub fn follow(body: Body, yaw: f32) -> FollowCamera {
-    FollowCamera::new(feet(body), yaw)
+/// Where the camera sits in `setting`, as (pitch, distance): following
+/// you, then watching someone else. In the room it is close behind; in the
+/// streets it rides behind you, a little higher and farther back, looking
+/// over the ordinary blocks as a giant among them sees.
+fn framing(setting: Setting) -> [(f32, f32); 2] {
+    match setting {
+        Setting::Indoors => [(0.35, 4.5), (0.6, 9.0)],
+        Setting::Outdoors => [(0.45, 6.0), (0.7, 11.0)],
+    }
+}
+
+/// Third person behind `body` in `setting`, looking along `yaw`.
+pub fn follow(setting: Setting, body: Body, yaw: f32) -> FollowCamera {
+    let (pitch, distance) = framing(setting)[0];
+    FollowCamera {
+        pitch,
+        distance,
+        ..FollowCamera::new(feet(body), yaw)
+    }
 }
 
 /// A spectator's camera: higher and further back than `follow`, circling
 /// `body` at `yaw`.
-pub fn orbit(body: Body, yaw: f32) -> FollowCamera {
+pub fn orbit(setting: Setting, body: Body, yaw: f32) -> FollowCamera {
+    let (pitch, distance) = framing(setting)[1];
     FollowCamera {
-        pitch: 0.6,
-        distance: 9.0,
+        pitch,
+        distance,
         ..FollowCamera::new(feet(body), yaw)
     }
 }
@@ -331,6 +382,7 @@ mod tests {
             size: game::Vec3::new(0.5, 4.0, 0.5),
             color: [255, 0, 51],
             material: game::Material::Wood,
+            yaw: 0.0,
         });
         let s = scene(&world, &[], None, &Gaits::default());
         assert_eq!(s.instances.len(), 1);
@@ -443,7 +495,7 @@ mod tests {
         a.body.y = 2.0;
         let s = scene(&world, &[a], None, &Gaits::default());
         assert!(s.figures.iter().all(|f| f.feet.y >= 2.0), "drawn at y = 2");
-        let cam = follow(a.body, 0.0);
+        let cam = follow(Setting::Indoors, a.body, 0.0);
         assert_eq!(cam.target.y, 2.0);
     }
 
@@ -453,10 +505,36 @@ mod tests {
     }
 
     #[test]
+    fn in_the_streets_the_camera_rides_behind_and_over_the_blocks() {
+        let me = Body::default();
+        for (room, street) in [
+            (
+                follow(Setting::Indoors, me, 0.0),
+                follow(Setting::Outdoors, me, 0.0),
+            ),
+            (
+                orbit(Setting::Indoors, me, 0.0),
+                orbit(Setting::Outdoors, me, 0.0),
+            ),
+        ] {
+            let (room, street) = (room.view(1.6).eye, street.view(1.6).eye);
+            assert!(street.y > room.y + 1.0, "higher: {street} over {room}");
+            assert!(
+                street.length() > room.length(),
+                "farther off: {street} past {room}"
+            );
+            assert!(
+                street.y > game::physics::HEIGHT * 3.0,
+                "over the blocks: {street}"
+            );
+        }
+    }
+
+    #[test]
     fn the_follow_camera_stays_on_the_near_side_of_a_wall() {
         let mut world = World::generate(3);
         world.solids.clear();
-        let open = clipped(&world, follow(Body::default(), 0.0), 1.5);
+        let open = clipped(&world, follow(Setting::Indoors, Body::default(), 0.0), 1.5);
         world.solids.push(game::Solid {
             shape: game::Footprint::Aabb(game::Aabb2::centered(
                 Vec2::new(0.0, -2.0),
@@ -465,7 +543,7 @@ mod tests {
             height: 3.0,
             base: 0.0,
         });
-        let walled = clipped(&world, follow(Body::default(), 0.0), 1.5);
+        let walled = clipped(&world, follow(Setting::Indoors, Body::default(), 0.0), 1.5);
         assert!(open.eye.z < -2.5, "behind the avatar: {}", open.eye);
         assert!(
             walled.eye.z > -1.8,
@@ -512,7 +590,7 @@ mod tests {
         art::installed();
         let mut me = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
         me.body.yaw = 0.0;
-        let cam = follow(me.body, 0.0);
+        let cam = follow(Setting::Indoors, me.body, 0.0);
         let mut drawn_at = Vec::new();
         for gap in [0.3, 0.6, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0] {
             let world = backed_against_a_wall(gap);
@@ -552,7 +630,7 @@ mod tests {
     #[test]
     fn every_distance_the_eye_eases_out_through_is_clear_of_walls() {
         let g = |v: Vec3| game::Vec3::new(v.x, v.y, v.z);
-        let cam = follow(Body::default(), 0.0);
+        let cam = follow(Setting::Indoors, Body::default(), 0.0);
         for height in [0.9, 1.3, 1.6, 2.5] {
             for gap in [0.2, 0.3, 0.5, 0.8, 1.5] {
                 let mut world = backed_against_a_wall(gap);

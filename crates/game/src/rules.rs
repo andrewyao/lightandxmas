@@ -260,7 +260,7 @@ pub fn mobility(phase: Phase, a: &AvatarState, tuning: Tuning, carrying: bool) -
         );
     let speed = tuning.speed(a.role, carrying);
     moving.then(|| match a.role {
-        Role::Seeker => Stride::wings(speed, tuning.sleigh()),
+        Role::Seeker => Stride::sleigh(speed, tuning.sleigh()),
         Role::Hider => stride(a.costume, speed, tuning.jump),
     })
 }
@@ -389,12 +389,12 @@ mod tests {
         assert_eq!(mobility(seek, &plain(hider, frozen), t, false), None);
         assert_eq!(
             mobility(seek, &plain(seeker, active), t, false),
-            Some(Stride::wings(SEEKER_SPEED, t.sleigh()))
+            Some(Stride::sleigh(SEEKER_SPEED, t.sleigh()))
         );
         let angel_santa = avatar(seeker, active, Costume::Angel);
         assert_eq!(
             mobility(seek, &angel_santa, t, false),
-            Some(Stride::wings(SEEKER_SPEED, t.sleigh())),
+            Some(Stride::sleigh(SEEKER_SPEED, t.sleigh())),
             "a seeker is Santa whatever it wears"
         );
         assert_eq!(mobility(hide, &plain(hider, active), t, false), walk);

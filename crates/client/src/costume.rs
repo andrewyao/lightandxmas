@@ -9,6 +9,7 @@
 
 use std::f32::consts::{PI, TAU};
 
+use game::physics::{DEER_FORWARD, DEER_SIDE};
 use game::{AvatarView, PlayerId, Role, Status};
 use glam::{Mat4, Quat, Vec3};
 use lightrender::figure::{self, Character, Figure, Joint, Outfit, Paint, Pose};
@@ -58,7 +59,7 @@ impl Costume {
 }
 
 const ELF_SCALE: f32 = 0.9;
-const REINDEER_SCALE: f32 = 0.42;
+const REINDEER_SCALE: f32 = 0.54;
 
 const DARK: [f32; 3] = [0.06, 0.04, 0.04];
 const WHITE: [f32; 3] = [0.97, 0.97, 0.95];
@@ -1108,21 +1109,22 @@ fn santa(id: PlayerId, feet: Vec3, yaw: f32, pose: Pose, d: &mut Dressed) {
         d.instances
             .push(ball(brim + offset, 0.061 * SANTA_HEAD, WHITE).with_material(Material::Fabric));
     }
-    for hand in [Joint::LeftHand, Joint::RightHand] {
-        let at = joint_at(&santa, hand);
-        d.instances.push(ball(at, 0.08, DARK));
-    }
-    d.figures.push(santa);
     let deer_pose = Pose {
         speed: pose.speed / REINDEER_SCALE,
         air: 0.0,
         ..pose
     };
-    let mut from = [
-        at(Vec3::new(0.18, 0.5, 0.86)),
-        at(Vec3::new(-0.18, 0.5, 0.86)),
-    ];
-    for (k, spot) in REINDEER.into_iter().enumerate() {
+    let brass = |p, size| ball(p, size, GOLD).with_material(Material::Metal);
+    for (k, (side, hand)) in [(1.0, Joint::LeftHand), (-1.0, Joint::RightHand)]
+        .into_iter()
+        .enumerate()
+    {
+        let glove = joint_at(&santa, hand);
+        let guide = at(Vec3::new(0.29 * side, 0.64, 0.5));
+        d.instances.push(ball(glove, 0.09, DARK));
+        d.instances
+            .push(rod(glove, guide, [0.024; 2], REIN, Material::Plain));
+        let spot = Vec3::new(side * DEER_SIDE, 0.0, DEER_FORWARD);
         let deer = Figure {
             character: Character::Stag,
             feet: at(spot),
@@ -1135,36 +1137,31 @@ fn santa(id: PlayerId, feet: Vec3, yaw: f32, pose: Pose, d: &mut Dressed) {
             outfit: Outfit::Bare,
             scale: REINDEER_SCALE,
         };
-        let neck = joint_at(&deer, Joint::Head) - Vec3::Y * 0.06;
-        let left = Vec3::Y.cross(ahead);
-        for (f, side) in from.iter_mut().zip([1.0, -1.0]) {
-            let to = neck + left * (0.05 * side) - ahead * 0.04;
-            d.instances
-                .push(rod(*f, to, [0.02, 0.02], REIN, Material::Plain));
-            *f = to;
-        }
-        if k == 1 {
-            let nose = joint_at(&deer, Joint::Head) + ahead * 0.13 - Vec3::Y * 0.03;
-            d.instances
-                .push(ball(nose, 0.06, [1.0, 0.1, 0.05]).with_material(Material::Glow));
-        }
+        // The traces follow the animated neck. Each passes through a
+        // brass guide on the rail and out to its own collar.
+        let head = joint_at(&deer, Joint::Head);
+        let neck = head - Vec3::Y * 0.09 - ahead * 0.055;
+        let outward = Vec3::Y.cross(ahead) * side;
+        let buckle = neck + outward * 0.092;
+        d.instances
+            .push(rod(guide, buckle, [0.032; 2], RED, Material::Fabric));
+        d.instances.push(brass(buckle, 0.064));
         d.instances.push(
-            Instance::new(
-                Shape::Torus,
-                neck - ahead * 0.02,
-                Vec3::new(0.12, 0.3, 0.12),
-                yaw,
-                RED,
-            )
-            .with_material(Material::Fabric),
+            Instance::new(Shape::Torus, neck, Vec3::new(0.21, 0.27, 0.21), yaw, RED)
+                .with_material(Material::Fabric),
         );
+        let bell = neck + ahead * 0.096 - Vec3::Y * 0.047;
+        d.instances.push(brass(bell, 0.084));
+        d.instances.push(ball(bell - Vec3::Y * 0.04, 0.032, DARK));
+        if k == 1 {
+            let nose = head + ahead * 0.16 - Vec3::Y * 0.04;
+            d.instances
+                .push(ball(nose, 0.076, [1.0, 0.1, 0.05]).with_material(Material::Glow));
+        }
         d.figures.push(deer);
     }
+    d.figures.push(santa);
 }
-
-/// Where the reindeer stand from the sleigh's middle: staggered, so a
-/// camera behind the sleigh sees both past Santa, the lead one last.
-const REINDEER: [Vec3; 2] = [Vec3::new(-0.22, 0.0, 1.55), Vec3::new(0.22, 0.0, 2.45)];
 
 /// How big Santa's head is next to a person's: a jolly face under his hat.
 const SANTA_HEAD: f32 = 1.25;
@@ -1219,6 +1216,29 @@ fn sleigh() -> Vec<Instance> {
             GOLD,
             Material::Plain,
         )));
+        // Two swags of evergreen with lit berries along each side.
+        let garland = |i: usize| {
+            let t = i as f32 / 12.0;
+            Vec3::new(
+                k * 0.326,
+                0.56 - 0.15 * (t * TAU).sin().abs(),
+                -0.68 + 1.16 * t,
+            )
+        };
+        for i in 0..12 {
+            out.push(rod(
+                garland(i),
+                garland(i + 1),
+                [0.055; 2],
+                BLANKET,
+                Material::Foliage,
+            ));
+        }
+        for i in (0..=12).step_by(3) {
+            out.push(
+                ball(garland(i) + Vec3::X * (k * 0.025), 0.07, GOLD).with_material(Material::Glow),
+            );
+        }
         out.push(gold(ball(Vec3::new(0.29 * k, 0.64, 0.5), 0.09, GOLD)));
     }
     out.push(part(

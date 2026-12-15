@@ -46,8 +46,8 @@ const NEEDLES: [Paint; 2] = [
 const FIR: Paint = paint([70, 128, 74], Material::Foliage);
 const SKIRT: Paint = paint([176, 30, 40], Material::Fabric);
 const SKIRT_TRIM: Paint = paint([246, 244, 238], Material::Fabric);
-const STAR: Paint = paint([255, 214, 90], Material::Glow);
-const BULBS: [Paint; 5] = [
+pub(super) const STAR: Paint = paint([255, 214, 90], Material::Glow);
+pub(super) const BULBS: [Paint; 5] = [
     paint([255, 70, 60], Material::Glow),
     paint([255, 196, 70], Material::Glow),
     paint([90, 220, 110], Material::Glow),
@@ -106,7 +106,7 @@ const TOY: [Paint; 4] = [
     paint([250, 200, 60], Material::Wood),
     paint([70, 170, 90], Material::Wood),
 ];
-const SACK: Paint = paint([176, 140, 96], Material::Fabric);
+pub(super) const SACK: Paint = paint([176, 140, 96], Material::Fabric);
 
 pub(crate) const WALL_HEIGHT: f32 = 40.0;
 /// The mantel shelf's top.
@@ -134,7 +134,7 @@ const FIR_TOP: f32 = 29.0;
 const HANG_LOW: f32 = 4.5;
 const HANG_HIGH: f32 = 25.5;
 /// The skirt's radius, and the presents' ring outside it.
-const SKIRT_R: f32 = 9.5;
+pub(super) const SKIRT_R: f32 = 9.5;
 /// Frozen things hang in this many columns round the tree, each over a
 /// launch pad.
 pub const HANG_COLUMNS: usize = 16;
@@ -337,7 +337,7 @@ fn garland(b: &mut Builder, h: f32) {
 
 /// The tree: a grown fir in a red stand, a spiral of lights and baubles
 /// round it, and a star on top, over a skirt.
-fn tree(b: &mut Builder) {
+pub(super) fn tree(b: &mut Builder) {
     let o = Vec2::ZERO;
     b.deco(
         Shape::Cylinder,
@@ -425,7 +425,7 @@ fn cone_at(y: f32) -> f32 {
 
 /// Wrapped boxes round the skirt, outside the ring of pads, some stacked
 /// into stairs, with gaps between them to slip through to the tree.
-fn presents(b: &mut Builder) {
+pub(super) fn presents(b: &mut Builder) {
     let n = 9;
     for i in 0..n {
         let a = (i as f32 + b.rng.range(-0.2, 0.2)) / n as f32 * TAU;

@@ -584,8 +584,9 @@ impl Room {
         }
         seated.extend(self.bots.iter().take(players.saturating_sub(seated.len())));
         let santas = rules::santas(self.config.players, self.config.difficulty);
-        let tuning = Tuning::draw(self.config.ease, santas, &mut self.rng);
-        let world = World::with_houses(self.rng.next_u64(), tuning.houses.into());
+        let mut tuning = Tuning::draw(self.config.ease, santas, &mut self.rng);
+        let world = World::for_map(self.config.map, self.rng.next_u64(), tuning.houses.into());
+        tuning.sleigh_top *= world.sky;
         let nav = NavGrid::new(&world);
 
         // The host's pick holds for this round only.
@@ -605,12 +606,23 @@ impl Room {
             } else {
                 Driver::Bot(Box::new(Brain::new(role, self.config.difficulty)))
             };
+            // Spawn points clear one walker. Settle the wider team before
+            // sending the first snapshot, while Santa is still waiting.
+            let mut body = Body {
+                pos,
+                ..Body::default()
+            };
+            if role == Role::Seeker {
+                body = crate::physics::step(
+                    body,
+                    &Input::default(),
+                    crate::physics::Stride::fly(0.0),
+                    &world,
+                );
+            }
             let state = AvatarState {
                 id,
-                body: Body {
-                    pos,
-                    ..Body::default()
-                },
+                body,
                 role,
                 status: Status::Active,
                 costume: match pick {

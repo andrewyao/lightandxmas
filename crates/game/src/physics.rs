@@ -2,17 +2,18 @@
 //! prediction all run this same function, so prediction replays exactly what
 //! the server does.
 //!
-//! An avatar is an upright cylinder: a circle of `RADIUS` on the ground
+//! A walker is an upright cylinder. Santa rides a set of overlapping
+//! cylinders with his team. A walker has radius `RADIUS` on the ground
 //! plane, from its feet at `Body::y` up to `HEIGHT`. A solid blocks it only
 //! where their vertical spans meet, so it walks under anything higher than
 //! its head and stands on anything lower than its feet.
 
-use crate::geom::{Footprint, Vec2, facing, right};
+use crate::geom::{Vec2, facing, right};
 use crate::model::{Body, Input};
 use crate::rules::DT;
 use crate::world::{Solid, World};
 
-/// Avatars are circles of this radius on the ground plane.
+/// Radius of a single avatar on the ground plane.
 pub const RADIUS: f32 = 0.3;
 /// From an avatar's feet to the top of its head.
 pub const HEIGHT: f32 = 0.98;
@@ -37,6 +38,8 @@ const PUSH_ROUNDS: usize = 4;
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Stride {
     pub speed: f32,
+    /// The sleigh and its team turn and slide as one.
+    pub sleigh: bool,
     /// How high a jump from standing lifts the feet. A flyer never jumps.
     pub jump_apex: f32,
     /// Wings or a sleigh: holding jump climbs at `rise` up to its `top`,
@@ -87,6 +90,7 @@ impl Stride {
     pub fn hop(speed: f32, jump_apex: f32) -> Stride {
         Stride {
             speed,
+            sleigh: false,
             jump_apex,
             flight: None,
         }
@@ -94,13 +98,21 @@ impl Stride {
 
     /// In Santa's sleigh.
     pub fn fly(speed: f32) -> Stride {
-        Stride::wings(speed, Flight::SLEIGH)
+        Stride::sleigh(speed, Flight::SLEIGH)
+    }
+
+    pub fn sleigh(speed: f32, flight: Flight) -> Stride {
+        Stride {
+            sleigh: true,
+            ..Stride::wings(speed, flight)
+        }
     }
 
     /// Flying with `flight`'s vertical speeds.
     pub fn wings(speed: f32, flight: Flight) -> Stride {
         Stride {
             speed,
+            sleigh: false,
             jump_apex: 0.0,
             flight: Some(flight),
         }
@@ -137,16 +149,28 @@ pub(crate) fn blocks(s: &Solid, y: f32) -> bool {
 /// falls, lands, or jumps `stride.jump_apex` high. Never ends inside a solid: a
 /// substep whose push-out cannot settle keeps the previous position.
 pub fn step(body: Body, input: &Input, stride: Stride, world: &World) -> Body {
-    let yaw = input.yaw;
+    let mut yaw = input.yaw;
     let dir = facing(yaw) * input.mv.x + right(yaw) * input.mv.y;
     let delta = dir * (stride.speed * DT / SUBSTEPS as f32);
     let mut pos = body.pos;
+    let team;
+    // Keep steering relative to the camera even when the nose cannot turn
+    // into a wall. Never let a turn alone shove the player through a wall.
+    if stride.sleigh && yaw != body.yaw && !sleigh_fits(Body { yaw, ..body }, world) {
+        yaw = body.yaw;
+    }
+    let circles: &[Circle] = if stride.sleigh {
+        team = team_circles(yaw);
+        &team
+    } else {
+        &WALKER
+    };
     for _ in 0..SUBSTEPS {
-        if let Some(next) = settle(pos + delta, body.y, world) {
+        if let Some(next) = settle(pos + delta, body.y, world, circles) {
             pos = next;
         }
     }
-    let (y, vy) = vertical(pos, body.y, body.vy, input, stride, world);
+    let (y, vy) = vertical(pos, body.y, body.vy, input, stride, world, circles);
     Body { pos, yaw, y, vy }
 }
 
@@ -164,8 +188,7 @@ pub fn fall(body: Body, world: &World) -> Body {
 /// floor, or the top of whatever it stands on or over within a step.
 pub fn ground(p: Vec2, y: f32, world: &World) -> f32 {
     world
-        .solids
-        .iter()
+        .solids_near(p)
         .filter(|s| over(s, p) && s.height <= y + STEP_UP)
         .map(|s| s.height)
         .fold(0.0, f32::max)
@@ -178,10 +201,18 @@ fn over(s: &Solid, p: Vec2) -> bool {
 
 /// `input.jump` asks for a jump this step, or for a flyer to climb at its
 /// `rise`, and `input.climb` for a flyer to hold a vertical speed.
-fn vertical(p: Vec2, y: f32, vy: f32, input: &Input, stride: Stride, world: &World) -> (f32, f32) {
+fn vertical(
+    p: Vec2,
+    y: f32,
+    vy: f32,
+    input: &Input,
+    stride: Stride,
+    world: &World,
+    circles: &[Circle],
+) -> (f32, f32) {
     let flies = stride.flies();
     let jump = input.jump;
-    let under = world.solids.iter().filter(|s| over(s, p));
+    let under = world.solids_near(p).filter(|s| overlaps(s, p, circles));
     let floor = under
         .clone()
         .filter(|s| s.height <= y + STEP_UP)
@@ -235,35 +266,93 @@ fn vertical(p: Vec2, y: f32, vy: f32, input: &Input, stride: Stride, world: &Wor
     (y, vy)
 }
 
-fn settle(mut p: Vec2, y: f32, world: &World) -> Option<Vec2> {
-    let r = Vec2::new(RADIUS, RADIUS);
-    let (lo, hi) = (world.bounds.min + r, world.bounds.max - r);
-    let solids = || world.solids.iter().filter(|s| blocks(s, y));
-    p = p.clamp(lo, hi);
+/// Reindeer roots in the sleigh frame, shared with the renderer.
+pub const DEER_FORWARD: f32 = 1.18;
+pub const DEER_SIDE: f32 = 0.32;
+
+/// A conservative radius around all the circles for rejecting distant solids.
+pub(crate) const TEAM_REACH: f32 = DEER_FORWARD + 0.82;
+
+type Circle = (Vec2, f32);
+const WALKER: [Circle; 1] = [(Vec2::ZERO, RADIUS)];
+
+fn team_circles(yaw: f32) -> [Circle; 6] {
+    let f = facing(yaw);
+    let side = right(yaw) * DEER_SIDE;
+    let rump = f * (DEER_FORWARD - 0.12);
+    let head = f * (DEER_FORWARD + 0.28);
+    [
+        (f * -0.4, 0.52),
+        (f * 0.34, 0.50),
+        (rump + side, 0.34),
+        (rump - side, 0.34),
+        (head + side, 0.34),
+        (head - side, 0.34),
+    ]
+}
+
+pub(crate) fn sleigh_fits(body: Body, world: &World) -> bool {
+    fits(body.pos, body.y, world, &team_circles(body.yaw))
+}
+
+pub(crate) fn under_sleigh(s: &Solid, body: Body) -> bool {
+    overlaps(s, body.pos, &team_circles(body.yaw))
+}
+
+fn overlaps(s: &Solid, p: Vec2, circles: &[Circle]) -> bool {
+    (circles.len() == 1 || s.shape.distance(p) <= TEAM_REACH)
+        && circles
+            .iter()
+            .any(|&(offset, r)| s.shape.distance(p + offset) < r)
+}
+
+fn fits(p: Vec2, y: f32, world: &World, circles: &[Circle]) -> bool {
+    circles.iter().all(|&(offset, r)| {
+        let margin = Vec2::new(r, r);
+        let q = p + offset;
+        q.clamp(world.bounds.min + margin, world.bounds.max - margin) == q
+    }) && !world
+        .solids_near(p)
+        .any(|s| blocks(s, y) && overlaps(s, p, circles))
+}
+
+fn settle(mut p: Vec2, y: f32, world: &World, circles: &[Circle]) -> Option<Vec2> {
     for _ in 0..PUSH_ROUNDS {
+        let start = p;
+        for &(offset, r) in circles {
+            let margin = Vec2::new(r, r);
+            p = p.clamp(
+                world.bounds.min + margin - offset,
+                world.bounds.max - margin - offset,
+            );
+        }
         let mut pushed = false;
-        for s in solids() {
-            if let Some(v) = push_out(&s.shape, p) {
-                p = (p + v).clamp(lo, hi);
-                pushed = true;
+        for s in world.solids_near(p).filter(|s| blocks(s, y)) {
+            if circles.len() > 1 && s.shape.distance(p) > TEAM_REACH {
+                continue;
+            }
+            for &(offset, r) in circles {
+                let q = p + offset;
+                if s.shape.distance(q) < r {
+                    p = p + (s.shape.clear(q, r + SKIN) - q);
+                    pushed = true;
+                }
             }
         }
         if !pushed {
             return Some(p);
         }
+        if p == start {
+            break;
+        }
     }
-    solids().all(|s| s.shape.distance(p) >= RADIUS).then_some(p)
-}
-
-/// The shortest move that takes a circle at `p` out of `shape`.
-fn push_out(shape: &Footprint, p: Vec2) -> Option<Vec2> {
-    (shape.distance(p) < RADIUS).then(|| shape.clear(p, RADIUS + SKIN) - p)
+    fits(p, y, world, circles).then_some(p)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geom::Aabb2;
+    use crate::geom::{Aabb2, Footprint};
     use crate::model::Tick;
     use crate::rng::Rng;
     use crate::rules::{HIDER_SPEED, SEEKER_SPEED};
@@ -312,6 +401,45 @@ mod tests {
                 body
             })
             .collect()
+    }
+
+    #[test]
+    fn reindeer_stop_at_a_wall_that_an_angel_can_approach() {
+        let world = ahead(0.0, 2.0);
+        let start = Body {
+            pos: Vec2::new(0.0, -2.0),
+            ..Body::default()
+        };
+        let forward = walk(Vec2::new(1.0, 0.0), 0.0);
+        let ride = |stride| (0..20).fold(start, |b, _| step(b, &forward, stride, &world));
+        let santa = ride(Stride::fly(SEEKER_SPEED));
+        assert!(sleigh_fits(santa, &world));
+        assert!((santa.pos.y + 0.8).abs() < 0.01);
+        let angel = ride(Stride::wings(SEEKER_SPEED, Flight::SLEIGH));
+        assert!((angel.pos.y - (1.0 - RADIUS)).abs() < 0.01);
+    }
+
+    #[test]
+    fn turning_and_diving_keep_the_team_clear() {
+        let world = ahead(0.0, 2.0);
+        let fly = Stride::fly(SEEKER_SPEED);
+        let sideways = Body {
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..Body::default()
+        };
+        let turned = step(sideways, &Input::default(), fly, &world);
+        assert_eq!(turned, sideways, "the turn would bury the deer");
+        let aloft = Body { y: 2.1, ..sideways };
+        let dive = Input {
+            climb: Some(-1.0),
+            ..Input::default()
+        };
+        let landed = step(aloft, &dive, fly, &world);
+        assert_eq!(landed.yaw, 0.0);
+        assert_eq!(landed.y, 2.0, "only the reindeer are over the slab");
+        let ceiling = ahead(1.1, 2.0);
+        let raised = step(Body::default(), &jump(), fly, &ceiling);
+        assert_eq!(raised.y, 1.1 - HEIGHT);
     }
 
     #[test]

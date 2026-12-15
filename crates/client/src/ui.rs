@@ -3,8 +3,8 @@
 
 use game::rules::{MAX_EASE, MAX_PLAYERS, MIN_PLAYERS, players_per_santa, santas};
 use game::{
-    CATCH_POINTS, Control, Difficulty, GIFT_POINTS, Link, LobbyConfig, Member, Phase, PlayerId,
-    RESCUE_POINTS, Refusal, Role, Status, ViewState,
+    CATCH_POINTS, Control, Difficulty, GIFT_POINTS, Link, LobbyConfig, MapChoice, Member, Phase,
+    PlayerId, RESCUE_POINTS, Refusal, Role, Status, ViewState,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -139,7 +139,8 @@ pub fn brief(view: &ViewState<'_>) -> Option<Brief> {
                 title: format!("You are the {name} · a runner"),
                 lines: vec![
                     format!(
-                        "Grab glowing gifts 🎁 and carry them to a Gingerbread House · +{GIFT_POINTS} each"
+                        "Grab glowing gifts 🎁 and carry them to {} · +{GIFT_POINTS} each",
+                        house(view.config.map)
                     ),
                     format!("Rescue friends frozen on the tree ❄ · +{RESCUE_POINTS} each"),
                     "Keep away from Santa!".into(),
@@ -205,7 +206,7 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
     let gift = if !hiding {
         None
     } else if view.carrying().is_some() {
-        Some("🎁 Bring the gift to a Gingerbread House!".to_owned())
+        Some(format!("🎁 Bring the gift to {}!", house(view.config.map)))
     } else {
         view.picking_up().map(|part| {
             let bar: String = (0..10)
@@ -298,15 +299,39 @@ pub fn skill_note(config: LobbyConfig) -> String {
     )
 }
 
-/// "Starting in 3…" while the room counts down to the round.
+/// "Starting in 3…" while the room counts down to the round, or "Off to
+/// Union Square in 3…" when it loads the streets round a landmark.
 pub fn countdown(view: &ViewState<'_>) -> Option<String> {
     let Phase::Starting { .. } = view.phase else {
         return None;
     };
+    let lead = match view.config.map {
+        MapChoice::Room => "Starting".to_owned(),
+        MapChoice::Streets(l) => format!("Off to {}", l.name()),
+    };
     Some(match view.seconds_left.ceil() as u32 {
-        0 => "Starting…".into(),
-        n => format!("Starting in {n}…"),
+        0 => format!("{lead}…"),
+        n => format!("{lead} in {n}…"),
     })
+}
+
+/// A map's key in test ids: `room`, or its landmark's slug.
+pub fn map_key(map: MapChoice) -> &'static str {
+    match map {
+        MapChoice::Room => "room",
+        MapChoice::Streets(l) => l.slug(),
+    }
+}
+
+/// What a map is, in one line, with the credit street maps owe.
+pub fn map_note(map: MapChoice) -> String {
+    match map {
+        MapChoice::Room => "A toy-sized living room on Christmas Eve".to_owned(),
+        MapChoice::Streets(l) => format!(
+            "The real streets round {}, the tree in the middle · map data © OpenStreetMap contributors",
+            l.name()
+        ),
+    }
 }
 
 /// What the pause cover shows: the host a Resume button, everyone else who
@@ -343,14 +368,30 @@ pub fn thawed_out(name: &str) -> String {
     format!("{name} thawed out!")
 }
 
-/// The toast when `by` brings a gift to a Gingerbread House.
-pub fn delivered(by: &str) -> String {
-    format!("{by} brought a gift to a Gingerbread House! A friend comes out soon…")
+/// Where gifts go on `map`, with its article: a Gingerbread House in the
+/// room, a lit door on a building in the streets.
+pub fn house(map: MapChoice) -> &'static str {
+    match map {
+        MapChoice::Room => "a Gingerbread House",
+        MapChoice::Streets(_) => "a house with a glowing door",
+    }
 }
 
-/// The toast when a new friend comes out of a Gingerbread House.
-pub fn freed(name: &str) -> String {
-    format!("{name} came out of the Gingerbread House to hide!")
+/// The toast when `by` brings a gift to a house on `map`.
+pub fn delivered(by: &str, map: MapChoice) -> String {
+    format!(
+        "{by} brought a gift to {}! A friend comes out soon…",
+        house(map)
+    )
+}
+
+/// The toast when a new friend comes out of a house on `map`.
+pub fn freed(name: &str, map: MapChoice) -> String {
+    let from = match map {
+        MapChoice::Room => "the Gingerbread House",
+        MapChoice::Streets(_) => "a house",
+    };
+    format!("{name} came out of {from} to hide!")
 }
 
 pub fn refusal(why: Refusal) -> String {
@@ -624,6 +665,9 @@ mod tests {
         assert_eq!(countdown(&v).as_deref(), Some("Starting in 5…"));
         v.seconds_left = 0.0;
         assert_eq!(countdown(&v).as_deref(), Some("Starting…"));
+        v.config.map = MapChoice::Streets(game::Landmark::UnionSquare);
+        v.seconds_left = 2.5;
+        assert_eq!(countdown(&v).as_deref(), Some("Off to Union Square in 3…"));
         assert_eq!(Screen::of(Some(&v)), Screen::Lobby);
         let lobby = view(&roster, Phase::Lobby, None, Vec::new());
         assert_eq!(countdown(&lobby), None);
@@ -933,5 +977,19 @@ mod tests {
         assert_eq!(roster_line(&b, PlayerId(1), Some(PlayerId(1))), "p3 (bot)");
         let plain = member(2, Control::Human, Link::Online);
         assert_eq!(roster_line(&plain, PlayerId(1), None), "p2");
+    }
+
+    #[test]
+    fn every_map_has_its_own_key_and_street_maps_credit_openstreetmap() {
+        let keys: std::collections::BTreeSet<_> = MapChoice::ALL.into_iter().map(map_key).collect();
+        assert_eq!(keys.len(), MapChoice::ALL.len());
+        for map in MapChoice::ALL {
+            let credited = map_note(map).contains("© OpenStreetMap contributors");
+            assert_eq!(credited, map != MapChoice::Room, "{map:?}");
+        }
+        let street = MapChoice::Streets(game::Landmark::UnionSquare);
+        assert!(delivered("Ann", MapChoice::Room).contains("Gingerbread House"));
+        assert!(!delivered("Ann", street).contains("Gingerbread"));
+        assert!(!freed("Ann", street).contains("Gingerbread"));
     }
 }

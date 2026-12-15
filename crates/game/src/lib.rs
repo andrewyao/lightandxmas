@@ -41,10 +41,11 @@ pub use costume::{Build, Costume};
 pub use geom::{Aabb2, Footprint, Vec2, Vec3};
 pub use gifts::{Gift, GiftId, GiftState, Picker};
 pub use model::{
-    AvatarState, Body, ConnId, Control, Difficulty, Input, Link, LobbyConfig, Member, Part, Phase,
-    PlayerId, Refusal, Role, Seat, Status, Tick,
+    AvatarState, Body, ConnId, Control, Difficulty, Input, Landmark, Link, LobbyConfig, MapChoice,
+    Member, Part, Phase, PlayerId, Refusal, Role, Seat, Status, Tick,
 };
 pub use replica::{AvatarView, Event, Replica, ViewState};
 pub use score::{CATCH_POINTS, GIFT_POINTS, RESCUE_POINTS, Score, Standing, standings};
 pub use wire::{Frame, WireError};
-pub use world::{House, Material, Pad, Prop, Shape, Solid, World, tree_slot};
+pub use world::streets;
+pub use world::{House, Material, Pad, Prop, Setting, Shape, Solid, World, tree_slot};

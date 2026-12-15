@@ -4,7 +4,9 @@
 //! one frozen, up close and from behind one of them; and frozen hiders
 //! hanging on the tree over its ring of pads; and a Gingerbread House.
 //!
-//! cargo run -p client --example scenes -- [out-dir]
+//! cargo run -p client --example scenes -- [out-dir] [union-square|rockefeller]
+//!
+//! With a landmark, the streets round it stand in for the living room.
 
 use std::path::{Path, PathBuf};
 
@@ -35,7 +37,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .map_or_else(|| PathBuf::from("target"), PathBuf::from);
     let mut off = Offscreen::new(art::installed(), SIZE)?;
-    let world = World::generate(SEED);
+    let map = std::env::args()
+        .nth(2)
+        .map(|slug| {
+            game::Landmark::ALL
+                .into_iter()
+                .find(|l| l.slug() == slug)
+                .ok_or(format!("no landmark {slug}"))
+        })
+        .transpose()?;
+    let (world, place_name) = match map {
+        Some(l) => (
+            World::for_map(game::MapChoice::Streets(l), SEED, 3),
+            l.slug(),
+        ),
+        None => (World::generate(SEED), "house"),
+    };
     let mut avatars = place(&world);
     let gaits = posed(&avatars, &POSES);
     let scene = draw::scene(&world, &avatars, None, &gaits);
@@ -56,26 +73,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut aloft = scene.clone();
     aloft.env.fog = aloft.env.fog.map(|f| f + top.distance);
     let aspect = off.aspect();
-    let follow = |body: Body| draw::clipped(&world, draw::follow(body, body.yaw), aspect);
-    let shots = [
-        ("top", top.view(off.aspect()), aloft),
-        ("wide", wide.view(off.aspect()), scene.clone()),
-        ("follow", follow(seeker), scene),
+    let follow =
+        |body: Body| draw::clipped(&world, draw::follow(world.setting, body, body.yaw), aspect);
+    // Each famous sight, from off to one side.
+    let sights = map
+        .and_then(|l| game::streets::Streets::decode(game::streets::baked(l)).ok())
+        .map(|s| s.icons)
+        .unwrap_or_default();
+    let mut shots = vec![
+        ("top".to_string(), top.view(off.aspect()), aloft),
+        ("wide".to_string(), wide.view(off.aspect()), scene.clone()),
     ];
+    for (i, icon) in sights.iter().enumerate() {
+        let (a, b) = (
+            icon.a * game::streets::STREETS_SCALE,
+            icon.b * game::streets::STREETS_SCALE,
+        );
+        let mid = a.lerp(b, 0.5);
+        let mut cam = OrbitCamera::new(Vec3::new(mid.x, 4.0, mid.y));
+        cam.yaw = game::geom::yaw_toward(b - a) + 1.1;
+        cam.pitch = 0.18;
+        cam.distance = a.distance(b) * 1.6;
+        shots.push((format!("sight-{i}"), cam.view(off.aspect()), scene.clone()));
+    }
+    shots.push(("follow".to_string(), follow(seeker), scene));
     for (name, view, scene) in shots {
         save(
             &mut off,
             &dir,
-            &format!("scene-house-{name}"),
+            &format!("scene-{place_name}-{name}"),
             &view,
             &scene,
         )?;
     }
     if let Some(h) = world.houses.first() {
-        let mut cam = OrbitCamera::new(Vec3::new(h.center.x, 2.5, h.center.y));
+        // A house in the streets is a whole building: look at its door.
+        let look = match world.setting {
+            game::Setting::Indoors => h.center,
+            game::Setting::Outdoors => h.door,
+        };
+        let (lift, back) = match world.setting {
+            game::Setting::Indoors => (2.5, 11.0),
+            game::Setting::Outdoors => (1.0, 5.0),
+        };
+        let mut cam = OrbitCamera::new(Vec3::new(look.x, lift, look.y));
         cam.yaw = h.facing + std::f32::consts::PI + 0.5;
         cam.pitch = 0.25;
-        cam.distance = 11.0;
+        cam.distance = back;
         let mut houses = draw::scene(&world, &avatars, None, &gaits);
         // A gift unwrapping at its door, one lying loose before it, and
         // one carried by a hider beside it.
@@ -126,7 +170,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     avatars[0].body.y = ALOFT;
     let flying = draw::scene(&world, &avatars, None, &gaits);
     let view = follow(avatars[0].body);
-    save(&mut off, &dir, "scene-house-flying-follow", &view, &flying)?;
+    save(
+        &mut off,
+        &dir,
+        &format!("scene-{place_name}-flying-follow"),
+        &view,
+        &flying,
+    )?;
 
     let mut hung: Vec<AvatarView> = (0..20)
         .map(|i| {
@@ -293,7 +343,7 @@ fn hiders(aspect: f32, yaw: f32, at: f32, follow: bool) -> (View, draw::Scene) {
         me.pos.y -= 2.0;
         me.yaw = yaw_toward(game::Vec2::new(0.0, 0.0) - me.pos);
         return (
-            draw::clipped(&world, draw::follow(me, me.yaw), aspect),
+            draw::clipped(&world, draw::follow(world.setting, me, me.yaw), aspect),
             scene,
         );
     }

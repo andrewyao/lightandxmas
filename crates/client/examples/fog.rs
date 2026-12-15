@@ -42,7 +42,7 @@ fn main() {
     // the camera faces matters.
     let eyes: Vec<Vec3> = avatars
         .iter()
-        .map(|a| draw::clipped(&world, draw::follow(a.body, 0.0), 1.6).eye)
+        .map(|a| draw::clipped(&world, draw::follow(world.setting, a.body, 0.0), 1.6).eye)
         .collect();
     let culled: Vec<[usize; 2]> = eyes.iter().map(|&eye| culled(&d, eye)).collect();
     let mean = |k: usize| culled.iter().map(|c| c[k]).sum::<usize>() as f32 / culled.len() as f32;

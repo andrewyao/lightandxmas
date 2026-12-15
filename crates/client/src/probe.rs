@@ -98,8 +98,13 @@ pub struct World {
     pub props: usize,
     /// Each launch pad as `[x, y, height]`.
     pub pads: Vec<[f32; 3]>,
-    /// Each Gingerbread House's door point, `[x, y]`.
+    /// Each house's door point, `[x, y]`: a Gingerbread House in the
+    /// room, a building's lit door in the streets.
     pub houses: Vec<[f32; 2]>,
+    /// `Indoors` or `Outdoors`.
+    pub setting: String,
+    /// The lobby's map, by name.
+    pub map: String,
 }
 
 fn name(v: impl std::fmt::Debug) -> String {
@@ -200,6 +205,8 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
             .map(|d| [d.center.x, d.center.y, d.y])
             .collect(),
         houses: w.houses.iter().map(|h| [h.door.x, h.door.y]).collect(),
+        setting: name(w.setting),
+        map: v.config.map.name().to_owned(),
     });
     p.gifts = v
         .gifts

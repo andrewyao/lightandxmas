@@ -164,6 +164,92 @@ pub struct LobbyConfig {
     /// The host's part in the next round, to try one out. `None` draws it
     /// like everyone's. The room clears it once that round starts.
     pub host_plays: Option<Part>,
+    /// Where the round is played.
+    pub map: MapChoice,
+}
+
+/// Where a round is played: the living room, or the streets round a
+/// landmark. WIRE STABILITY: append-only.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MapChoice {
+    #[default]
+    Room,
+    Streets(Landmark),
+}
+
+impl MapChoice {
+    /// Every map the lobby offers, in its order.
+    pub const ALL: [MapChoice; 4] = [
+        MapChoice::Room,
+        MapChoice::Streets(Landmark::UnionSquare),
+        MapChoice::Streets(Landmark::Rockefeller),
+        MapChoice::Streets(Landmark::Sydney),
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            MapChoice::Room => "Living Room",
+            MapChoice::Streets(l) => l.name(),
+        }
+    }
+}
+
+/// A place whose streets are baked into the game, the big tree standing
+/// at it. WIRE STABILITY: append-only.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Landmark {
+    UnionSquare,
+    Rockefeller,
+    /// Circular Quay, between the Opera House, the Harbour Bridge, and
+    /// Darling Harbour.
+    Sydney,
+}
+
+impl Landmark {
+    pub const ALL: [Landmark; 3] = [
+        Landmark::UnionSquare,
+        Landmark::Rockefeller,
+        Landmark::Sydney,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Landmark::UnionSquare => "Union Square",
+            Landmark::Rockefeller => "Rockefeller Center",
+            Landmark::Sydney => "Sydney Harbour",
+        }
+    }
+
+    /// Its file name in `crates/game/maps`, and its name to the bake tool.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Landmark::UnionSquare => "union-square",
+            Landmark::Rockefeller => "rockefeller",
+            Landmark::Sydney => "sydney",
+        }
+    }
+
+    /// Where the tree stands, as latitude and longitude.
+    pub fn lat_lon(self) -> (f64, f64) {
+        match self {
+            // The middle of the square, by the Dewey Monument.
+            Landmark::UnionSquare => (37.787_98, -122.407_47),
+            // The plaza over the rink, where the tree goes up each year.
+            Landmark::Rockefeller => (40.758_75, -73.978_67),
+            // Circular Quay, on the water between the Opera House and the
+            // Harbour Bridge.
+            Landmark::Sydney => (-33.860_6, 151.210_4),
+        }
+    }
+
+    /// Half the side of the square played in, in metres round the tree:
+    /// Sydney's reaches the bridge and Darling Harbour.
+    pub fn play(self) -> f32 {
+        match self {
+            Landmark::UnionSquare | Landmark::Rockefeller => 480.0,
+            Landmark::Sydney => 1000.0,
+        }
+    }
 }
 
 /// A part to play: Santa, or a hider in a costume.
@@ -184,6 +270,7 @@ impl Default for LobbyConfig {
             ease: MAX_EASE / 2,
             difficulty: Difficulty::Medium,
             host_plays: None,
+            map: MapChoice::Room,
         }
     }
 }

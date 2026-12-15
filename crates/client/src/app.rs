@@ -9,7 +9,7 @@ use client::touch::Rocker;
 use client::ui::{self, Brief, Camera, Cover, Screen};
 use game::rooms::Listing;
 use game::rules::MAX_EASE;
-use game::{Difficulty, LobbyConfig};
+use game::{Difficulty, LobbyConfig, MapChoice};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
@@ -686,6 +686,28 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                     {move || ui::skill_note(config.get())}
                 </p>
             </section>
+            <section class="block">
+                <span class="label">"Map"</span>
+                <div class="row map">
+                    {MapChoice::ALL
+                        .into_iter()
+                        .map(|m| {
+                            view! {
+                                <button
+                                    aria-pressed=move || (config.get().map == m).to_string() class:on=move || config.get().map == m
+                                    data-testid=format!("map-{}", ui::map_key(m))
+                                    on:click=move |_| send.run(LobbyConfig { map: m, ..config.get() })
+                                >
+                                    {m.name()}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+                <p class="note" data-testid="map-note">
+                    {move || ui::map_note(config.get().map)}
+                </p>
+            </section>
             <section class="block ease">
                 <div class="ends" aria-hidden="true">
                     <span class="santa">"Easy for Santa"</span>
@@ -1028,9 +1050,9 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                             {if seeker {
                                 "Your sleigh flies by itself! · A/D or ←/→ to steer · Space, W, or ↑ to fly up · S or ↓ to swoop down · tag them all! · M for music"
                             } else if h.wings {
-                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · hold Space to fly up · C or Shift to swoop down · bounce on a pad by the tree to thaw a frozen friend · carry glowing gifts to a Gingerbread House · M for music"
+                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · hold Space to fly up · C or Shift to swoop down · bounce on a pad by the tree to thaw a frozen friend · carry glowing gifts to a house's glowing door · M for music"
                             } else {
-                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · bounce on a pad by the tree to thaw a frozen friend · stand by a glowing gift, then carry it to a Gingerbread House · click to look with the mouse · M for music"
+                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · bounce on a pad by the tree to thaw a frozen friend · stand by a glowing gift, then carry it to a house's glowing door · click to look with the mouse · M for music"
                             }}
                             {move || is_host().then_some(" · P to pause")}
                         </p>

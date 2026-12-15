@@ -13,6 +13,10 @@ wasm:
 web:
     cd crates/client && trunk build
 
+# Fetch a landmark's streets from OpenStreetMap into crates/game/maps (union-square, rockefeller, or all).
+bake landmark="all":
+    cargo run -p osmbake -- {{landmark}}
+
 serve:
     cd crates/client && trunk build --release && cd ../.. && cargo run -p server
 

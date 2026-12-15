@@ -32,6 +32,9 @@ pub(crate) struct NavGrid {
     largest: u32,
     walkable: usize,
     largest_size: usize,
+    /// The largest component's cells, in index order, so drawing one at
+    /// random doesn't sweep the whole grid.
+    open: Vec<usize>,
 }
 
 impl NavGrid {
@@ -73,8 +76,12 @@ impl NavGrid {
             largest: BLOCKED,
             walkable: walk.iter().filter(|w| **w).count(),
             largest_size: 0,
+            open: Vec::new(),
         };
         grid.label_components();
+        grid.open = (0..grid.label.len())
+            .filter(|&i| grid.label[i] == grid.largest)
+            .collect();
         grid
     }
 
@@ -131,19 +138,18 @@ impl NavGrid {
             .then(|| y as usize * self.w + x as usize)
     }
 
-    #[cfg(test)]
+    /// Whether `p` is in the largest connected region.
     pub fn in_largest(&self, p: Vec2) -> bool {
         self.cell(p).is_some_and(|i| self.label[i] == self.largest)
     }
 
     /// Cells of the largest component, in index order.
     pub fn reachable(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.label.len()).filter(|i| self.label[*i] == self.largest)
+        self.open.iter().copied()
     }
 
     pub fn random_reachable(&self, rng: &mut Rng) -> Option<usize> {
-        let cells: Vec<usize> = self.reachable().collect();
-        (!cells.is_empty()).then(|| cells[rng.below(cells.len())])
+        (!self.open.is_empty()).then(|| self.open[rng.below(self.open.len())])
     }
 
     /// Blocked or out-of-grid cells among the `r`-ring square around `i`.

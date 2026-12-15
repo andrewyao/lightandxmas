@@ -1,0 +1,15 @@
+{
+  "areas": 1367,
+  "attribution": "© OpenStreetMap contributors, ODbL",
+  "buildings": 2535,
+  "bytes": 367061,
+  "icons": 2,
+  "lat_lon": [
+    -33.8606,
+    151.2104
+  ],
+  "name": "Sydney Harbour",
+  "play": 1000.0,
+  "roads": 4367,
+  "trees": 991
+}

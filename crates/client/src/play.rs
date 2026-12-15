@@ -239,18 +239,20 @@ impl Play {
                 });
             }
             Some(Event::Delivered { by, .. }) => {
+                let map = self.map(now);
                 let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
                 let roster = roster.unwrap_or_default();
                 self.toasts.push(Toast {
-                    text: ui::delivered(&ui::name_of(&roster, by)),
+                    text: ui::delivered(&ui::name_of(&roster, by), map),
                     until_ms: now + TOAST_MS,
                 });
             }
             Some(Event::Freed { hider, .. }) => {
+                let map = self.map(now);
                 let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
                 let roster = roster.unwrap_or_default();
                 self.toasts.push(Toast {
-                    text: ui::freed(&ui::name_of(&roster, hider)),
+                    text: ui::freed(&ui::name_of(&roster, hider), map),
                     until_ms: now + TOAST_MS,
                 });
             }
@@ -343,14 +345,15 @@ impl Play {
         let cam = match mode {
             Camera::Follow => view.me.map(|me| lightrender::FollowCamera {
                 look: self.controls.look(),
-                ..draw::follow(me.body, self.controls.intent().1)
+                ..draw::follow(world.setting, me.body, self.controls.intent().1)
             }),
             Camera::Spectate(id) => avatars
                 .iter()
                 .find(|a| a.id == id)
-                .map(|a| draw::orbit(a.body, a.body.yaw + self.orbit_yaw)),
+                .map(|a| draw::orbit(world.setting, a.body, a.body.yaw + self.orbit_yaw)),
         };
-        let cam = cam.unwrap_or_else(|| draw::orbit(game::Body::default(), self.orbit_yaw));
+        let cam = cam
+            .unwrap_or_else(|| draw::orbit(world.setting, game::Body::default(), self.orbit_yaw));
         let zoom = draw::Zoom::next(self.zoom, draw::free_distance(world, &cam), now);
         self.zoom = Some(zoom);
         let own = view.me.filter(|_| mode == Camera::Follow).map(|me| me.id);
@@ -384,6 +387,14 @@ impl Play {
     }
 
     /// Tab: watch the next player.
+    /// The lobby's map, or the room before the first frame.
+    fn map(&self, now: f64) -> game::MapChoice {
+        self.session
+            .replica()
+            .map(|r| r.view(now).config.map)
+            .unwrap_or_default()
+    }
+
     pub fn cycle_camera(&mut self) {
         if let Some(r) = self.session.replica() {
             self.camera = self.camera.cycle(&r.view(now_ms()));

@@ -1183,7 +1183,10 @@ fn open_spot(net: &mut Net) -> Vec2 {
     r.nav
         .reachable()
         .map(|i| r.nav.center(i))
-        .find(|&p| can_catch(at(p), at(p + Vec2::new(0.0, 1.0)), &r.world, r.tuning))
+        .find(|&p| {
+            crate::physics::sleigh_fits(at(p), &r.world)
+                && can_catch(at(p), at(p + Vec2::new(0.0, 1.0)), &r.world, r.tuning)
+        })
         .expect("an open spot")
 }
 
@@ -2145,4 +2148,64 @@ fn bot_hiders_fetch_gifts_and_bring_new_friends_out_of_the_houses() {
     }
     assert!(delivered > 0, "bots deliver gifts");
     assert!(freed > 0, "and friends come out");
+}
+
+#[test]
+fn a_round_in_the_streets_runs_with_bots_delivering_and_the_sleigh_clears_the_roofs() {
+    use crate::model::Landmark;
+    for landmark in Landmark::ALL {
+        a_round_in_the_streets_of(landmark);
+    }
+}
+
+fn a_round_in_the_streets_of(landmark: crate::model::Landmark) {
+    use crate::model::MapChoice;
+    let mut net = Net::new(99);
+    net.join(1, None);
+    let streets = LobbyConfig {
+        seek_secs: 180,
+        map: MapChoice::Streets(landmark),
+        // A round, not a sweep: over the low roofs Santa sees far, and
+        // in some rounds catches everyone before a gift gets home.
+        seed: Some(5),
+        ..config(8)
+    };
+    net.configure(1, streets);
+    assert!(refusals(&net.take(1)).is_empty());
+    let started = std::time::Instant::now();
+    net.start(1);
+    let r = round(&mut net);
+    assert_eq!(r.world.setting, crate::world::Setting::Outdoors);
+    // At Santa's end of the ease, the sleigh clears every roof in play.
+    let (santa_top, _) = rules::Knob::SleighTop.ends(1);
+    let roofs = r
+        .world
+        .solids
+        .iter()
+        .filter(|s| r.world.bounds.overlaps(&s.shape.bounds()))
+        .filter(|s| s.shape.distance(crate::geom::Vec2::ZERO) > 2.0)
+        .map(|s| s.height)
+        .fold(0.0, f32::max);
+    assert!(
+        r.world.sky * santa_top > roofs,
+        "the sleigh tops out at {} under a roof at {roofs}",
+        r.world.sky * santa_top
+    );
+    bot_santa(&mut net);
+    net.tick_until(20 * 200, |p| matches!(p, Phase::Results { .. }));
+    let took = started.elapsed();
+    let msgs = net.take(1);
+    assert_eq!(round_ends(&msgs), 1);
+    let delivered = msgs
+        .iter()
+        .filter(|m| matches!(m, ServerMsg::Delivered { .. }))
+        .count();
+    assert!(
+        delivered > 0,
+        "{landmark:?}: bots carry gifts to the houses in the streets"
+    );
+    assert!(
+        took.as_secs() < 60,
+        "{landmark:?}: a whole round in {took:?}"
+    );
 }
