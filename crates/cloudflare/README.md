@@ -18,8 +18,9 @@ are SQLite-backed only because that is the recommended backend and the one the
 free plan allows.
 
 A socket that stops reading is dropped once its unsent bytes
-(`bufferedAmount`) pass 256 KiB, the stand-in for the tokio server's
-64-frame queue. That count only starts to grow once the buffers between
+(`bufferedAmount`) pass 256 KiB on top of the game's largest frame
+(`Game::MAX_SERVER_FRAME`), the stand-in for the tokio server's 64-frame
+queue. A streets world welcome is a few hundred KB on its own. That count only starts to grow once the buffers between
 the object and the client are full. Under `wrangler dev` about 1 MB went
 downstream first, which at snapshot rate (about 1 KB/s) is many minutes, so
 expect a stalled client to be dropped much later than on the tokio server.

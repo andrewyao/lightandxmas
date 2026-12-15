@@ -58,6 +58,9 @@ pub trait Game: Send + 'static {
     /// The largest frame a client may send. The server closes a socket
     /// that sends more.
     const MAX_CLIENT_FRAME: usize;
+    /// The largest frame the room sends. The Worker lets a socket hold
+    /// this much unsent on top of its backlog before it drops it.
+    const MAX_SERVER_FRAME: usize;
 
     fn new(seed: u64) -> Self;
     /// A socket's first frame. `Err` turns the socket away.

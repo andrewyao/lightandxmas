@@ -1154,6 +1154,7 @@ impl lightrooms::Game for Room {
     type Frame = Frame;
     type Error = WireError;
     const MAX_CLIENT_FRAME: usize = crate::wire::MAX_CLIENT_FRAME;
+    const MAX_SERVER_FRAME: usize = crate::wire::MAX_SERVER_FRAME;
 
     fn new(seed: u64) -> Room {
         Room::new(seed)

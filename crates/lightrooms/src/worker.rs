@@ -32,11 +32,13 @@ use crate::{ConnId, Game, RoomName, Step, To};
 /// The bindings every game's `wrangler.toml` names.
 const ROOMS: &str = "ROOMS";
 const DIRECTORY: &str = "DIRECTORY";
-/// Unsent bytes a socket may hold before the room drops it, the stand-in
-/// for the server shell's 64-frame queue. A world welcome is under 3 KB and
-/// a snapshot about 50 bytes, so a reading client stays far below this, and
-/// a dropped player resumes within the game's grace like any reload.
-const BUFFERED_CAP: u32 = 256 * 1024;
+/// Unsent bytes a socket may hold, past the game's largest frame, before the
+/// room drops it: the stand-in for the server shell's 64-frame queue. A
+/// snapshot is about 50 bytes, so a reading client stays far below this, and
+/// a dropped player resumes within the game's grace like any reload. Without
+/// the largest frame on top, one streets world still in flight dropped
+/// every socket it was sent to.
+const BACKLOG: usize = 256 * 1024;
 
 /// The Worker's `fetch`. Under `prefix` (such as `/seek`), `{prefix}/rooms`
 /// is the room list and `{prefix}/ws/{room}` reaches that room's object.
@@ -285,15 +287,16 @@ impl<G: Game> Live<G> {
         self.perform(step);
     }
 
-    /// Never waits on a socket. One that is `BUFFERED_CAP` behind, or whose
+    /// Never waits on a socket. One that is `BACKLOG` behind, or whose
     /// send fails, leaves.
     fn perform(&mut self, step: Step<G::Frame>) {
         let mut failed = Vec::new();
         for (to, frame) in step.send {
             let bytes = frame.as_ref();
             let mut send = |(conn, ws): (&ConnId, &WebSocket)| {
+                let cap = BACKLOG.saturating_add(G::MAX_SERVER_FRAME);
                 let behind =
-                    AsRef::<web_sys::WebSocket>::as_ref(ws).buffered_amount() > BUFFERED_CAP;
+                    AsRef::<web_sys::WebSocket>::as_ref(ws).buffered_amount() as usize > cap;
                 if behind || ws.send_with_bytes(bytes).is_err() {
                     failed.push(*conn);
                 }

@@ -852,6 +852,7 @@ version = "0.0.0"
 dependencies = [
  "lightmath",
  "lightrooms",
+ "miniz_oxide 0.8.9",
  "postcard",
  "serde",
 ]

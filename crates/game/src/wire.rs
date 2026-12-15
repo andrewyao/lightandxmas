@@ -19,7 +19,11 @@ use crate::world::World;
 /// sends more. A hello with the longest name is far below it.
 pub const MAX_CLIENT_FRAME: usize = 64 * 1024;
 
-pub(crate) const VERSION: u8 = 24;
+/// The largest frame the room sends, a streets `RoundStart`. Cloudflare
+/// refuses a WebSocket message over 1 MiB.
+pub const MAX_SERVER_FRAME: usize = 768 * 1024;
+
+pub(crate) const VERSION: u8 = 25;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +94,7 @@ pub(crate) enum ServerMsg {
     },
     /// Also sent to anyone who joins while the round runs.
     RoundStart {
+        #[serde(with = "deflated")]
         world: World,
         /// The numbers the round runs by, for prediction and the HUD.
         tuning: Tuning,
@@ -142,6 +147,35 @@ pub(crate) enum ServerMsg {
         hider: PlayerId,
         house: u8,
     },
+}
+
+/// A world as deflated postcard. A streets world is up to 1.3 MB raw, past
+/// what Cloudflare carries in one message, and compresses about threefold.
+mod deflated {
+    use serde::de::Error as _;
+    use serde::ser::Error as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::world::World;
+
+    /// Above the largest world `World::within_limits` admits, so a hostile
+    /// frame cannot inflate without bound.
+    const MAX_INFLATED: usize = 4 * 1024 * 1024;
+
+    pub(super) fn serialize<S: Serializer>(world: &World, s: S) -> Result<S::Ok, S::Error> {
+        let raw = postcard::to_allocvec(world).map_err(S::Error::custom)?;
+        s.serialize_bytes(&miniz_oxide::deflate::compress_to_vec(&raw, 6))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<World, D::Error> {
+        let packed = <&[u8]>::deserialize(d)?;
+        let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(packed, MAX_INFLATED)
+            .map_err(|_| D::Error::custom("world does not inflate"))?;
+        match postcard::take_from_bytes(&raw) {
+            Ok((world, [])) => Ok(world),
+            _ => Err(D::Error::custom("malformed world")),
+        }
+    }
 }
 
 /// The most gifts a snapshot may carry, well above a round's.
@@ -213,6 +247,32 @@ mod tests {
             panic!("the kitchen did not decode");
         };
         assert_eq!(back, world);
+    }
+
+    #[test]
+    fn every_maps_round_start_fits_a_frame_and_round_trips() {
+        for map in crate::model::MapChoice::ALL {
+            let world = World::for_map(map, 3, crate::world::MAX_HOUSES);
+            let bytes = encode(&round_start(world.clone()));
+            assert!(
+                bytes.len() <= MAX_SERVER_FRAME,
+                "{map:?} round start is {} bytes",
+                bytes.len()
+            );
+            let Ok(ServerMsg::RoundStart { world: back, .. }) = decode_server(&bytes) else {
+                panic!("{map:?} did not decode");
+            };
+            assert_eq!(back, world);
+        }
+    }
+
+    #[test]
+    fn a_world_that_inflates_past_its_limit_is_refused() {
+        #[derive(Deserialize)]
+        struct Packed(#[serde(with = "deflated")] World);
+        let bomb = miniz_oxide::deflate::compress_to_vec(&vec![0; 8 * 1024 * 1024], 6);
+        let bytes = postcard::to_allocvec(&bomb.as_slice()).expect("encodes");
+        assert!(postcard::from_bytes::<Packed>(&bytes).map(|p| p.0).is_err());
     }
 
     #[test]
