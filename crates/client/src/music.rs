@@ -270,10 +270,7 @@ mod tests {
         let seeker = avatar(1, Role::Seeker, 0.0);
         let near_hider = view(SEEK, Some(seeker), vec![ally]);
         assert_eq!(mood(&near_hider), Mood::Seeking, "a hider is no threat");
-        let results = Phase::Results {
-            until: Tick(9),
-            winner: Role::Hider,
-        };
+        let results = Phase::Results { until: Tick(9) };
         assert_eq!(mood(&view(results, Some(me), Vec::new())), Mood::Results);
     }
 

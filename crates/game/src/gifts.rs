@@ -339,6 +339,7 @@ mod tests {
             role: Role::Hider,
             status: Status::Active,
             costume: Costume::Gingerbread,
+            score: crate::score::Score::default(),
         }
     }
 

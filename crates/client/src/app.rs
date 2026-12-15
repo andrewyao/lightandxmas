@@ -1196,7 +1196,7 @@ fn TouchControls(sv: Sv, seeker: Signal<bool>) -> impl IntoView {
 fn ResultsPanel(sv: Sv, ui: Ui) -> impl IntoView {
     view! {
         <section class="card center results" data-testid="results">
-            <h1 data-testid="winner">{move || ui.winner.get().unwrap_or_default()}</h1>
+            <h1>"Final standings"</h1>
             <p>
                 {move || {
                     ui.hud
@@ -1205,17 +1205,40 @@ fn ResultsPanel(sv: Sv, ui: Ui) -> impl IntoView {
                         .unwrap_or_default()
                 }}
             </p>
-            <ul class="roster">
-                {move || {
-                    ui.lobby
-                        .get()
-                        .map(|l| l.roster)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|line| view! { <li>{line}</li> })
-                        .collect_view()
-                }}
-            </ul>
+            <table class="standings" data-testid="standings">
+                <thead>
+                    <tr>
+                        <th>"#"</th>
+                        <th class="who">"Player"</th>
+                        <th class="who">"As"</th>
+                        <th title="Catches, 3 points each">"Catches"</th>
+                        <th title="Gifts delivered, 3 points each">"Gifts"</th>
+                        <th title="Rescues, 2 points each">"Rescues"</th>
+                        <th>"Points"</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {move || {
+                        ui.standings
+                            .get()
+                            .into_iter()
+                            .map(|r| {
+                                view! {
+                                    <tr class:you=r.you>
+                                        <td>{r.rank}</td>
+                                        <td class="who">{r.name}</td>
+                                        <td class="who">{r.part}</td>
+                                        <td>{r.catches}</td>
+                                        <td>{r.gifts}</td>
+                                        <td>{r.rescues}</td>
+                                        <td class="points">{r.points}</td>
+                                    </tr>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </tbody>
+            </table>
             <div class="row">
                 <ToLobby sv ui label="Back to lobby"/>
                 <button

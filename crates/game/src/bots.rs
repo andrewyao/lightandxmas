@@ -888,6 +888,7 @@ mod tests {
             role,
             status: Status::Active,
             costume: crate::costume::Costume::Gingerbread,
+            score: crate::score::Score::default(),
         }
     }
 

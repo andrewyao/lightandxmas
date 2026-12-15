@@ -23,8 +23,8 @@ pub enum Cue {
         near: f32,
     },
     RoundStart,
+    /// The round is over, for everyone in it.
     Win,
-    Lose,
     /// You picked up a gift.
     PickedUp,
     /// A gift reached a Gingerbread House.
@@ -127,12 +127,6 @@ const WIN: &[Tone] = &[
     tone(Sine, 988.0, 988.0, 2.4, 0.8, 0.2),
     tone(Triangle, 196.0, 196.0, 2.4, 0.9, 0.18),
 ];
-const LOSE: &[Tone] = &[
-    tone(Triangle, 392.0, 392.0, 0.0, 0.25, 0.20).lowpass(1500.0),
-    tone(Triangle, 370.0, 370.0, 0.25, 0.25, 0.20).lowpass(1500.0),
-    tone(Triangle, 349.0, 349.0, 0.50, 0.25, 0.20).lowpass(1500.0),
-    tone(Triangle, 330.0, 300.0, 0.75, 0.80, 0.22).lowpass(1200.0),
-];
 
 /// You pick up a gift: a quick sparkle up.
 const PICKED_UP: &[Tone] = &[
@@ -167,7 +161,6 @@ impl Cue {
             Cue::Thaw { .. } => THAW,
             Cue::RoundStart => ROUND_START,
             Cue::Win => WIN,
-            Cue::Lose => LOSE,
             Cue::PickedUp => PICKED_UP,
             Cue::Delivered { .. } => DELIVERED,
             Cue::Freed { .. } => FREED,
@@ -194,7 +187,6 @@ impl Cue {
             Cue::Thaw { .. } => "thaw",
             Cue::RoundStart => "round-start",
             Cue::Win => "win",
-            Cue::Lose => "lose",
             Cue::PickedUp => "picked-up",
             Cue::Delivered { .. } => "delivered",
             Cue::Freed { .. } => "freed",
@@ -238,14 +230,7 @@ pub fn event(view: &ViewState<'_>, at: Option<Vec2>, e: &Event) -> Option<Cue> {
     let you = view.you;
     match *e {
         Event::RoundStart => Some(Cue::RoundStart),
-        Event::RoundEnd { winner } => {
-            let me = view.me?;
-            Some(if me.role == winner {
-                Cue::Win
-            } else {
-                Cue::Lose
-            })
-        }
+        Event::RoundEnd => view.me.map(|_| Cue::Win),
         Event::Caught { hider, .. } if hider == you => Some(Cue::Caught),
         Event::Caught { by, .. } if by == you => Some(Cue::Capture { near: 1.0 }),
         Event::Caught { hider, .. } => near_to(view, at, hider).map(|near| Cue::Capture { near }),
@@ -364,6 +349,7 @@ pub(crate) mod tests {
             paused: false,
             gifts: &[],
             tick: Tick(0),
+            standings: Vec::new(),
         }
     }
 
@@ -572,17 +558,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_round_end_is_a_win_or_a_loss_for_you() {
-        let results = Phase::Results {
-            until: Tick(9),
-            winner: Role::Hider,
-        };
-        let end = |winner| Event::RoundEnd { winner };
+    fn the_round_end_jingles_for_everyone_who_played() {
+        let results = Phase::Results { until: Tick(9) };
+        let end = Event::RoundEnd;
         let hider = view(results, Some(avatar(1, Role::Hider, 0.0)), Vec::new());
-        assert_eq!(event(&hider, None, &end(Role::Hider)), Some(Cue::Win));
-        assert_eq!(event(&hider, None, &end(Role::Seeker)), Some(Cue::Lose));
+        assert_eq!(event(&hider, None, &end), Some(Cue::Win));
+        let santa = view(results, Some(avatar(1, Role::Seeker, 0.0)), Vec::new());
+        assert_eq!(event(&santa, None, &end), Some(Cue::Win));
         let watcher = view(results, None, Vec::new());
-        assert_eq!(event(&watcher, None, &end(Role::Hider)), None);
+        assert_eq!(event(&watcher, None, &end), None);
     }
 
     #[test]
@@ -595,7 +579,6 @@ pub(crate) mod tests {
             Cue::Thaw { near: 1.0 },
             Cue::RoundStart,
             Cue::Win,
-            Cue::Lose,
         ];
         for c in all {
             assert!(!c.patch().is_empty(), "{}", c.name());

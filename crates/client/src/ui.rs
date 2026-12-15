@@ -184,12 +184,44 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
     }
 }
 
-/// The results' headline.
-pub fn winner(role: Role) -> &'static str {
-    match role {
-        Role::Seeker => "Santa wins! Everyone's under the tree",
-        Role::Hider => "The hiders win! Merry Christmas",
-    }
+/// One line of the final standings table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub rank: u8,
+    /// The player's name, "(you)" marked.
+    pub name: String,
+    pub you: bool,
+    /// "Santa", or the hider's character.
+    pub part: &'static str,
+    pub catches: u16,
+    pub gifts: u16,
+    pub rescues: u16,
+    pub points: u32,
+}
+
+/// The round's standings as table rows, best first.
+pub fn standings(view: &ViewState<'_>) -> Vec<Row> {
+    view.standings
+        .iter()
+        .map(|s| {
+            let a = s.avatar;
+            let you = a.id == view.you;
+            let name = name_of(view.roster, a.id);
+            Row {
+                rank: s.rank,
+                name: if you { format!("{name} (you)") } else { name },
+                you,
+                part: match a.role {
+                    Role::Seeker => "Santa",
+                    Role::Hider => character(a.costume).0,
+                },
+                catches: a.score.catches,
+                gifts: a.score.gifts,
+                rescues: a.score.rescues,
+                points: a.score.points(),
+            }
+        })
+        .collect()
 }
 
 pub fn skill_name(skill: Difficulty) -> &'static str {
@@ -386,7 +418,7 @@ pub fn roster_line(m: &Member, you: PlayerId, host: Option<PlayerId>) -> String 
 
 #[cfg(test)]
 mod tests {
-    use game::{AvatarView, Body, Seat, Tick, Vec2};
+    use game::{AvatarState, AvatarView, Body, Score, Seat, Tick, Vec2};
 
     use super::*;
 
@@ -435,6 +467,7 @@ mod tests {
             paused: false,
             gifts: &[],
             tick: game::Tick(0),
+            standings: Vec::new(),
         }
     }
 
@@ -465,10 +498,7 @@ mod tests {
         assert_eq!(at(Phase::Lobby), Screen::Lobby);
         assert_eq!(at(Phase::Hiding { until: Tick(9) }), Screen::Game);
         assert_eq!(at(SEEKING), Screen::Game);
-        let results = Phase::Results {
-            until: Tick(9),
-            winner: Role::Hider,
-        };
+        let results = Phase::Results { until: Tick(9) };
         assert_eq!(at(results), Screen::Results);
     }
 
@@ -551,15 +581,62 @@ mod tests {
     }
 
     #[test]
-    fn the_toasts_name_who_froze_and_who_won() {
+    fn the_toasts_name_who_froze_and_who_thawed() {
         assert_eq!(caught("Ann"), "Ann is frozen under the tree");
         assert_eq!(thawed("Ann", "Bo"), "Bo thawed Ann!");
         assert_eq!(thawed_out("Ann"), "Ann thawed out!");
+    }
+
+    fn scored(id: u32, role: Role, costume: game::Costume, score: Score) -> AvatarState {
+        AvatarState {
+            id: PlayerId(id),
+            body: Body::default(),
+            role,
+            status: Status::Active,
+            costume,
+            score,
+        }
+    }
+
+    #[test]
+    fn the_standings_rank_by_points_name_you_and_share_a_tied_rank() {
+        let roster = [
+            Member {
+                name: "Ada".into(),
+                ..member(1, Control::Human, Link::Online)
+            },
+            member(2, Control::Bot, Link::Online),
+            member(3, Control::Bot, Link::Online),
+        ];
+        let tally = |catches, gifts, rescues| Score {
+            catches,
+            gifts,
+            rescues,
+        };
+        let all = [
+            scored(1, Role::Hider, game::Costume::Snowman, tally(0, 1, 0)),
+            scored(2, Role::Seeker, game::Costume::Elf, tally(2, 0, 0)),
+            scored(3, Role::Hider, game::Costume::Angel, tally(0, 0, 3)),
+        ];
+        let v = ViewState {
+            standings: game::standings(&all),
+            ..view(&roster, Phase::Results { until: Tick(9) }, None, Vec::new())
+        };
+        let rows = standings(&v);
+        let brief: Vec<_> = rows
+            .iter()
+            .map(|r| (r.rank, r.name.as_str(), r.part, r.points))
+            .collect();
         assert_eq!(
-            winner(Role::Seeker),
-            "Santa wins! Everyone's under the tree"
+            brief,
+            [
+                (1, "p2", "Santa", 6),
+                (1, "p3", "Angel", 6),
+                (3, "Ada (you)", "Snowman", 3),
+            ]
         );
-        assert_eq!(winner(Role::Hider), "The hiders win! Merry Christmas");
+        assert!(rows[2].you && !rows[0].you);
+        assert_eq!((rows[1].catches, rows[1].gifts, rows[1].rescues), (0, 0, 3));
     }
 
     #[test]

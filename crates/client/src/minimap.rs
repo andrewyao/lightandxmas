@@ -501,6 +501,7 @@ mod tests {
             paused: false,
             gifts: &[],
             tick: game::Tick(0),
+            standings: Vec::new(),
         }
     }
 
