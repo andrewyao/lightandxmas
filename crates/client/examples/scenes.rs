@@ -165,6 +165,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (name, yaw, at) in [
         ("front", 3.4, 0.0),
         ("side", 1.9, 0.0),
+        ("cookie", 3.4, -5.175),
+        ("teddy", 3.4, -1.725),
+        ("teddy-back", 0.3, -1.725),
         ("elf", 3.5, 0.6),
         ("band", 3.5, 1.7),
         ("snowman", 3.3, 2.9),
@@ -262,7 +265,9 @@ fn hiders(aspect: f32, yaw: f32, at: f32, follow: bool) -> (View, draw::Scene) {
         .map(|i| avatar(i, x(i), 0.0, Role::Hider, Control::Human))
         .collect();
     avatars[5].control = Control::Bot;
-    avatars[3].status = Status::Frozen;
+    if at == 0.0 {
+        avatars[3].status = Status::Frozen;
+    }
     let angel = avatars
         .iter()
         .position(|a| a.costume == game::Costume::Angel)

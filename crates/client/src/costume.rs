@@ -278,19 +278,17 @@ fn gingerbread(pose: Pose) -> Vec<Instance> {
             (Vec3::new(0.09 * k, 0.4, 0.0), foot, 0.78),
             (Vec3::new(0.12 * k, 0.6, 0.0), hand, 0.75),
         ] {
-            let at = from.lerp(to, t) + Vec3::Z * face;
-            let along_limb = (to - from).normalize();
-            let across = Vec3::new(-along_limb.y, along_limb.x, 0.0) * 0.075;
-            for step in [-0.035, 0.0] {
-                let o = along_limb * step;
-                out.push(rod(
-                    at + o - across,
-                    at + o + across,
-                    [0.02, 0.02],
-                    WHITE,
-                    Material::Plain,
-                ));
-            }
+            // Wrap the icing around each limb so it reads from the chase camera.
+            let at = from.lerp(to, t);
+            let band = (to - from).normalize() * 0.019;
+            out.push(along(
+                Shape::Cylinder,
+                at - band,
+                at + band,
+                0.166,
+                WHITE,
+                Material::Plain,
+            ));
         }
     }
     out.push(part(
@@ -308,23 +306,45 @@ fn gingerbread(pose: Pose) -> Vec<Instance> {
         flat,
         COOKIE,
     ));
-    out.push(turned(
-        Shape::Ring,
-        head + Vec3::Z * face,
-        Vec3::new(0.29, 0.3, 0.29),
-        flat,
-        WHITE,
-    ));
-    eyes(head + Vec3::new(0.0, 0.04, face), 0.11, 0.05, &mut out);
-    for x in [-0.05f32, 0.0, 0.05] {
-        let at = head + Vec3::new(x, -0.06 + 0.02 * (x.abs() * 20.0).min(1.0), face);
-        out.push(ball(at, 0.028, WHITE));
+    for side in [-1.0, 1.0] {
+        out.push(turned(
+            Shape::Ring,
+            head + Vec3::Z * face * side,
+            Vec3::new(0.29, 0.42, 0.29),
+            flat,
+            WHITE,
+        ));
+        out.push(ball(
+            head + Vec3::new(0.099 * side, -0.013, face),
+            0.044,
+            RED,
+        ));
+        out.push(turned(
+            Shape::Sphere,
+            Vec3::new(0.058 * side, 0.62, -0.076),
+            Vec3::new(0.15, 0.088, 0.055),
+            Quat::from_rotation_z(side * 0.32),
+            GREEN,
+        ));
     }
-    for (y, c) in [(0.56, RED), (0.44, GREEN)] {
-        out.push(ball(Vec3::new(0.0, y, face), 0.065, c));
+    out.push(ball(Vec3::new(0.0, 0.62, -0.094), 0.067, RED));
+    eyes(head + Vec3::new(0.0, 0.04, face), 0.11, 0.058, &mut out);
+    let smile = |x: f32| head + Vec3::new(x, -0.074 + 8.0 * x * x, face);
+    for i in -2..2 {
+        out.push(along(
+            Shape::Cylinder,
+            smile(i as f32 * 0.036),
+            smile((i + 1) as f32 * 0.036),
+            0.026,
+            WHITE,
+            Material::Plain,
+        ));
+    }
+    for (y, c) in [(0.555, RED), (0.44, GREEN)] {
+        out.push(ball(Vec3::new(0.0, y, face), 0.086, c));
     }
     let rock = 0.14 * m * s;
-    let lift = 0.17 * rock.abs().sin() + 0.02 * m * s.abs();
+    let lift = 0.17 * rock.abs().sin() + 0.045 * m * s.abs();
     let sway = Mat4::from_translation(Vec3::Y * lift) * Mat4::from_rotation_z(rock);
     placed(sway, out).collect()
 }
@@ -455,8 +475,16 @@ fn teddy_bear(pose: Pose) -> Vec<Instance> {
         )));
         let paw = Vec3::new(0.27 * k, 0.36, 0.05 - 0.08 * m * s * k);
         out.push(fur(limb(Vec3::new(0.17 * k, 0.6, 0.0), paw, 0.13, FUR)));
-        out.push(fur(ball(Vec3::new(0.15 * k, 0.93, -0.01), 0.13, FUR)));
-        out.push(fur(ball(Vec3::new(0.15 * k, 0.93, 0.02), 0.07, MUZZLE)));
+        out.push(fur(ball(
+            Vec3::new(0.15 * k, 0.93 + 0.012 * k * m * s, -0.01),
+            0.16,
+            FUR,
+        )));
+        out.push(fur(ball(
+            Vec3::new(0.15 * k, 0.93 + 0.012 * k * m * s, 0.036),
+            0.095,
+            MUZZLE,
+        )));
     }
     out.push(fur(part(
         Shape::Sphere,
@@ -490,13 +518,27 @@ fn teddy_bear(pose: Pose) -> Vec<Instance> {
         DARK,
     ));
     eyes(head + Vec3::new(0.0, 0.05, 0.15), 0.12, 0.045, &mut out);
-    let knot = Vec3::new(0.0, 0.62, 0.16);
-    out.push(ball(knot, 0.06, RED));
+    // Cross stitches follow the curve of the plush back.
+    for y in [0.39_f32, 0.46, 0.53] {
+        let z = -0.19 * (1.0 - ((y - 0.42) / 0.24).powi(2)).sqrt();
+        for k in [-1.0, 1.0] {
+            let stitch = Vec3::new(0.026, 0.022 * k, 0.0);
+            let at = Vec3::new(0.0, y, z);
+            out.push(fur(limb(at - stitch, at + stitch, 0.016, MUZZLE)));
+        }
+    }
+    out.push(fur(ball(
+        Vec3::new(0.018 * m * s, 0.285, -0.155),
+        0.14,
+        MUZZLE,
+    )));
+    let knot = Vec3::new(0.0, 0.61, 0.165);
+    out.push(ball(knot, 0.083, GOLD));
     for k in [-1.0f32, 1.0] {
         out.push(turned(
             Shape::Cone,
-            knot + Vec3::X * (0.06 * k),
-            Vec3::new(0.11, 0.12, 0.07),
+            knot + Vec3::X * (0.078 * k),
+            Vec3::new(0.15, 0.16, 0.095),
             Quat::from_rotation_z(PI / 2.0 * k),
             RED,
         ));
@@ -1035,14 +1077,36 @@ fn santa(id: PlayerId, feet: Vec3, yaw: f32, pose: Pose, d: &mut Dressed) {
     let head = joint_at(&santa, Joint::Head);
     let ahead = facing(yaw);
     for (at, size) in [
-        (Vec3::new(0.0, -0.07, 0.07), Vec3::new(0.15, 0.16, 0.08)),
-        (Vec3::new(0.0, -0.005, 0.1), Vec3::new(0.12, 0.035, 0.04)),
+        (Vec3::new(0.0, -0.07, 0.07), Vec3::new(0.185, 0.19, 0.108)),
+        (Vec3::new(0.0, -0.005, 0.1), Vec3::new(0.15, 0.045, 0.055)),
     ] {
         let at = head + (ahead * at.z + Vec3::Y * at.y) * SANTA_HEAD;
         d.instances.push(
             Instance::new(Shape::Sphere, at, size * SANTA_HEAD, yaw, WHITE)
                 .with_material(Material::Fabric),
         );
+    }
+    let face = Mat4::from_scale_rotation_translation(
+        Vec3::splat(SANTA_HEAD),
+        Quat::from_rotation_y(yaw),
+        head,
+    );
+    let mut features = vec![
+        part(
+            Shape::Sphere,
+            Vec3::new(0.0, 0.022, 0.045),
+            Vec3::new(0.176, 0.15, 0.123),
+            SKIN,
+        ),
+        ball(Vec3::new(0.0, 0.012, 0.118), 0.052, [0.93, 0.33, 0.23]),
+    ];
+    eyes(Vec3::new(0.0, 0.038, 0.101), 0.072, 0.027, &mut features);
+    d.instances.extend(placed(face, features));
+    let brim = head + (Vec3::Y * 0.098 - ahead * 0.01) * SANTA_HEAD;
+    for i in 0..12 {
+        let offset = facing(yaw + TAU * i as f32 / 12.0) * (0.094 * SANTA_HEAD);
+        d.instances
+            .push(ball(brim + offset, 0.061 * SANTA_HEAD, WHITE).with_material(Material::Fabric));
     }
     for hand in [Joint::LeftHand, Joint::RightHand] {
         let at = joint_at(&santa, hand);
@@ -1169,6 +1233,26 @@ fn sleigh() -> Vec<Instance> {
         Vec3::new(0.64, 0.48, 0.06),
         SLEIGH,
     ));
+    // A brass snowflake set into the rear panel, below the sight line.
+    let center = Vec3::new(0.0, 0.43, -0.719);
+    for i in 0..3 {
+        out.push(gold(turned(
+            Shape::Box,
+            center,
+            Vec3::new(0.028, 0.31, 0.018),
+            Quat::from_rotation_z(i as f32 * PI / 3.0),
+            GOLD,
+        )));
+    }
+    out.push(gold(ball(center, 0.085, GOLD)));
+    for y in [0.22, 0.635] {
+        out.push(gold(part(
+            Shape::Box,
+            Vec3::new(0.0, y, -0.715),
+            Vec3::new(0.64, 0.03, 0.025),
+            GOLD,
+        )));
+    }
     let roll = Quat::from_rotation_z(PI / 2.0);
     out.push(turned(
         Shape::Cylinder,
