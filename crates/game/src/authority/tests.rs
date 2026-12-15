@@ -142,13 +142,10 @@ fn round_starts(msgs: &[ServerMsg]) -> usize {
         .count()
 }
 
-fn round_ends(msgs: &[ServerMsg]) -> Vec<Role> {
+fn round_ends(msgs: &[ServerMsg]) -> usize {
     msgs.iter()
-        .filter_map(|m| match m {
-            ServerMsg::RoundEnd { winner, .. } => Some(*winner),
-            _ => None,
-        })
-        .collect()
+        .filter(|m| matches!(m, ServerMsg::RoundEnd))
+        .count()
 }
 
 fn last_roster(msgs: &[ServerMsg]) -> (Option<PlayerId>, Vec<Member>) {
@@ -385,7 +382,7 @@ fn the_room_takes_an_ease_in_range_and_runs_the_round_it_draws() {
 }
 
 /// Runs one human (standing still) with seven bots until the first round
-/// ends. Returns the net, holding every frame sent, and the winner.
+/// ends. Returns the net, holding every frame sent.
 /// Hands the human Santa's sleigh to a seeker bot, for rounds that run
 /// with no one at the keys.
 fn bot_santa(net: &mut Net) {
@@ -396,7 +393,7 @@ fn bot_santa(net: &mut Net) {
     }
 }
 
-fn headless_round(seed: u64) -> (Net, Role) {
+fn headless_round(seed: u64) -> Net {
     let mut net = Net::new(99);
     net.join(1, None);
     net.configure(
@@ -411,10 +408,7 @@ fn headless_round(seed: u64) -> (Net, Role) {
     net.start(1);
     bot_santa(&mut net);
     net.tick_until(20 * 150, |p| matches!(p, Phase::Results { .. }));
-    let Phase::Results { winner, .. } = net.room.phase() else {
-        unreachable!()
-    };
-    (net, winner)
+    net
 }
 
 #[test]
@@ -447,25 +441,36 @@ fn santa_is_drawn_from_humans_and_bots_alike_over_rounds() {
     assert!(human && bot, "human {human} bot {bot}");
 }
 #[test]
-fn one_human_and_seven_bots_finish_a_round_with_a_winner() {
+fn one_human_and_seven_bots_finish_a_round_and_every_feat_is_scored() {
     let mut caught = 0;
     for seed in 0..4 {
-        let (mut net, winner) = headless_round(seed);
+        let mut net = headless_round(seed);
         let msgs = net.take(1);
-        assert_eq!(round_ends(&msgs), [winner], "seed {seed}: one RoundEnd");
-        if winner == Role::Seeker {
-            assert!(
-                net.room
-                    .avatars()
-                    .iter()
-                    .all(|a| a.role == Role::Seeker || a.status == Status::Frozen),
-                "seed {seed}: every hider is frozen"
-            );
-        }
-        caught += msgs
-            .iter()
-            .filter(|m| matches!(m, ServerMsg::Caught { .. }))
-            .count();
+        assert_eq!(round_ends(&msgs), 1, "seed {seed}: one RoundEnd");
+        let count = |f: fn(&ServerMsg) -> bool| msgs.iter().filter(|m| f(m)).count();
+        let (_, _, avatars) = last_snapshot(&msgs);
+        let total = |f: fn(Score) -> u16| {
+            avatars
+                .iter()
+                .map(|a| usize::from(f(a.score)))
+                .sum::<usize>()
+        };
+        assert_eq!(
+            total(|s| s.catches),
+            count(|m| matches!(m, ServerMsg::Caught { .. })),
+            "seed {seed}: catches"
+        );
+        assert_eq!(
+            total(|s| s.rescues),
+            count(|m| matches!(m, ServerMsg::Thawed { hider, by } if hider != by)),
+            "seed {seed}: rescues, not thawing out"
+        );
+        assert_eq!(
+            total(|s| s.gifts),
+            count(|m| matches!(m, ServerMsg::Delivered { .. })),
+            "seed {seed}: gifts"
+        );
+        caught += count(|m| matches!(m, ServerMsg::Caught { .. }));
 
         net.ticks(RESULTS_TICKS);
         assert!(
@@ -482,10 +487,10 @@ fn one_human_and_seven_bots_finish_a_round_with_a_winner() {
 
 #[test]
 fn the_same_seed_replays_the_same_frames() {
-    let (a, _) = headless_round(3);
-    let (b, _) = headless_round(3);
+    let a = headless_round(3);
+    let b = headless_round(3);
     assert!(a.log == b.log, "frame streams differ");
-    let (c, _) = headless_round(4);
+    let c = headless_round(4);
     assert!(a.log != c.log, "a different seed plays differently");
 }
 
@@ -678,7 +683,7 @@ fn a_round_with_two_santas_plays_to_its_end_and_a_bot_santa_tags() {
         );
         net.tick_until(20 * 150, |p| matches!(p, Phase::Results { .. }));
         let msgs = net.take(1);
-        assert_eq!(round_ends(&msgs).len(), 1, "seed {seed}: one RoundEnd");
+        assert_eq!(round_ends(&msgs), 1, "seed {seed}: one RoundEnd");
         bot_tags += msgs
             .iter()
             .filter(
@@ -718,16 +723,10 @@ fn a_disconnected_seeker_ends_the_round_after_the_grace_period() {
         matches!(net.room.phase(), Phase::Hiding { .. }),
         "still inside the grace period"
     );
-    assert!(round_ends(&net.take(other)).is_empty());
+    assert_eq!(round_ends(&net.take(other)), 0);
     net.tick();
-    assert!(matches!(
-        net.room.phase(),
-        Phase::Results {
-            winner: Role::Hider,
-            ..
-        }
-    ));
-    assert_eq!(round_ends(&net.take(other)), [Role::Hider]);
+    assert!(matches!(net.room.phase(), Phase::Results { .. }));
+    assert_eq!(round_ends(&net.take(other)), 1);
 }
 
 #[test]
@@ -1135,7 +1134,6 @@ fn going_to_the_lobby_from_the_results_stops_the_next_round() {
     let (mut net, _, _) = two_humans();
     round(&mut net).clock = Clock::Results {
         until: net.room.now().plus(5),
-        winner: Role::Hider,
     };
     net.send(1, &ClientMsg::ToLobby);
     net.ticks(20);
@@ -1288,7 +1286,13 @@ fn a_caught_hider_freezes_until_a_teammate_reaches_it() {
     place_up(&mut net, b, beside);
     net.tick();
     assert_eq!(status(&net, a), Status::Active);
-    assert_eq!(thaws(&net.take(1)), [(a, b)]);
+    let msgs = net.take(1);
+    assert_eq!(thaws(&msgs), [(a, b)]);
+    let (_, _, avatars) = last_snapshot(&msgs);
+    let score = |id| avatars.iter().find(|s| s.id == id).expect("plays").score;
+    assert_eq!(score(seeker).catches, 1, "Santa's catch reaches the client");
+    assert_eq!(score(b).rescues, 1, "so does b's rescue");
+    assert_eq!(score(a), Score::default(), "being rescued scores nothing");
 }
 
 #[test]
@@ -1313,6 +1317,11 @@ fn a_frozen_hider_nobody_reaches_thaws_on_its_own_after_the_thaw_time() {
     net.tick();
     assert_eq!(status(&net, a), Status::Active);
     assert_eq!(thaws(&net.take(1)), [(a, a)], "it thawed itself");
+    assert_eq!(
+        round(&mut net).avatars[&a].state.score.rescues,
+        0,
+        "thawing out on your own is no rescue"
+    );
 }
 
 #[test]
@@ -1424,7 +1433,7 @@ fn a_thawed_hider_is_safe_from_santa_for_a_moment() {
 }
 
 #[test]
-fn the_seeker_wins_once_every_hider_is_frozen() {
+fn the_round_ends_once_every_hider_is_frozen() {
     let (mut net, seeker, [a, b]) = three();
     let spot = open_spot(&mut net);
     place(&mut net, seeker, spot);
@@ -1434,7 +1443,14 @@ fn the_seeker_wins_once_every_hider_is_frozen() {
     net.tick();
     assert_eq!(status(&net, a), Status::Frozen);
     assert_eq!(status(&net, b), Status::Frozen);
-    assert!(round_ends(&net.take(1)).contains(&Role::Seeker));
+    let msgs = net.take(1);
+    assert_eq!(round_ends(&msgs), 1);
+    let (_, _, avatars) = last_snapshot(&msgs);
+    let santa = avatars
+        .iter()
+        .find(|s| s.id == seeker)
+        .expect("Santa plays");
+    assert_eq!(santa.score.catches, 2, "a catch each, in one tick");
 }
 
 #[test]
@@ -1678,14 +1694,8 @@ fn sitting_out_drops_your_avatar_and_ends_a_round_left_without_a_seeker() {
     net.take(other);
     net.send(conn, &ClientMsg::SitOut);
     assert!(net.room.avatars().iter().all(|a| a.id != seeker));
-    assert!(matches!(
-        net.room.phase(),
-        Phase::Results {
-            winner: Role::Hider,
-            ..
-        }
-    ));
-    assert_eq!(round_ends(&net.take(other)), [Role::Hider]);
+    assert!(matches!(net.room.phase(), Phase::Results { .. }));
+    assert_eq!(round_ends(&net.take(other)), 1);
     let (_, roster) = last_roster(&net.take(conn));
     let me = roster
         .iter()
@@ -1884,13 +1894,7 @@ fn a_resumed_round_ends_exactly_as_many_ticks_later_as_were_left() {
     net.ticks(24);
     assert!(matches!(net.room.phase(), Phase::Seeking { .. }));
     net.tick();
-    assert!(matches!(
-        net.room.phase(),
-        Phase::Results {
-            winner: Role::Hider,
-            ..
-        }
-    ));
+    assert!(matches!(net.room.phase(), Phase::Results { .. }));
 }
 
 #[test]
@@ -1996,6 +2000,10 @@ fn a_hider_carries_a_gift_to_a_house_and_a_new_friend_comes_out() {
         .iter()
         .any(|m| matches!(m, ServerMsg::Delivered { by, house: 0, .. } if *by == a));
     assert!(delivered, "a delivery is announced");
+    let (_, _, avatars) = last_snapshot(&msgs);
+    let score = |id| avatars.iter().find(|s| s.id == id).expect("plays").score;
+    assert_eq!(score(a).gifts, 1, "the delivery reaches the client");
+    assert_eq!(score(b).gifts, 0);
     assert_eq!(carrier(&mut net), None, "it unwraps at the house");
     let away = far_from(&mut net, &[door, far]);
     place(&mut net, a, away);

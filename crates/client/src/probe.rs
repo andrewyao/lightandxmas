@@ -15,7 +15,10 @@ pub struct Probe {
     pub camera: String,
     pub watching: Option<u32>,
     pub phase: String,
-    pub winner: Option<String>,
+    /// Everyone in the round, best first, as the results table ranks them.
+    pub standings: Vec<Standing>,
+    /// The title of your role briefing, while it shows.
+    pub brief: Option<String>,
     pub you: Option<u32>,
     pub role: Option<String>,
     pub status: Option<String>,
@@ -38,6 +41,16 @@ pub struct Probe {
     pub carrying: Option<u16>,
     /// How far you are through picking a gift up, 0 to 1.
     pub picking_up: Option<f32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Standing {
+    pub id: u32,
+    pub rank: u8,
+    pub points: u32,
+    pub catches: u16,
+    pub gifts: u16,
+    pub rescues: u16,
 }
 
 /// One glowing gift. `state` is "Loose", "Carried", or "Unwrapping".
@@ -104,7 +117,8 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
         camera: camera.into(),
         watching,
         phase: "Connecting".into(),
-        winner: None,
+        standings: Vec::new(),
+        brief: None,
         you: None,
         role: None,
         status: None,
@@ -129,12 +143,22 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
         Phase::Starting { .. } => "Starting",
         Phase::Hiding { .. } => "Hiding",
         Phase::Seeking { .. } => "Seeking",
-        Phase::Results { winner, .. } => {
-            p.winner = Some(name(winner));
-            "Results"
-        }
+        Phase::Results { .. } => "Results",
     }
     .into();
+    p.standings = v
+        .standings
+        .iter()
+        .map(|s| Standing {
+            id: s.avatar.id.0,
+            rank: s.rank,
+            points: s.avatar.score.points(),
+            catches: s.avatar.score.catches,
+            gifts: s.avatar.score.gifts,
+            rescues: s.avatar.score.rescues,
+        })
+        .collect();
+    p.brief = crate::ui::brief(v).map(|b| b.title);
     p.you = Some(v.you.0);
     p.role = v.me.map(|m| name(m.role));
     p.status = v.me.map(|m| name(m.status));
@@ -276,7 +300,20 @@ mod tests {
         assert_eq!(me["me"], true);
         assert_eq!(json["role"], me["role"]);
         assert_eq!(json["status"], "Active");
+        let santa = json["role"] == "Seeker";
+        assert_eq!(
+            json["brief"]
+                .as_str()
+                .map(|t| t.starts_with("You are Santa")),
+            Some(santa),
+            "everyone is briefed on their part while hiding"
+        );
         assert_eq!(json["ease"], 25);
+        let ranked = json["standings"].as_array().unwrap();
+        let avatars = json["avatars"].as_array().unwrap();
+        assert_eq!(ranked.len(), avatars.len(), "everyone you can see");
+        assert!(ranked.iter().any(|s| s["id"] == me["id"]));
+        assert!(ranked.iter().all(|s| s["rank"] == 1 && s["points"] == 0));
         assert_eq!(
             json["minimap"].is_array(),
             json["blind"] == false,

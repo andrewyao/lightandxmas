@@ -22,6 +22,7 @@ use crate::model::{
     Tick,
 };
 use crate::rules::{TICK_HZ, Tuning, advance};
+use crate::score::{Standing, standings};
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
 
@@ -44,9 +45,7 @@ pub enum Event {
         hider: PlayerId,
         by: PlayerId,
     },
-    RoundEnd {
-        winner: Role,
-    },
+    RoundEnd,
     Refused(Refusal),
     /// A newer socket resumed this player; this one is about to close.
     Replaced,
@@ -107,6 +106,8 @@ pub struct ViewState<'a> {
     pub gifts: &'a [Gift],
     /// The newest snapshot's tick, to read gift progress against.
     pub tick: Tick,
+    /// Everyone in the newest snapshot, ranked by points.
+    pub standings: Vec<Standing>,
 }
 
 impl ViewState<'_> {
@@ -299,7 +300,7 @@ impl Replica {
                 None
             }
             ServerMsg::Caught { hider, by } => Some(Event::Caught { hider, by }),
-            ServerMsg::RoundEnd { winner } => Some(Event::RoundEnd { winner }),
+            ServerMsg::RoundEnd => Some(Event::RoundEnd),
             ServerMsg::Refused(why) => Some(Event::Refused(why)),
             ServerMsg::Replaced => Some(Event::Replaced),
             ServerMsg::Thawed { hider, by } => Some(Event::Thawed { hider, by }),
@@ -425,7 +426,7 @@ impl Replica {
             Phase::Starting { until }
             | Phase::Hiding { until }
             | Phase::Seeking { until }
-            | Phase::Results { until, .. } => Some(until),
+            | Phase::Results { until } => Some(until),
         };
         // While paused each deadline moves a tick per tick, so reading it
         // against the newest snapshot rather than the running clock holds
@@ -452,6 +453,10 @@ impl Replica {
             paused: self.paused,
             gifts: self.snapshots.back().map_or(&[], |s| s.gifts.as_slice()),
             tick: self.snapshots.back().map_or(Tick(0), |s| s.tick),
+            standings: self
+                .snapshots
+                .back()
+                .map_or_else(Vec::new, |s| standings(&s.avatars)),
         }
     }
 

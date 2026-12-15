@@ -101,8 +101,7 @@ async fn santa_and_two_hiders_play_a_round_to_the_end() {
     );
 
     play(&mut [&mut *a, &mut *b], 10, |cs| {
-        cs.iter()
-            .all(|c| got(c, |e| matches!(e, Event::RoundEnd { .. })))
+        cs.iter().all(|c| got(c, |e| matches!(e, Event::RoundEnd)))
     })
     .await;
 
@@ -163,8 +162,7 @@ async fn a_sleigh_flies_over_the_room_and_catches_a_hider_where_it_lands() {
         if let Some((mv, yaw, jump)) = steer {
             cs[0].input_jump(mv, yaw, jump);
         }
-        cs.iter()
-            .all(|c| got(c, |e| matches!(e, Event::RoundEnd { .. })))
+        cs.iter().all(|c| got(c, |e| matches!(e, Event::RoundEnd)))
     })
     .await;
 
@@ -174,9 +172,9 @@ async fn a_sleigh_flies_over_the_room_and_catches_a_hider_where_it_lands() {
             by: sid,
         };
         assert!(c.events.contains(&caught), "{:?}", c.events);
-        assert!(c.events.contains(&Event::RoundEnd {
-            winner: Role::Seeker,
-        }));
+        assert!(c.events.contains(&Event::RoundEnd));
+        let top = c.view().standings.first().map(|s| (s.rank, s.avatar.id));
+        assert_eq!(top, Some((1, sid)), "Santa's catch ranks Santa first");
     }
     server.shutdown().await.unwrap();
 }

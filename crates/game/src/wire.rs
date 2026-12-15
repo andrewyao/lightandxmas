@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::gifts::{Gift, GiftId};
-use crate::model::{AvatarState, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Tick};
+use crate::model::{AvatarState, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Tick};
 use crate::rules::Tuning;
 use crate::world::World;
 
@@ -19,7 +19,7 @@ use crate::world::World;
 /// sends more. A hello with the longest name is far below it.
 pub const MAX_CLIENT_FRAME: usize = 64 * 1024;
 
-pub(crate) const VERSION: u8 = 22;
+pub(crate) const VERSION: u8 = 23;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,9 +111,7 @@ pub(crate) enum ServerMsg {
         hider: PlayerId,
         by: PlayerId,
     },
-    RoundEnd {
-        winner: Role,
-    },
+    RoundEnd,
     Refused(Refusal),
     /// Sent to a socket whose player a newer socket resumed, just before it
     /// closes. Its client must not resume that player again.
@@ -313,9 +311,10 @@ mod tests {
                     vy,
                     ..Default::default()
                 },
-                role: Role::Hider,
+                role: crate::model::Role::Hider,
                 status: Status::Frozen,
                 costume: crate::costume::Costume::Angel,
+                score: crate::score::Score::default(),
             }],
             gifts: Vec::new(),
         };

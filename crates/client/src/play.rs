@@ -62,7 +62,8 @@ pub struct Ui {
     /// The room's last refusal, cleared by the next roster change.
     pub refused: RwSignal<Option<String>>,
     pub hud: RwSignal<Option<Hud>>,
-    pub winner: RwSignal<Option<String>>,
+    /// The final standings, while the results show.
+    pub standings: RwSignal<Vec<ui::Row>>,
     pub toasts: RwSignal<Vec<Toast>>,
     /// You left the running round and wait in the lobby for the next one.
     pub benched: RwSignal<bool>,
@@ -83,7 +84,7 @@ impl Ui {
             lobby: RwSignal::new(None),
             refused: RwSignal::new(None),
             hud: RwSignal::new(None),
-            winner: RwSignal::new(None),
+            standings: RwSignal::new(Vec::new()),
             toasts: RwSignal::new(Vec::new()),
             benched: RwSignal::new(false),
             sound: RwSignal::new(true),
@@ -257,7 +258,7 @@ impl Play {
             // Keys held into a pause would carry you off on resume.
             Some(Event::Paused(true)) => self.controls.release_keys(),
             Some(Event::Roster) => self.ui.refused.set(None),
-            Some(Event::RoundEnd { .. } | Event::Replaced | Event::Paused(false)) | None => {}
+            Some(Event::RoundEnd | Event::Replaced | Event::Paused(false)) | None => {}
         }
         self.pump(now);
         true
@@ -487,8 +488,16 @@ pub fn sync(sh: &Shared) {
         p.benched = false;
     }
     let benched = p.benched;
-    let (screen, lobby, hud, winner, camera, map, cover) = match p.session.replica() {
-        None => (Screen::Connecting, None, None, None, camera, None, None),
+    let (screen, lobby, hud, standings, camera, map, cover) = match p.session.replica() {
+        None => (
+            Screen::Connecting,
+            None,
+            None,
+            Vec::new(),
+            camera,
+            None,
+            None,
+        ),
         Some(r) => {
             let view = r.view(now);
             let camera = camera.resolve(&view);
@@ -503,15 +512,15 @@ pub fn sync(sh: &Shared) {
                     .collect(),
                 countdown: ui::countdown(&view),
             };
-            let winner = match view.phase {
-                Phase::Results { winner, .. } => Some(ui::winner(winner).to_string()),
-                _ => None,
+            let standings = match view.phase {
+                Phase::Results { .. } => ui::standings(&view),
+                _ => Vec::new(),
             };
             (
                 Screen::of(Some(&view)).benched(benched),
                 Some(lobby),
                 Some(ui::hud(&view, camera)),
-                winner,
+                standings,
                 camera,
                 minimap::build(&view, yaw),
                 ui::cover(&view),
@@ -523,7 +532,7 @@ pub fn sync(sh: &Shared) {
     set(ui.screen, screen);
     set(ui.lobby, lobby);
     set(ui.hud, hud);
-    set(ui.winner, winner);
+    set(ui.standings, standings);
     set(ui.minimap, map);
     set(ui.cover, cover);
     set(ui.toasts, toasts);

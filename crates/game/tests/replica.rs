@@ -309,3 +309,24 @@ fn while_paused_the_client_predicts_no_move_and_its_clock_stands() {
     assert!(link.client().view(0.0).paused);
     assert_eq!(link.me_on_server(me).pos, at.pos);
 }
+
+#[test]
+fn the_standings_rank_everyone_in_the_round_including_you() {
+    let (mut link, me) = seeking(1);
+    link.tick();
+    let now = f64::from(link.now) * TICK_MS;
+    let view = link.client().view(now);
+    let ranked: Vec<(PlayerId, u8, u32)> = view
+        .standings
+        .iter()
+        .map(|s| (s.avatar.id, s.rank, s.avatar.score.points()))
+        .collect();
+    assert_eq!(ranked.len(), 2, "Santa and the bot hider");
+    assert!(ranked.iter().any(|&(id, ..)| id == me));
+    assert!(
+        ranked
+            .iter()
+            .all(|&(_, rank, points)| rank == 1 && points == 0),
+        "nobody has scored yet, so everyone ties first: {ranked:?}"
+    );
+}

@@ -9,6 +9,7 @@
 //! - `world`      the house generator, `World`, `ray_hit`, the server-only nav grid.
 //! - `physics`    one fixed step, shared by server, bots, and prediction.
 //! - `rules`      speeds, the catch and thaw tests, phase lengths, limits.
+//! - `score`      catches, gifts, and rescues, and the standings they rank.
 //! - `bots`       seeker and hider brains that emit `Input`s.
 //! - `authority`  the server half. `Room`: lobby, membership, rounds, ticks.
 //! - `replica`    the client half. Prediction, reconciliation, interpolation.
@@ -31,6 +32,7 @@ mod replica;
 mod rng;
 pub mod rooms;
 pub mod rules;
+mod score;
 mod wire;
 mod world;
 
@@ -43,5 +45,6 @@ pub use model::{
     PlayerId, Refusal, Role, Seat, Status, Tick,
 };
 pub use replica::{AvatarView, Event, Replica, ViewState};
+pub use score::{CATCH_POINTS, GIFT_POINTS, RESCUE_POINTS, Score, Standing, standings};
 pub use wire::{Frame, WireError};
 pub use world::{House, Material, Pad, Prop, Shape, Solid, World, tree_slot};

@@ -6,7 +6,7 @@ use client::input::{Controls, Dir};
 use client::minimap;
 use client::rooms;
 use client::touch::Rocker;
-use client::ui::{self, Camera, Cover, Screen};
+use client::ui::{self, Brief, Camera, Cover, Screen};
 use game::rooms::Listing;
 use game::rules::MAX_EASE;
 use game::{Difficulty, LobbyConfig};
@@ -969,12 +969,12 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
         </header>
         <MinimapPanel ui/>
         <Show when=move || ui.hud.with(Option::is_some)>
-            <TouchControls sv seeker=Signal::derive(move || ui.hud.with(|h| h.as_ref().is_some_and(|h| h.role == "Santa")))/>
+            <TouchControls sv seeker=Signal::derive(move || ui.hud.with(|h| h.as_ref().is_some_and(|h| h.seeker)))/>
         </Show>
         {move || {
             hud()
                 .map(|h| {
-                    let seeker = h.role == "Santa";
+                    let seeker = h.seeker;
                     view! {
                         <div class="hud" data-testid="hud">
                             <span class="role" class:seeker=seeker data-testid="role">
@@ -1012,16 +1012,18 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                     </div>
                                 }
                             })}
-                        {h
-                            .blind
-                            .then(|| {
-                                view! {
-                                    <div class="blind" data-testid="blind">
-                                        <p>{format!("Eyes shut, Santa… {}", h.seconds)}</p>
-                                        <p class="note">"Everyone is hiding round the house. Not yet, Santa!"</p>
-                                    </div>
-                                }
-                            })}
+                        {if h.blind {
+                            view! {
+                                <div class="blind" data-testid="blind">
+                                    <p>{format!("Eyes shut, Santa… {}", h.seconds)}</p>
+                                    <p class="note">"Everyone is hiding round the house. Not yet, Santa!"</p>
+                                    {h.brief.clone().map(|b| view! { <BriefCard brief=b/> })}
+                                </div>
+                            }
+                                .into_any()
+                        } else {
+                            h.brief.clone().map(|b| view! { <BriefCard brief=b/> }).into_any()
+                        }}
                         <p class="hint mouse-only">
                             {if seeker {
                                 "Your sleigh flies by itself! · A/D or ←/→ to steer · Space, W, or ↑ to fly up · S or ↓ to swoop down · tag them all! · M for music"
@@ -1035,6 +1037,16 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                     }
                 })
         }}
+    }
+}
+
+#[component]
+fn BriefCard(brief: Brief) -> impl IntoView {
+    view! {
+        <div class="brief" data-testid="brief">
+            <h1>{brief.title}</h1>
+            <ul>{brief.lines.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul>
+        </div>
     }
 }
 
@@ -1197,7 +1209,7 @@ fn TouchControls(sv: Sv, seeker: Signal<bool>) -> impl IntoView {
 fn ResultsPanel(sv: Sv, ui: Ui) -> impl IntoView {
     view! {
         <section class="card center results" data-testid="results">
-            <h1 data-testid="winner">{move || ui.winner.get().unwrap_or_default()}</h1>
+            <h1>"Final standings"</h1>
             <p>
                 {move || {
                     ui.hud
@@ -1206,17 +1218,40 @@ fn ResultsPanel(sv: Sv, ui: Ui) -> impl IntoView {
                         .unwrap_or_default()
                 }}
             </p>
-            <ul class="roster">
-                {move || {
-                    ui.lobby
-                        .get()
-                        .map(|l| l.roster)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|line| view! { <li>{line}</li> })
-                        .collect_view()
-                }}
-            </ul>
+            <table class="standings" data-testid="standings">
+                <thead>
+                    <tr>
+                        <th>"#"</th>
+                        <th class="who">"Player"</th>
+                        <th class="who">"As"</th>
+                        <th title="Catches, 3 points each">"Catches"</th>
+                        <th title="Gifts delivered, 3 points each">"Gifts"</th>
+                        <th title="Rescues, 2 points each">"Rescues"</th>
+                        <th>"Points"</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {move || {
+                        ui.standings
+                            .get()
+                            .into_iter()
+                            .map(|r| {
+                                view! {
+                                    <tr class:you=r.you>
+                                        <td>{r.rank}</td>
+                                        <td class="who">{r.name}</td>
+                                        <td class="who">{r.part}</td>
+                                        <td>{r.catches}</td>
+                                        <td>{r.gifts}</td>
+                                        <td>{r.rescues}</td>
+                                        <td class="points">{r.points}</td>
+                                    </tr>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </tbody>
+            </table>
             <div class="row">
                 <ToLobby sv ui label="Back to lobby"/>
                 <button

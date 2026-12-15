@@ -369,6 +369,7 @@ mod tests {
             role,
             status,
             costume,
+            score: crate::score::Score::default(),
         }
     }
 

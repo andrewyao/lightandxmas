@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::costume::Costume;
 use crate::geom::{Vec2, finite};
 use crate::rules::MAX_EASE;
+use crate::score::Score;
 
 /// A player in one room. Never reused within the room. Bots get one too.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -116,7 +117,6 @@ pub enum Phase {
     },
     Results {
         until: Tick,
-        winner: Role,
     },
     /// The host pressed Start. Humans may still join, and the round begins
     /// at `until`.
@@ -220,6 +220,7 @@ pub struct AvatarState {
     pub status: Status,
     /// What a hider is dressed as, and so how it moves. A seeker is Santa.
     pub costume: Costume,
+    pub score: Score,
 }
 
 /// Why the room ignored a `Configure` or `Start`.

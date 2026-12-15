@@ -3,8 +3,8 @@
 
 use game::rules::{MAX_EASE, MAX_PLAYERS, MIN_PLAYERS, players_per_santa, santas};
 use game::{
-    Control, Difficulty, Link, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Status,
-    ViewState,
+    CATCH_POINTS, Control, Difficulty, GIFT_POINTS, Link, LobbyConfig, Member, Phase, PlayerId,
+    RESCUE_POINTS, Refusal, Role, Status, ViewState,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -87,6 +87,8 @@ pub fn name_of(roster: &[Member], id: PlayerId) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hud {
     pub role: String,
+    /// You are Santa.
+    pub seeker: bool,
     pub phase: &'static str,
     /// Whole seconds left in the phase, rounded up.
     pub seconds: u32,
@@ -100,6 +102,52 @@ pub struct Hud {
     pub wings: bool,
     /// What your gift errand needs next, if you are on one.
     pub gift: Option<String>,
+    /// Your mission, while the round is young.
+    pub brief: Option<Brief>,
+}
+
+/// How long into the seek the role briefing stays up.
+pub const BRIEF_SECS: f32 = 5.0;
+
+/// The card that tells you what your part is at the start of a round.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Brief {
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
+/// Your role's briefing, through the hide and the first `BRIEF_SECS` of
+/// the seek. `None` with no avatar.
+pub fn brief(view: &ViewState<'_>) -> Option<Brief> {
+    let young = match view.phase {
+        Phase::Hiding { .. } => true,
+        Phase::Seeking { .. } => f32::from(view.config.seek_secs) - view.seconds_left < BRIEF_SECS,
+        Phase::Lobby | Phase::Starting { .. } | Phase::Results { .. } => false,
+    };
+    let me = view.me.filter(|_| young)?;
+    Some(match me.role {
+        Role::Seeker => Brief {
+            title: "You are Santa 🎅".into(),
+            lines: vec![
+                "Catch the runners: fly into them to freeze them on the tree".into(),
+                format!("+{CATCH_POINTS} for every catch"),
+            ],
+        },
+        Role::Hider => {
+            let (name, talent) = character(me.costume);
+            Brief {
+                title: format!("You are the {name} · a runner"),
+                lines: vec![
+                    format!(
+                        "Grab glowing gifts 🎁 and carry them to a Gingerbread House · +{GIFT_POINTS} each"
+                    ),
+                    format!("Rescue friends frozen on the tree ❄ · +{RESCUE_POINTS} each"),
+                    "Keep away from Santa!".into(),
+                    format!("Your knack: {talent}"),
+                ],
+            }
+        }
+    })
 }
 
 /// A hider costume's name and what it is good at, for the HUD.
@@ -131,10 +179,10 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
         Some(m) if m.status == Status::Frozen => {
             "Frozen under the tree · a friend can thaw you".to_owned()
         }
-        Some(m) if m.role == Role::Seeker => "Santa".to_owned(),
+        Some(m) if m.role == Role::Seeker => "Santa · catch the runners".to_owned(),
         Some(m) => {
             let (name, talent) = character(m.costume);
-            format!("{name} · {talent}")
+            format!("{name} · {talent} · gifts & rescues")
         }
         None => "Spectating".to_owned(),
     };
@@ -175,6 +223,8 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
     Hud {
         gift,
         role,
+        seeker: view.me.is_some_and(|m| m.role == Role::Seeker),
+        brief: brief(view),
         phase,
         seconds: view.seconds_left.ceil() as u32,
         hiders_left: (!view.blind()).then_some(view.hiders_left),
@@ -184,12 +234,44 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
     }
 }
 
-/// The results' headline.
-pub fn winner(role: Role) -> &'static str {
-    match role {
-        Role::Seeker => "Santa wins! Everyone's under the tree",
-        Role::Hider => "The hiders win! Merry Christmas",
-    }
+/// One line of the final standings table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub rank: u8,
+    /// The player's name, "(you)" marked.
+    pub name: String,
+    pub you: bool,
+    /// "Santa", or the hider's character.
+    pub part: &'static str,
+    pub catches: u16,
+    pub gifts: u16,
+    pub rescues: u16,
+    pub points: u32,
+}
+
+/// The round's standings as table rows, best first.
+pub fn standings(view: &ViewState<'_>) -> Vec<Row> {
+    view.standings
+        .iter()
+        .map(|s| {
+            let a = s.avatar;
+            let you = a.id == view.you;
+            let name = name_of(view.roster, a.id);
+            Row {
+                rank: s.rank,
+                name: if you { format!("{name} (you)") } else { name },
+                you,
+                part: match a.role {
+                    Role::Seeker => "Santa",
+                    Role::Hider => character(a.costume).0,
+                },
+                catches: a.score.catches,
+                gifts: a.score.gifts,
+                rescues: a.score.rescues,
+                points: a.score.points(),
+            }
+        })
+        .collect()
 }
 
 pub fn skill_name(skill: Difficulty) -> &'static str {
@@ -386,7 +468,7 @@ pub fn roster_line(m: &Member, you: PlayerId, host: Option<PlayerId>) -> String 
 
 #[cfg(test)]
 mod tests {
-    use game::{AvatarView, Body, Seat, Tick, Vec2};
+    use game::{AvatarState, AvatarView, Body, Score, Seat, Tick, Vec2};
 
     use super::*;
 
@@ -435,6 +517,7 @@ mod tests {
             paused: false,
             gifts: &[],
             tick: game::Tick(0),
+            standings: Vec::new(),
         }
     }
 
@@ -465,10 +548,7 @@ mod tests {
         assert_eq!(at(Phase::Lobby), Screen::Lobby);
         assert_eq!(at(Phase::Hiding { until: Tick(9) }), Screen::Game);
         assert_eq!(at(SEEKING), Screen::Game);
-        let results = Phase::Results {
-            until: Tick(9),
-            winner: Role::Hider,
-        };
+        let results = Phase::Results { until: Tick(9) };
         assert_eq!(at(results), Screen::Results);
     }
 
@@ -551,15 +631,62 @@ mod tests {
     }
 
     #[test]
-    fn the_toasts_name_who_froze_and_who_won() {
+    fn the_toasts_name_who_froze_and_who_thawed() {
         assert_eq!(caught("Ann"), "Ann is frozen under the tree");
         assert_eq!(thawed("Ann", "Bo"), "Bo thawed Ann!");
         assert_eq!(thawed_out("Ann"), "Ann thawed out!");
+    }
+
+    fn scored(id: u32, role: Role, costume: game::Costume, score: Score) -> AvatarState {
+        AvatarState {
+            id: PlayerId(id),
+            body: Body::default(),
+            role,
+            status: Status::Active,
+            costume,
+            score,
+        }
+    }
+
+    #[test]
+    fn the_standings_rank_by_points_name_you_and_share_a_tied_rank() {
+        let roster = [
+            Member {
+                name: "Ada".into(),
+                ..member(1, Control::Human, Link::Online)
+            },
+            member(2, Control::Bot, Link::Online),
+            member(3, Control::Bot, Link::Online),
+        ];
+        let tally = |catches, gifts, rescues| Score {
+            catches,
+            gifts,
+            rescues,
+        };
+        let all = [
+            scored(1, Role::Hider, game::Costume::Snowman, tally(0, 1, 0)),
+            scored(2, Role::Seeker, game::Costume::Elf, tally(2, 0, 0)),
+            scored(3, Role::Hider, game::Costume::Angel, tally(0, 0, 3)),
+        ];
+        let v = ViewState {
+            standings: game::standings(&all),
+            ..view(&roster, Phase::Results { until: Tick(9) }, None, Vec::new())
+        };
+        let rows = standings(&v);
+        let brief: Vec<_> = rows
+            .iter()
+            .map(|r| (r.rank, r.name.as_str(), r.part, r.points))
+            .collect();
         assert_eq!(
-            winner(Role::Seeker),
-            "Santa wins! Everyone's under the tree"
+            brief,
+            [
+                (1, "p2", "Santa", 6),
+                (1, "p3", "Angel", 6),
+                (3, "Ada (you)", "Snowman", 3),
+            ]
         );
-        assert_eq!(winner(Role::Hider), "The hiders win! Merry Christmas");
+        assert!(rows[2].you && !rows[0].you);
+        assert_eq!((rows[1].catches, rows[1].gifts, rows[1].rescues), (0, 0, 3));
     }
 
     #[test]
@@ -622,14 +749,22 @@ mod tests {
             Camera::Follow,
         );
         assert_eq!(
-            (h.role.as_str(), h.phase, h.seconds, h.hiders_left, h.blind),
-            ("Santa", "Hide!", 3, None, true)
+            (
+                h.role.as_str(),
+                h.seeker,
+                h.phase,
+                h.seconds,
+                h.hiders_left,
+                h.blind
+            ),
+            ("Santa · catch the runners", true, "Hide!", 3, None, true)
         );
         let h = hud(
             &view(&roster, SEEKING, None, Vec::new()),
             Camera::Spectate(PlayerId(2)),
         );
         assert_eq!(h.role, "Spectating");
+        assert!(!h.seeker);
         assert_eq!(h.watching.as_deref(), Some("p2"));
         assert!(!h.blind);
         assert!(!h.wings);
@@ -683,7 +818,10 @@ mod tests {
             &view(&roster, SEEKING, Some(me), Vec::new()),
             Camera::Follow,
         );
-        assert_eq!((h.role.as_str(), h.wings), ("Angel · flies", true));
+        assert_eq!(
+            (h.role.as_str(), h.wings, h.seeker),
+            ("Angel · flies · gifts & rescues", true, false)
+        );
         me.costume = game::Costume::Snowman;
         let h = hud(
             &view(&roster, SEEKING, Some(me), Vec::new()),
@@ -691,7 +829,7 @@ mod tests {
         );
         assert_eq!(
             (h.role.as_str(), h.wings),
-            ("Snowman · runs fast, jumps low", false)
+            ("Snowman · runs fast, jumps low · gifts & rescues", false)
         );
         me.role = Role::Seeker;
         me.costume = game::Costume::Angel;
@@ -700,6 +838,59 @@ mod tests {
             Camera::Follow,
         );
         assert!(!h.wings, "Santa flies his sleigh, not wings");
+    }
+
+    #[test]
+    fn the_brief_tells_santa_to_catch_and_a_runner_to_fetch_and_rescue() {
+        let roster = [];
+        let hiding = Phase::Hiding { until: Tick(9) };
+        let santa = avatar(1, Role::Seeker, Status::Active);
+        let b = brief(&view(&roster, hiding, Some(santa), Vec::new())).expect("a brief");
+        assert_eq!(b.title, "You are Santa 🎅");
+        assert!(b.lines.iter().any(|l| l.contains("Catch the runners")));
+        assert!(b.lines.iter().any(|l| l == "+3 for every catch"));
+
+        let mut me = avatar(1, Role::Hider, Status::Active);
+        me.costume = game::Costume::Snowman;
+        let b = brief(&view(&roster, hiding, Some(me), Vec::new())).expect("a brief");
+        assert_eq!(b.title, "You are the Snowman · a runner");
+        assert_eq!(
+            b.lines,
+            [
+                "Grab glowing gifts 🎁 and carry them to a Gingerbread House · +3 each",
+                "Rescue friends frozen on the tree ❄ · +2 each",
+                "Keep away from Santa!",
+                "Your knack: runs fast, jumps low",
+            ]
+        );
+        assert_eq!(brief(&view(&roster, hiding, None, Vec::new())), None);
+    }
+
+    #[test]
+    fn the_brief_stays_up_for_the_first_seconds_of_the_seek_only() {
+        let roster = [];
+        let me = avatar(1, Role::Hider, Status::Active);
+        let at = |seconds_left| {
+            let v = ViewState {
+                seconds_left,
+                ..view(&roster, SEEKING, Some(me), Vec::new())
+            };
+            brief(&v).is_some()
+        };
+        let seek = f32::from(LobbyConfig::default().seek_secs);
+        assert!(at(seek), "the seek begins");
+        assert!(at(seek - BRIEF_SECS + 0.1));
+        assert!(!at(seek - BRIEF_SECS), "gone after BRIEF_SECS");
+        assert!(!at(10.0));
+        let results = view(
+            &roster,
+            Phase::Results { until: Tick(9) },
+            Some(me),
+            Vec::new(),
+        );
+        assert_eq!(brief(&results), None);
+        let lobby = view(&roster, Phase::Lobby, Some(me), Vec::new());
+        assert_eq!(hud(&lobby, Camera::Follow).brief, None);
     }
 
     #[test]

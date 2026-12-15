@@ -27,6 +27,7 @@ use crate::rules::{
     RESULTS_TICKS, THAW_GRACE_SECS, Tuning, advance, can_catch, can_thaw, capacity, free_slot,
     hung_on_tree, secs,
 };
+use crate::score::Score;
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
 use crate::world::nav::NavGrid;
@@ -90,7 +91,7 @@ struct Round {
 enum Clock {
     Hiding { until: Tick },
     Seeking { until: Tick },
-    Results { until: Tick, winner: Role },
+    Results { until: Tick },
 }
 
 impl Clock {
@@ -98,7 +99,7 @@ impl Clock {
         match self {
             Clock::Hiding { until } => Phase::Hiding { until },
             Clock::Seeking { until } => Phase::Seeking { until },
-            Clock::Results { until, winner } => Phase::Results { until, winner },
+            Clock::Results { until } => Phase::Results { until },
         }
     }
 }
@@ -616,6 +617,7 @@ impl Room {
                     Some((Part::Hider(c), host)) if host == id => c,
                     _ => Costume::of(id),
                 },
+                score: Score::default(),
             };
             avatars.insert(
                 id,
@@ -695,18 +697,14 @@ impl Room {
         if let Clock::Results { .. } = r.clock {
             return;
         }
-        let winner = if !r.avatars.values().any(|a| a.state.role == Role::Seeker) {
-            Role::Hider
-        } else if !r
+        let santa_left = r.avatars.values().any(|a| a.state.role == Role::Seeker);
+        let hider_free = r
             .avatars
             .values()
-            .any(|a| a.state.role == Role::Hider && a.state.status == Status::Active)
-        {
-            Role::Seeker
-        } else {
-            return;
-        };
-        r.finish(self.now, winner, step);
+            .any(|a| a.state.role == Role::Hider && a.state.status == Status::Active);
+        if !santa_left || !hider_free {
+            r.finish(self.now, step);
+        }
     }
 
     fn advance(&mut self, step: &mut Step) {
@@ -734,7 +732,6 @@ impl Room {
             r.catch(now, step);
         }
         self.release(step);
-        // A catch on the deadline tick wins for the seeker, so settle first.
         self.settle(step);
         let Stage::Round(r) = &mut self.stage else {
             return;
@@ -746,7 +743,7 @@ impl Room {
                     until: now.plus(seek),
                 };
             }
-            Clock::Seeking { until } if now >= until => r.finish(now, Role::Hider, step),
+            Clock::Seeking { until } if now >= until => r.finish(now, step),
             _ => {}
         }
     }
@@ -788,6 +785,7 @@ impl Room {
                 role: Role::Hider,
                 status: Status::Active,
                 costume,
+                score: Score::default(),
             };
             r.avatars.insert(
                 id,
@@ -911,6 +909,7 @@ impl Round {
             match h {
                 Happened::PickedUp { .. } => {}
                 Happened::Delivered { gift, by, house } => {
+                    self.tally(&[by], |s| s.gifts = s.gifts.saturating_add(1));
                     step.push(To::All, &ServerMsg::Delivered { gift, by, house });
                 }
                 Happened::Unwrapped { house } => self.releases.push(house),
@@ -929,13 +928,17 @@ impl Round {
             .map(|a| a.state)
             .filter(|s| s.role == Role::Hider && s.status == Status::Active)
             .collect();
+        let mut rescued_by = Vec::new();
         for a in self.avatars.values_mut() {
             if a.state.status != Status::Frozen {
                 continue;
             }
             let rescuer = rescuers.iter().find(|r| can_thaw(r.body, a.state.body));
             let by = match rescuer {
-                Some(r) => r.id,
+                Some(r) => {
+                    rescued_by.push(r.id);
+                    r.id
+                }
                 None if now >= a.thaws_at => a.state.id,
                 None => continue,
             };
@@ -949,6 +952,7 @@ impl Round {
                 },
             );
         }
+        self.tally(&rescued_by, |s| s.rescues = s.rescues.saturating_add(1));
     }
 
     /// Every active seeker tags the active hiders in its reach that are
@@ -966,6 +970,7 @@ impl Round {
             .filter(|a| a.state.status == Status::Frozen)
             .map(|a| a.state.body)
             .collect();
+        let mut catchers = Vec::new();
         for a in self.avatars.values_mut() {
             if a.state.role != Role::Hider || a.state.status != Status::Active || now < a.safe_until
             {
@@ -982,20 +987,30 @@ impl Round {
             a.thaws_at = now.plus(secs(self.tuning.thaw_secs.into()));
             a.state.body = hung_on_tree(free_slot(&frozen));
             frozen.push(a.state.body);
+            catchers.push(by.id);
             let msg = ServerMsg::Caught {
                 hider: a.state.id,
                 by: by.id,
             };
             step.push(To::All, &msg);
         }
+        self.tally(&catchers, |s| s.catches = s.catches.saturating_add(1));
     }
 
-    fn finish(&mut self, now: Tick, winner: Role, step: &mut Step) {
+    /// Applies `add` to the score of each of `ids`, once per mention.
+    fn tally(&mut self, ids: &[PlayerId], add: impl Fn(&mut Score)) {
+        for id in ids {
+            if let Some(a) = self.avatars.get_mut(id) {
+                add(&mut a.state.score);
+            }
+        }
+    }
+
+    fn finish(&mut self, now: Tick, step: &mut Step) {
         self.clock = Clock::Results {
             until: now.plus(RESULTS_TICKS),
-            winner,
         };
-        step.push(To::All, &ServerMsg::RoundEnd { winner });
+        step.push(To::All, &ServerMsg::RoundEnd);
     }
 
     /// Moves every avatar one step. Bots decide from the state at the start
