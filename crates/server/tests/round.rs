@@ -148,7 +148,7 @@ async fn a_sleigh_flies_over_the_room_and_catches_a_hider_where_it_lands() {
                 let side = Vec2::new(me.pos.y - target.y, target.x - me.pos.x).normalize_or_zero();
                 if mid.length() < 6.0 { side * 8.0 } else { mid }
             });
-            let high = me.y > game::physics::FLY_TOP - 1.0;
+            let high = me.y > sv.tuning.sleigh_top - 1.0;
             let goal = if me.pos.distance(w) > 1.0 && w != target {
                 w
             } else {

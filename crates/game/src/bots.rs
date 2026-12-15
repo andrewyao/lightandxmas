@@ -54,6 +54,11 @@ impl Senses<'_> {
             && half_angle.is_none_or(|h| facing(self.me.body.yaw).dot(to) >= d * h.cos())
             && in_sight(self.me.body, target, self.world)
     }
+
+    /// Whether a hider at `body` is low enough for the sleigh to reach.
+    fn under_sleigh(&self, body: Body) -> bool {
+        body.y < self.tuning.sleigh_top + CATCH_HEIGHT
+    }
 }
 
 /// What a brain at one `Difficulty` may do.
@@ -325,6 +330,7 @@ impl Brain {
             .avatars
             .iter()
             .filter(|a| a.role == Role::Hider && a.status == Status::Active)
+            .filter(|a| s.under_sleigh(a.body))
             .filter(|a| {
                 let fov = fov.filter(|_| seek.chasing != Some(a.id));
                 s.sees(a.body, view, fov)
@@ -608,6 +614,7 @@ fn hunches(s: &Senses, blur: f32, rng: &mut Rng) -> Vec<Vec2> {
     s.avatars
         .iter()
         .filter(|a| a.role == Role::Hider && a.status == Status::Active)
+        .filter(|a| s.under_sleigh(a.body))
         .map(|a| {
             let (r, turn) = (blur * rng.range(0.0, 1.0).sqrt(), rng.range(0.0, 1.0));
             a.body.pos + facing(turn * std::f32::consts::TAU) * r
@@ -1256,6 +1263,49 @@ mod tests {
             "never caught; ended at {:?}",
             seeker.body
         );
+    }
+
+    #[test]
+    fn a_bot_seeker_leaves_a_hider_above_its_sleigh_for_one_it_can_reach() {
+        // An angel hovers in plain sight over the sleigh's top.
+        let world = World::open();
+        let nav = NavGrid::new(&world);
+        let tuning = Tuning {
+            sleigh_top: 10.0,
+            ..Tuning::default()
+        };
+        let mut rng = Rng::new(4);
+        let mut brain = Brain::new(Role::Seeker, Difficulty::Hard);
+        let mut seeker = avatar(1, Role::Seeker, Vec2::ZERO);
+        let mut high = avatar(2, Role::Hider, Vec2::new(0.0, 4.0));
+        high.body.y = 12.0;
+        let low = avatar(3, Role::Hider, Vec2::new(0.0, -9.0));
+        seeker.body.yaw = yaw_toward(high.body.pos);
+        let phase = Phase::Seeking {
+            until: Tick(10_000),
+        };
+        let caught = (0..600).find_map(|t| {
+            let avatars = [seeker, high, low];
+            let senses = Senses {
+                me: seeker,
+                now: Tick(t),
+                phase,
+                avatars: &avatars,
+                world: &world,
+                nav: &nav,
+                tuning,
+                gifts: &[],
+            };
+            let input = brain.think(&senses, &mut rng).clamped();
+            let sleigh = physics::Stride::wings(SEEKER_SPEED, tuning.sleigh());
+            seeker.body = physics::step(seeker.body, &input, sleigh, &world);
+            assert!(seeker.body.y <= tuning.sleigh_top, "capped");
+            [high, low]
+                .into_iter()
+                .find(|h| can_catch(seeker.body, h.body, &world, tuning))
+                .map(|h| h.id)
+        });
+        assert_eq!(caught, Some(low.id));
     }
 
     fn facing_toward(mut a: AvatarState, b: AvatarState) -> AvatarState {

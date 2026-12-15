@@ -39,7 +39,7 @@ pub struct Stride {
     pub speed: f32,
     /// How high a jump from standing lifts the feet. A flyer never jumps.
     pub jump_apex: f32,
-    /// Wings or a sleigh: holding jump climbs at `rise` up to `FLY_TOP`,
+    /// Wings or a sleigh: holding jump climbs at `rise` up to its `top`,
     /// and letting go glides down no faster than `glide`.
     pub flight: Option<Flight>,
 }
@@ -53,6 +53,8 @@ pub struct Flight {
     pub glide: f32,
     /// Dropping while dive is held.
     pub dive: f32,
+    /// Feet never fly higher than this.
+    pub top: f32,
 }
 
 impl Flight {
@@ -61,14 +63,16 @@ impl Flight {
         rise: RISE,
         glide: GLIDE,
         dive: DIVE,
+        top: FLY_TOP,
     };
 
-    /// Every vertical speed times `k`.
+    /// Every vertical speed times `k`, under the same top.
     pub fn scaled(self, k: f32) -> Flight {
         Flight {
             rise: self.rise * k,
             glide: self.glide * k,
             dive: self.dive * k,
+            top: self.top,
         }
     }
 }
@@ -113,8 +117,9 @@ pub const RISE: f32 = 7.0;
 pub const GLIDE: f32 = 4.0;
 /// And drops this fast while dive is held.
 pub const DIVE: f32 = 14.0;
-/// Feet never fly higher than this: above the mantel and the bookcase,
-/// below the top of the tree.
+/// An angel's top, and `Flight::SLEIGH`'s before the round's
+/// `Tuning::sleigh_top` sets it: above the mantel and the bookcase, below
+/// the top of the tree.
 pub const FLY_TOP: f32 = 22.0;
 
 /// The upward speed that lifts the feet `apex` above where they leave.
@@ -185,7 +190,7 @@ fn vertical(p: Vec2, y: f32, vy: f32, input: &Input, stride: Stride, world: &Wor
     let ceiling = under
         .filter(|s| s.base > y + STEP_UP)
         .map(|s| s.base - HEIGHT)
-        .fold(if flies { FLY_TOP } else { f32::INFINITY }, f32::min);
+        .fold(stride.flight.map_or(f32::INFINITY, |f| f.top), f32::min);
     let climb = if jump { Some(1.0) } else { input.climb };
     match (climb, stride.flight) {
         (Some(r), Some(f)) if r >= 0.0 && vy <= f.rise => {
@@ -338,6 +343,23 @@ mod tests {
             body = step(body, &let_go, fly, &world);
         }
         assert_eq!(body.y, 0.0, "lands");
+    }
+
+    #[test]
+    fn a_flyer_climbs_no_higher_than_its_top() {
+        let world = World::open();
+        let low = Stride::wings(
+            SEEKER_SPEED,
+            Flight {
+                top: 6.0,
+                ..Flight::SLEIGH
+            },
+        );
+        let mut body = Body::default();
+        for _ in 0..200 {
+            body = step(body, &jump(), low, &world);
+        }
+        assert_eq!(body.y, 6.0);
     }
 
     #[test]

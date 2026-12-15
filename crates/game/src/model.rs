@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::costume::Costume;
 use crate::geom::{Vec2, finite};
-use crate::rules::{MAX_EASE, Pins};
+use crate::rules::MAX_EASE;
 
 /// A player in one room. Never reused within the room. Bots get one too.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -156,13 +156,22 @@ pub struct LobbyConfig {
     pub seek_secs: u16,
     /// Who the round's numbers favour, 0 (easy for Santa) to
     /// `rules::MAX_EASE` (easy for the hiders). `rules::Tuning::draw` turns
-    /// it, and `pins`, into the round's numbers.
+    /// it into the round's numbers.
     pub ease: u8,
-    /// Knobs the host set by hand, which ignore `ease`.
-    pub pins: Pins,
     /// How clever every bot plays, and how many Santas `rules::santas`
     /// draws.
     pub difficulty: Difficulty,
+    /// The host's part in the next round, to try one out. `None` draws it
+    /// like everyone's. The room clears it once that round starts.
+    pub host_plays: Option<Part>,
+}
+
+/// A part to play: Santa, or a hider in a costume.
+/// WIRE STABILITY: append-only.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Part {
+    Santa,
+    Hider(Costume),
 }
 
 impl Default for LobbyConfig {
@@ -173,8 +182,8 @@ impl Default for LobbyConfig {
             hide_secs: 3,
             seek_secs: 180,
             ease: MAX_EASE / 2,
-            pins: Pins::default(),
             difficulty: Difficulty::Medium,
+            host_plays: None,
         }
     }
 }

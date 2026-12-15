@@ -1,7 +1,7 @@
 //! What the chrome shows, as plain values derived from a `ViewState`: the
 //! screen, the camera mode, the HUD, and the lobby rules.
 
-use game::rules::{Knob, MAX_EASE, MAX_PLAYERS, MIN_PLAYERS, players_per_santa, santas};
+use game::rules::{MAX_EASE, MAX_PLAYERS, MIN_PLAYERS, players_per_santa, santas};
 use game::{
     Control, Difficulty, Link, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Status,
     ViewState,
@@ -256,6 +256,11 @@ pub fn thawed(name: &str, by: &str) -> String {
     format!("{by} thawed {name}!")
 }
 
+/// The toast when `name` has hung frozen long enough to thaw on its own.
+pub fn thawed_out(name: &str) -> String {
+    format!("{name} thawed out!")
+}
+
 /// The toast when `by` brings a gift to a Gingerbread House.
 pub fn delivered(by: &str) -> String {
     format!("{by} brought a gift to a Gingerbread House! A friend comes out soon…")
@@ -306,62 +311,43 @@ pub fn eased(config: LobbyConfig, value: f64) -> LobbyConfig {
     }
 }
 
-pub fn knob_name(knob: Knob) -> &'static str {
-    match knob {
-        Knob::HiderSpeed => "Hider speed",
-        Knob::HiderJump => "Jump height",
-        Knob::GiftWeight => "Gift weight",
-        Knob::Unwrap => "Unwrap time",
-        Knob::Houses => "Gingerbread Houses",
-        Knob::Reach => "Santa's reach",
+/// The `<select>` key for `part`: "" for a drawn part.
+pub fn part_key(part: Option<game::Part>) -> String {
+    match part {
+        None => String::new(),
+        Some(game::Part::Santa) => "santa".into(),
+        Some(game::Part::Hider(c)) => game::Costume::WARDROBE
+            .iter()
+            .position(|&w| w == c)
+            .map_or_else(String::new, |i| format!("hider-{i}")),
     }
 }
 
-/// Where `knob`'s slider sits: its pin, or else the ease it follows.
-pub fn knob_ease(config: LobbyConfig, knob: Knob) -> u8 {
-    config.pins.get(knob).unwrap_or(config.ease)
+/// The part a `<select>` key stands for. Anything else draws it.
+pub fn part_of(key: &str) -> Option<game::Part> {
+    if key == "santa" {
+        return Some(game::Part::Santa);
+    }
+    let i: usize = key.strip_prefix("hider-")?.parse().ok()?;
+    game::Costume::WARDROBE
+        .get(i)
+        .map(|&c| game::Part::Hider(c))
 }
 
-/// The number `knob` plays at in `config`'s round. An unpinned knob strays
-/// a little at random at Start, so its number is marked "≈".
-pub fn knob_value(config: LobbyConfig, knob: Knob) -> String {
-    let v = knob.at(
-        knob_ease(config, knob),
-        santas(config.players, config.difficulty),
-    );
-    let text = match knob {
-        Knob::HiderSpeed => format!("{v:.1} u/s"),
-        Knob::HiderJump => format!("×{v:.2}"),
-        Knob::GiftWeight => match ((1.0 - v) * 100.0).round() as u8 {
-            0 => "full speed".into(),
-            slow => format!("−{slow}% speed"),
-        },
-        // `Tuning::at` plays whole seconds.
-        Knob::Unwrap => format!("{} s", v.round()),
-        Knob::Houses if v == 1.0 => "1 house".into(),
-        Knob::Houses => format!("{v} houses"),
-        Knob::Reach => format!("{v:.1} u"),
-    };
-    match config.pins.get(knob) {
-        Some(_) => text,
-        None => format!("≈ {text}"),
-    }
-}
-
-/// `config` with `knob` pinned at the slider's `value`.
-pub fn pinned(config: LobbyConfig, knob: Knob, value: f64) -> LobbyConfig {
-    LobbyConfig {
-        pins: config.pins.with(knob, Some(ease_of(value))),
-        ..config
-    }
-}
-
-/// `config` with `knob` following the ease again.
-pub fn unpinned(config: LobbyConfig, knob: Knob) -> LobbyConfig {
-    LobbyConfig {
-        pins: config.pins.with(knob, None),
-        ..config
-    }
+/// Every choice for the host's part next round, as `(key, label)`.
+pub fn part_choices() -> Vec<(String, String)> {
+    let mut all = vec![
+        (part_key(None), "Drawn at random".to_string()),
+        (part_key(Some(game::Part::Santa)), "Santa".to_string()),
+    ];
+    all.extend(game::Costume::WARDROBE.map(|c| {
+        let (name, talent) = character(c);
+        (
+            part_key(Some(game::Part::Hider(c))),
+            format!("{name} ({talent})"),
+        )
+    }));
+    all
 }
 
 /// Humans connected now.
@@ -531,58 +517,18 @@ mod tests {
     }
 
     #[test]
-    fn an_unpinned_knob_follows_the_ease_roughly_and_a_pinned_one_holds_exactly() {
-        let c = LobbyConfig {
-            players: 6,
-            difficulty: Difficulty::Easy,
-            ease: 0,
-            ..LobbyConfig::default()
-        };
-        let names: std::collections::BTreeSet<_> = Knob::ALL.into_iter().map(knob_name).collect();
-        assert_eq!(names.len(), Knob::ALL.len());
-        let values = |c| Knob::ALL.map(|k| knob_value(c, k));
-        assert_eq!(
-            values(c),
-            [
-                "≈ 3.2 u/s",
-                "≈ ×0.75",
-                "≈ −50% speed",
-                "≈ 12 s",
-                "≈ 1 house",
-                "≈ 2.5 u"
-            ]
-        );
-        let easy = LobbyConfig {
-            ease: MAX_EASE,
-            ..c
-        };
-        assert_eq!(
-            values(easy),
-            [
-                "≈ 4.8 u/s",
-                "≈ ×1.25",
-                "≈ full speed",
-                "≈ 3 s",
-                "≈ 3 houses",
-                "≈ 1.5 u"
-            ]
-        );
-
-        let held = pinned(c, Knob::Houses, 100.4);
-        assert_eq!(knob_ease(held, Knob::Houses), MAX_EASE);
-        assert_eq!(knob_value(held, Knob::Houses), "3 houses");
-        assert_eq!(knob_ease(held, Knob::Reach), 0, "the others still follow");
-        let moved = eased(held, 50.0);
-        assert_eq!(
-            knob_value(moved, Knob::Houses),
-            "3 houses",
-            "a pin ignores the ease"
-        );
-        assert_eq!(knob_ease(moved, Knob::Reach), 50);
-        assert_eq!(knob_value(moved, Knob::Unwrap), "≈ 8 s");
-        let freed = unpinned(moved, Knob::Houses);
-        assert_eq!(knob_ease(freed, Knob::Houses), 50);
-        assert_eq!(knob_value(freed, Knob::Houses), "≈ 2 houses");
+    fn every_part_choice_reads_back_as_the_part_it_names() {
+        let choices = part_choices();
+        assert_eq!(choices.len(), 2 + game::Costume::WARDROBE.len());
+        let parts: Vec<_> = choices.iter().map(|(k, _)| part_of(k)).collect();
+        assert_eq!(parts[0], None);
+        assert_eq!(parts[1], Some(game::Part::Santa));
+        for ((k, _), p) in choices.iter().zip(&parts) {
+            assert_eq!(&part_key(*p), k);
+        }
+        assert_eq!(choices[2].1, "Gingerbread man (steady on your feet)");
+        assert_eq!(part_of("hider-99"), None);
+        assert_eq!(part_of("junk"), None);
     }
 
     #[test]
@@ -608,6 +554,7 @@ mod tests {
     fn the_toasts_name_who_froze_and_who_won() {
         assert_eq!(caught("Ann"), "Ann is frozen under the tree");
         assert_eq!(thawed("Ann", "Bo"), "Bo thawed Ann!");
+        assert_eq!(thawed_out("Ann"), "Ann thawed out!");
         assert_eq!(
             winner(Role::Seeker),
             "Santa wins! Everyone's under the tree"

@@ -17,8 +17,8 @@ use crate::costume::Costume;
 use crate::geom::Vec2;
 use crate::gifts::{Gifts, Happened};
 use crate::model::{
-    AvatarState, Body, ConnId, Control, Input, Link, LobbyConfig, Member, Phase, PlayerId, Refusal,
-    Role, Seat, Status, Tick,
+    AvatarState, Body, ConnId, Control, Input, Link, LobbyConfig, Member, Part, Phase, PlayerId,
+    Refusal, Role, Seat, Status, Tick,
 };
 use crate::rng::Rng;
 use crate::rooms;
@@ -110,6 +110,8 @@ struct Avatar {
     /// Santa cannot tag this one again before this tick: it was just
     /// thawed.
     safe_until: Tick,
+    /// Frozen, it thaws on its own at this tick.
+    thaws_at: Tick,
 }
 
 #[derive(Debug)]
@@ -581,11 +583,20 @@ impl Room {
         }
         seated.extend(self.bots.iter().take(players.saturating_sub(seated.len())));
         let santas = rules::santas(self.config.players, self.config.difficulty);
-        let tuning = Tuning::draw(self.config.ease, self.config.pins, santas, &mut self.rng);
+        let tuning = Tuning::draw(self.config.ease, santas, &mut self.rng);
         let world = World::with_houses(self.rng.next_u64(), tuning.houses.into());
         let nav = NavGrid::new(&world);
 
-        let places = seat(&seated, santas, &mut self.rng, &world);
+        // The host's pick holds for this round only.
+        let pick = self.config.host_plays.take().zip(self.host);
+        let fixed = pick.map(|(part, id)| {
+            let role = match part {
+                Part::Santa => Role::Seeker,
+                Part::Hider(_) => Role::Hider,
+            };
+            (id, role)
+        });
+        let places = seat(&seated, santas, fixed, &mut self.rng, &world);
         let mut avatars = BTreeMap::new();
         for &Place { id, role, pos } in &places {
             let driver = if self.humans.contains_key(&id) {
@@ -601,7 +612,10 @@ impl Room {
                 },
                 role,
                 status: Status::Active,
-                costume: Costume::of(id),
+                costume: match pick {
+                    Some((Part::Hider(c), host)) if host == id => c,
+                    _ => Costume::of(id),
+                },
             };
             avatars.insert(
                 id,
@@ -609,6 +623,7 @@ impl Room {
                     state,
                     driver,
                     safe_until: Tick(0),
+                    thaws_at: Tick(0),
                 },
             );
         }
@@ -780,6 +795,7 @@ impl Room {
                     state,
                     driver: Driver::Bot(Box::new(Brain::new(Role::Hider, difficulty))),
                     safe_until: Tick(0),
+                    thaws_at: Tick(0),
                 },
             );
             freed.push(ServerMsg::Freed { hider: id, house });
@@ -902,8 +918,10 @@ impl Round {
         }
     }
 
-    /// Each frozen hider that an active hider has reached, in id order,
-    /// stands free again, safe from Santa for `THAW_GRACE_SECS`.
+    /// Each frozen hider that an active hider has reached, in id order, or
+    /// that has hung the round's `thaw_secs`, stands free again, safe from
+    /// Santa for `THAW_GRACE_SECS`. One that thaws on its own is its own
+    /// `by`.
     fn thaw(&mut self, now: Tick, step: &mut Step) {
         let rescuers: Vec<AvatarState> = self
             .avatars
@@ -915,17 +933,21 @@ impl Round {
             if a.state.status != Status::Frozen {
                 continue;
             }
-            if let Some(by) = rescuers.iter().find(|r| can_thaw(r.body, a.state.body)) {
-                a.state.status = Status::Active;
-                a.safe_until = now.plus(secs(THAW_GRACE_SECS));
-                step.push(
-                    To::All,
-                    &ServerMsg::Thawed {
-                        hider: a.state.id,
-                        by: by.id,
-                    },
-                );
-            }
+            let rescuer = rescuers.iter().find(|r| can_thaw(r.body, a.state.body));
+            let by = match rescuer {
+                Some(r) => r.id,
+                None if now >= a.thaws_at => a.state.id,
+                None => continue,
+            };
+            a.state.status = Status::Active;
+            a.safe_until = now.plus(secs(THAW_GRACE_SECS));
+            step.push(
+                To::All,
+                &ServerMsg::Thawed {
+                    hider: a.state.id,
+                    by,
+                },
+            );
         }
     }
 
@@ -957,6 +979,7 @@ impl Round {
             };
             self.gifts.drop_from(a.state.id, a.state.body, &self.world);
             a.state.status = Status::Frozen;
+            a.thaws_at = now.plus(secs(self.tuning.thaw_secs.into()));
             a.state.body = hung_on_tree(free_slot(&frozen));
             frozen.push(a.state.body);
             let msg = ServerMsg::Caught {
@@ -1020,7 +1043,15 @@ struct Place {
 /// and someone always does. Santas take the first spawns, so the first
 /// takes the spawn set apart for it; a player beyond the world's spawns
 /// starts beside one.
-fn seat(players: &[PlayerId], santas: u8, rng: &mut Rng, world: &World) -> Vec<Place> {
+/// Places `players` and draws `santas` of them as Santa, but for `fixed`,
+/// a player whose role is already set, if it plays.
+fn seat(
+    players: &[PlayerId],
+    santas: u8,
+    fixed: Option<(PlayerId, Role)>,
+    rng: &mut Rng,
+    world: &World,
+) -> Vec<Place> {
     let spot = |i: usize| -> Vec2 {
         let n = world.spawns.len().max(1);
         let base = world
@@ -1035,8 +1066,22 @@ fn seat(players: &[PlayerId], santas: u8, rng: &mut Rng, world: &World) -> Vec<P
         .min(players.len().saturating_sub(1))
         .max(1);
     let mut order = players.to_vec();
-    for i in 0..santas.min(order.len()) {
-        let j = i + rng.below(order.len() - i);
+    let last = order.len().saturating_sub(1);
+    // Santas are drawn into `order[..santas]` from `order[from..to]`.
+    let (from, to) =
+        match fixed.and_then(|(id, role)| Some((order.iter().position(|&p| p == id)?, role))) {
+            Some((i, Role::Seeker)) => {
+                order.swap(0, i);
+                (1, order.len())
+            }
+            Some((i, Role::Hider)) => {
+                order.swap(i, last);
+                (0, last)
+            }
+            None => (0, order.len()),
+        };
+    for i in from..santas.min(to) {
+        let j = i + rng.below(to - i);
         order.swap(i, j);
     }
     order
@@ -1059,7 +1104,6 @@ fn valid(c: &LobbyConfig) -> bool {
         && c.hide_secs >= 1
         && c.seek_secs >= 1
         && c.ease <= MAX_EASE
-        && c.pins.valid()
 }
 
 fn clean_name(raw: &str, number: u32) -> String {

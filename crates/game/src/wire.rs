@@ -118,7 +118,8 @@ pub(crate) enum ServerMsg {
     /// Sent to a socket whose player a newer socket resumed, just before it
     /// closes. Its client must not resume that player again.
     Replaced,
-    /// `by` reached the frozen `hider` and freed it.
+    /// `by` reached the frozen `hider` and freed it. `by` is `hider` when
+    /// it thawed on its own, after the round's `Tuning::thaw_secs`.
     Thawed {
         hider: PlayerId,
         by: PlayerId,
@@ -353,7 +354,8 @@ mod tests {
     }
 
     #[test]
-    fn a_lobby_config_carries_its_players_and_each_difficulty_and_rejects_an_unknown_one() {
+    fn a_lobby_config_carries_its_players_each_difficulty_and_the_hosts_part_and_rejects_an_unknown_difficulty()
+     {
         use crate::model::Difficulty;
         for (players, difficulty) in [10, 2, 33].into_iter().zip(Difficulty::ALL) {
             let config = LobbyConfig {
@@ -363,9 +365,19 @@ mod tests {
             };
             assert_eq!(decode::<LobbyConfig>(&encode(&config)), Ok(config));
         }
-        // The difficulty is the config's last byte.
+        for host_plays in [
+            Some(crate::model::Part::Santa),
+            Some(crate::model::Part::Hider(crate::Costume::Angel)),
+        ] {
+            let config = LobbyConfig {
+                host_plays,
+                ..LobbyConfig::default()
+            };
+            assert_eq!(decode::<LobbyConfig>(&encode(&config)), Ok(config));
+        }
+        // The difficulty comes just before the host's part, here none.
         let mut bytes = encode(&LobbyConfig::default());
-        let last = bytes.len() - 1;
+        let last = bytes.len() - 2;
         assert_eq!(bytes[last], Difficulty::Medium as u8);
         bytes[last] = Difficulty::ALL.len() as u8;
         assert_eq!(

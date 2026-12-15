@@ -39,7 +39,7 @@ pub use costume::{Build, Costume};
 pub use geom::{Aabb2, Footprint, Vec2, Vec3};
 pub use gifts::{Gift, GiftId, GiftState, Picker};
 pub use model::{
-    AvatarState, Body, ConnId, Control, Difficulty, Input, Link, LobbyConfig, Member, Phase,
+    AvatarState, Body, ConnId, Control, Difficulty, Input, Link, LobbyConfig, Member, Part, Phase,
     PlayerId, Refusal, Role, Seat, Status, Tick,
 };
 pub use replica::{AvatarView, Event, Replica, ViewState};

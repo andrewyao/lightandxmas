@@ -8,7 +8,7 @@ use client::rooms;
 use client::touch::Rocker;
 use client::ui::{self, Camera, Cover, Screen};
 use game::rooms::Listing;
-use game::rules::{Knob, MAX_EASE};
+use game::rules::MAX_EASE;
 use game::{Difficulty, LobbyConfig};
 use leptos::ev;
 use leptos::html;
@@ -658,32 +658,6 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
             </ul>
         }
     };
-    let knob_row = move |k: Knob| {
-        let pin = move || config.get().pins.get(k);
-        view! {
-            <div class="knob" class:loose=move || pin().is_none() data-testid=format!("knob-{}", k as u8)>
-                <div class="knob-head">
-                    <span class="label">{ui::knob_name(k)}</span>
-                    <output>{move || ui::knob_value(config.get(), k)}</output>
-                    <button
-                        class="reset"
-                        title="Follow the main slider again"
-                        aria-label=format!("Reset {}", ui::knob_name(k))
-                        disabled=move || pin().is_none()
-                        on:click=move |_| send.run(ui::unpinned(config.get(), k))
-                    >
-                        "↺"
-                    </button>
-                </div>
-                <EaseSlider
-                    value=Signal::derive(move || ui::knob_ease(config.get(), k))
-                    testid=format!("knob-{}-ease", k as u8)
-                    label=ui::knob_name(k)
-                    on_input=Callback::new(move |v| send.run(ui::pinned(config.get(), k, v)))
-                />
-            </div>
-        }
-    };
     let host_controls = move || {
         view! {
             <div class="host" data-testid="host-controls">
@@ -724,8 +698,23 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 />
             </section>
             <details class="advanced"><summary>"Advanced"</summary>
-                <p class="note">"Each follows the slider above, give or take a little at random. Move one to set it exactly."</p>
-                {Knob::ALL.into_iter().map(knob_row).collect_view()}
+                <label class="row">
+                    <span class="label">"You play"</span>
+                    <select
+                        data-testid="host-plays"
+                        title="Your part in the next round only, to try it out"
+                        prop:value=move || ui::part_key(config.get().host_plays)
+                        on:change=move |e| {
+                            let host_plays = ui::part_of(&event_target_value(&e));
+                            send.run(LobbyConfig { host_plays, ..config.get() });
+                        }
+                    >
+                        {ui::part_choices()
+                            .into_iter()
+                            .map(|(key, label)| view! { <option value=key>{label}</option> })
+                            .collect_view()}
+                    </select>
+                </label>
                 <div class="fields">
                     <label class="row">
                         <span class="label">"Seed"</span>

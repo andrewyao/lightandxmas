@@ -352,20 +352,12 @@ fn the_host_may_call_off_the_countdown() {
 fn the_room_takes_an_ease_in_range_and_runs_the_round_it_draws() {
     let mut net = Net::new(1);
     net.join(1, None);
-    let past = Some(rules::MAX_EASE + 1);
-    for bad in [
-        LobbyConfig {
-            ease: rules::MAX_EASE + 1,
-            ..config(2)
-        },
-        LobbyConfig {
-            pins: rules::Pins([None, None, None, None, past, None]),
-            ..config(2)
-        },
-    ] {
-        net.configure(1, bad);
-        assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig], "{bad:?}");
-    }
+    let bad = LobbyConfig {
+        ease: rules::MAX_EASE + 1,
+        ..config(2)
+    };
+    net.configure(1, bad);
+    assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig]);
     let tilted = LobbyConfig {
         ease: 0,
         ..config(2)
@@ -514,7 +506,13 @@ fn seat_draws_exactly_the_santas_and_always_leaves_a_hider() {
     let world = World::open();
     for n in 2..12 {
         for santas in 0..=12u8 {
-            let places = seat(&ids(1, n), santas, &mut Rng::new(u64::from(n)), &world);
+            let places = seat(
+                &ids(1, n),
+                santas,
+                None,
+                &mut Rng::new(u64::from(n)),
+                &world,
+            );
             let k = seekers(&places).len();
             let want = usize::from(santas).clamp(1, n as usize - 1);
             assert_eq!(k, want, "{n} players, {santas} santas");
@@ -530,7 +528,7 @@ fn seat_draws_humans_and_bots_alike_and_the_same_seed_draws_the_same() {
     let world = World::open();
     let (humans, bots) = (ids(1, 2), ids(10, 4));
     let players: Vec<PlayerId> = humans.iter().chain(&bots).copied().collect();
-    let draw = |seed| seekers(&seat(&players, 2, &mut Rng::new(seed), &world));
+    let draw = |seed| seekers(&seat(&players, 2, None, &mut Rng::new(seed), &world));
     let mut ever = BTreeSet::new();
     for seed in 0..30 {
         assert_eq!(draw(seed), draw(seed), "seed {seed}");
@@ -542,9 +540,74 @@ fn seat_draws_humans_and_bots_alike_and_the_same_seed_draws_the_same() {
 }
 
 #[test]
+fn seat_keeps_a_fixed_role_and_still_draws_the_rest() {
+    let world = World::open();
+    let players = ids(1, 6);
+    let host = PlayerId(3);
+    for seed in 0..30 {
+        let role = |places: &[Place]| places.iter().find(|p| p.id == host).map(|p| p.role);
+        let as_santa = seat(
+            &players,
+            2,
+            Some((host, Role::Seeker)),
+            &mut Rng::new(seed),
+            &world,
+        );
+        assert_eq!(role(&as_santa), Some(Role::Seeker));
+        assert_eq!(seekers(&as_santa).len(), 2);
+        let as_hider = seat(
+            &players,
+            2,
+            Some((host, Role::Hider)),
+            &mut Rng::new(seed),
+            &world,
+        );
+        assert_eq!(role(&as_hider), Some(Role::Hider));
+        assert_eq!(seekers(&as_hider).len(), 2);
+    }
+}
+
+#[test]
+fn the_host_plays_the_part_it_picked_for_one_round_only() {
+    for (part, role, costume) in [
+        (Part::Santa, Role::Seeker, None),
+        (
+            Part::Hider(Costume::Snowman),
+            Role::Hider,
+            Some(Costume::Snowman),
+        ),
+        (
+            Part::Hider(Costume::Angel),
+            Role::Hider,
+            Some(Costume::Angel),
+        ),
+    ] {
+        for seed in 0..8 {
+            let mut net = Net::new(seed);
+            let host = net.join(1, None);
+            net.configure(
+                1,
+                LobbyConfig {
+                    seed: Some(seed),
+                    host_plays: Some(part),
+                    ..config(6)
+                },
+            );
+            net.start(1);
+            let me = round(&mut net).avatars[&host].state;
+            assert_eq!(me.role, role, "{part:?} seed {seed}");
+            if let Some(c) = costume {
+                assert_eq!(me.costume, c);
+            }
+            assert_eq!(net.room.config().host_plays, None, "used up");
+        }
+    }
+}
+
+#[test]
 fn santas_take_the_first_spawns() {
     let world = World::generate(1);
-    let places = seat(&ids(1, 6), 2, &mut Rng::new(4), &world);
+    let places = seat(&ids(1, 6), 2, None, &mut Rng::new(4), &world);
     for (i, p) in places.iter().enumerate() {
         assert_eq!(p.pos, world.spawns[i]);
         assert_eq!(p.role == Role::Seeker, i < 2);
@@ -1226,6 +1289,30 @@ fn a_caught_hider_freezes_until_a_teammate_reaches_it() {
     net.tick();
     assert_eq!(status(&net, a), Status::Active);
     assert_eq!(thaws(&net.take(1)), [(a, b)]);
+}
+
+#[test]
+fn a_frozen_hider_nobody_reaches_thaws_on_its_own_after_the_thaw_time() {
+    let (mut net, seeker, [a, b]) = three();
+    let spot = open_spot(&mut net);
+    let far = far_from(&mut net, &[spot]);
+    place(&mut net, b, far);
+    place(&mut net, seeker, spot);
+    place(&mut net, a, spot + Vec2::new(0.0, 1.0));
+    net.tick();
+    assert_eq!(status(&net, a), Status::Frozen);
+    let away = far_from(&mut net, &[spot, far]);
+    place(&mut net, seeker, away);
+    net.take(1);
+    let thaw = secs(round(&mut net).tuning.thaw_secs.into());
+    assert!(thaw > 0);
+    for _ in 1..thaw {
+        net.tick();
+    }
+    assert_eq!(status(&net, a), Status::Frozen, "not yet");
+    net.tick();
+    assert_eq!(status(&net, a), Status::Active);
+    assert_eq!(thaws(&net.take(1)), [(a, a)], "it thawed itself");
 }
 
 #[test]
@@ -2010,6 +2097,7 @@ fn a_full_round_lets_no_more_friends_out() {
                 state,
                 driver: Driver::Bot(Box::new(Brain::new(Role::Hider, Difficulty::Easy))),
                 safe_until: Tick(0),
+                thaws_at: Tick(0),
             },
         );
     }

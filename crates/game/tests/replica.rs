@@ -107,7 +107,7 @@ fn seeking_as(
     want: impl Fn(&game::AvatarView) -> bool,
 ) -> Option<(Link, PlayerId)> {
     for room in 1..60 {
-        for seed in 0..4 {
+        for seed in 0..16 {
             let mut link = Link::new(room, latency);
             link.open_with(&Replica::create("me"));
             for _ in 0..=latency * 2 {
