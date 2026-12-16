@@ -103,9 +103,16 @@ fn fetch(landmark: Landmark) -> Result<Value, Box<dyn Error>> {
         lat + dlat,
         lon + dlon
     );
+    // Tower sections in the CBD are often mapped separately from the
+    // street-level building.
+    let towers = if landmark == Landmark::Sydney {
+        r#"way["building:part"](-33.874,151.195,-33.854,151.224);"#
+    } else {
+        ""
+    };
     let query = format!(
         "[out:json][timeout:180][maxsize:536870912];(\
-         way[building]{around};relation[building]{around};\
+         way[building]{around};relation[building]{around};{towers}\
          way[highway]{around};\
          way[leisure~\"^(park|garden)$\"]{around};way[landuse~\"^(grass|village_green)$\"]{around};\
          way[place=square]{around};way[\"area:highway\"]{around};\
@@ -182,6 +189,7 @@ fn bake(landmark: Landmark, json: &Value) -> Result<Streets, Box<dyn Error>> {
     let proj = Projection::new(landmark.lat_lon());
     let elements = json["elements"].as_array().ok_or("no elements")?;
     let mut raw = Vec::new();
+    let mut parts = Vec::new();
     for e in elements {
         let tags = e["tags"].as_object().cloned().unwrap_or_default();
         let tag = |k: &str| tags.get(k).and_then(Value::as_str).unwrap_or("");
@@ -221,7 +229,32 @@ fn bake(landmark: Landmark, json: &Value) -> Result<Streets, Box<dyn Error>> {
                 let pts = line(&e["geometry"]);
                 if !tag("building").is_empty() {
                     if tag("location") != "underground" && tag("layer") != "-1" {
-                        raw.push(Raw::Building(pts, height(&tags), usage(&tags)));
+                        // The parent outlines include the podium. Keep it
+                        // at the height where the narrower sections begin.
+                        let h = match (landmark, e["id"].as_u64()) {
+                            (Landmark::Sydney, Some(335687879)) => 10.0, // Gateway
+                            (Landmark::Sydney, Some(312373859)) => 24.0, // Quay Quarter
+                            _ => height(&tags),
+                        };
+                        raw.push(Raw::Building(pts, h, usage(&tags)));
+                    }
+                } else if landmark == Landmark::Sydney && !matches!(tag("building:part"), "" | "no")
+                {
+                    let h = height(&tags);
+                    let base = number(&tags, "min_height")
+                        .or_else(|| number(&tags, "building:min_level").map(|l| l * STOREY))
+                        .unwrap_or(0.0)
+                        .round();
+                    // South of the plaza only, leaving the bridge pylons to
+                    // the bridge model. One Circular Quay repeats the same
+                    // 198 m walls on both the building and its eastern part.
+                    if pts.first().is_some_and(|&(_, north)| north < 0.0)
+                        && e["id"] != 544255599
+                        && h >= 48.0
+                        && base < h
+                        && tag("location") != "underground"
+                    {
+                        parts.push(Raw::Building(pts, h, Use::TowerPart { base: base as u16 }));
                     }
                 } else if let Some(kind) = ground(&tags) {
                     raw.push(Raw::Area(pts, kind));
@@ -255,6 +288,7 @@ fn bake(landmark: Landmark, json: &Value) -> Result<Streets, Box<dyn Error>> {
         }
     }
     let turn = grid_angle(&raw);
+    raw.extend(parts);
     let (c, s) = (turn.cos(), turn.sin());
     // Turned by -turn, and north flipped to Y south.
     let at = |(e, n): (f32, f32)| Vec2::new(e * c + n * s, -(-e * s + n * c));
@@ -552,15 +586,16 @@ fn holds_origin(outline: &[Vec2]) -> bool {
     inside
 }
 
+fn number(tags: &serde_json::Map<String, Value>, k: &str) -> Option<f32> {
+    tags.get(k)
+        .and_then(Value::as_str)
+        .and_then(|v| v.trim().trim_end_matches('m').trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
 fn height(tags: &serde_json::Map<String, Value>) -> f32 {
-    let num = |k: &str| {
-        tags.get(k)
-            .and_then(Value::as_str)
-            .and_then(|v| v.trim().trim_end_matches('m').trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0)
-    };
-    num("height")
-        .or_else(|| num("building:levels").map(|l| l * STOREY + 1.0))
+    number(tags, "height")
+        .or_else(|| number(tags, "building:levels").map(|l| l * STOREY + 1.0))
         .unwrap_or(DEFAULT_HEIGHT)
         .min(MAX_STOREY_HEIGHT)
 }

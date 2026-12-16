@@ -30,6 +30,7 @@ use lightrender::Material;
 
 mod grow;
 mod paint;
+mod skyline;
 mod sydney;
 mod tree;
 

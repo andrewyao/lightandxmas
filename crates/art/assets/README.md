@@ -74,12 +74,15 @@ angle, and a spray of needle cards along each. The fir is about 2,300
 triangles and its far twin about 480. The bark and needle textures are
 painted by the bake too.
 
-The same file contains a curved Opera House shell and Sydney's ground.
-The ground is drawn from `crates/game/maps/sydney.bin` (map data
+The same file contains a curved Opera House shell and Sydney's ground and
+skyline. Both are drawn from `crates/game/maps/sydney.bin` (map data
 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
 ODbL). Roads, parks and paths share nine texture tiles with transparent
-water so the harbour can ripple underneath. The buildings, bridge,
-trees and players are drawn separately in 3D.
+water so the harbour can ripple underneath. The skyline uses mapped
+building outlines and tower sections from 24 m up. Heights come from
+tagged heights or storey counts. The baker draws window patterns, trim
+and roof details procedurally. The game supplies the low buildings,
+bridge, trees and players separately.
 
 `just bake sydney` refreshes both the map and the art. To rebuild the
 art alone with the current map from the repository root, run

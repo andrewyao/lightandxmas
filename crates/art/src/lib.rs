@@ -76,7 +76,7 @@ pub const FACADE: u8 = 0;
 /// bulbs under its roof, wreaths in some windows, and a garland over its
 /// shops.
 pub const FESTIVE: u8 = 1;
-/// Waterfront blocks and glass towers, including their flat roofs.
+/// Low waterfront blocks, including their flat roofs.
 pub const WATERFRONT: u8 = 2;
 
 /// Parses the assets into lightrender, once.
@@ -177,7 +177,7 @@ mod tests {
         }
         assert!(Model::Fir.height() > 9.0);
         assert_eq!(Model::Shell.height(), 1.0);
-        assert_eq!(Model::Sydney.height(), 0.0);
+        assert!(Model::Sydney.height() >= 263.0);
         // Its needles start well above its foot, and its far twin stands
         // as tall.
         assert!(Model::Fir.crown().0.y > 0.45);

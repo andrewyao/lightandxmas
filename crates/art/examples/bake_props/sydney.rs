@@ -133,7 +133,7 @@ pub(super) fn land(layers: &mut Layers) -> Result<Model> {
             map.stroke(pair[0], pair[1], 0.75, [219, 194, 141, 255]);
         }
     }
-    for tree in streets.trees {
+    for &tree in &streets.trees {
         map.stroke(tree, tree, 13.0, [55, 96, 80, 255]);
     }
     // Cut the water last, including underneath the elevated bridge.
@@ -164,6 +164,7 @@ pub(super) fn land(layers: &mut Layers) -> Result<Model> {
             out.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
         }
     }
+    super::skyline::build(&mut out, layers, &streets)?;
     Ok(out)
 }
 

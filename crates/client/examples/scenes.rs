@@ -98,6 +98,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             aspect,
         );
         shots.push(("quay".to_string(), view, scene.clone()));
+        let view = View::look(
+            Vec3::new(-22.0, 12.0, -48.0),
+            Vec3::new(0.0, 10.0, 30.0),
+            aspect,
+        );
+        shots.push(("skyline".to_string(), view, scene.clone()));
+        let view = View::look(
+            Vec3::new(-40.0, 14.0, -31.0),
+            Vec3::new(-10.0, 11.0, 28.0),
+            aspect,
+        );
+        shots.push(("rocks".to_string(), view, scene.clone()));
     }
     for (i, icon) in sights.iter().enumerate() {
         let (a, b) = (

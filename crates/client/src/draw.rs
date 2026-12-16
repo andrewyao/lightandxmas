@@ -50,13 +50,13 @@ pub fn environment(setting: Setting) -> Environment {
             sun: Vec3::new(0.68, 0.87, -0.32),
             sun_color: [1.0, 0.79, 0.62],
             haze: [0.94, 0.72, 0.59, 0.21],
-            fog: [86.0, 342.0],
+            fog: [105.0, 365.0],
+            metres_per_unit: 1.0 / game::streets::STREETS_SCALE,
             grade: Grade {
                 saturation: 1.08,
                 contrast: 1.04,
                 ..Grade::NONE
             },
-            ..night()
         },
     }
 }

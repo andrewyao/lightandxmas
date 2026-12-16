@@ -5,9 +5,10 @@
 //! landmark at the origin, the main street grid along the axes. A bake
 //! tool (`crates/osmbake`) builds it from OpenStreetMap ahead of time, and
 //! `build` turns it into the world at `STREETS_SCALE`, an eighth of a
-//! unit to the metre, with buildings flatter still (`RISE_SCALE`, a
-//! twentieth): avatars are giants about the streets, one to two of them
-//! wide, as tall as an ordinary block and hidden only by the towers.
+//! unit to the metre. Buildings stand flatter still (`RISE_SCALE`, a
+//! twentieth) except in Sydney, whose baked skyline keeps its true height.
+//! Avatars are giants about the streets, one to two of them wide, as tall
+//! as an ordinary block and hidden only by the towers.
 //! Famous sights keep their true shape and stand over everything.
 //! The tree that hangs the frozen stands its full 28 u in the middle,
 //! filling the plaza, with its pads; buildings are solid blocks to run
@@ -21,7 +22,9 @@ use serde::{Deserialize, Serialize};
 
 use super::house::{BULBS, STAR, presents, tree};
 use super::nav::NavGrid;
-use super::{Builder, Footprint, House, MAX_PROPS, Material, Paint, Setting, Shape, World, paint};
+use super::{
+    Builder, Footprint, House, MAX_PROPS, Material, Paint, Setting, Shape, Solid, World, paint,
+};
 use crate::geom::{Aabb2, Vec2, Vec3, yaw_toward};
 use crate::model::Landmark;
 use crate::physics::blocks;
@@ -32,8 +35,8 @@ use crate::wire::WireError;
 /// room.
 pub const STREETS_SCALE: f32 = 0.125;
 
-/// World units to the map's metre upward: buildings stand a third as tall
-/// as their footprints make them, so an avatar comes up to the roofs of an
+/// World units to the map's metre upward outside Sydney: buildings stand
+/// 40% as tall as their footprints make them, so an avatar comes up to the roofs of an
 /// ordinary block of seven storeys and only the towers stand over it.
 pub const RISE_SCALE: f32 = 1.0 / 20.0;
 
@@ -129,7 +132,7 @@ fn facades(kind: Use) -> &'static [Paint] {
     match kind {
         Use::Shop => &SHOP,
         Use::Hotel => &HOTEL,
-        Use::Office => &OFFICE,
+        Use::Office | Use::TowerPart { .. } => &OFFICE,
         Use::Home => &HOME,
         Use::Church | Use::Civic => &STONE,
         Use::Plain => &PLAIN,
@@ -161,9 +164,10 @@ pub fn baked(landmark: Landmark) -> &'static [u8] {
 /// gifts are delivered to, then sidewalks, snow, and lit windows as the
 /// props allow.
 pub(super) fn build(b: &mut Builder, s: &Streets, stations: usize, setting: Setting) {
-    let s = &scaled(s, STREETS_SCALE, RISE_SCALE);
-    b.bounds = Aabb2::centered(Vec2::ZERO, Vec2::new(s.play, s.play));
     let harbour = setting == Setting::Harbour;
+    let original = s;
+    let s = &scaled(s, STREETS_SCALE, rise_scale(setting));
+    b.bounds = Aabb2::centered(Vec2::ZERO, Vec2::new(s.play, s.play));
     if harbour {
         // The client draws the baked ground. Mark the limit with small
         // spaced lights, leaving the harbour open between them.
@@ -185,38 +189,43 @@ pub(super) fn build(b: &mut Builder, s: &Streets, stations: usize, setting: Sett
     // leave, for the extras.
     let mut blocks: Vec<(Aabb2, f32)> = Vec::new();
     let mut roofs: Vec<Roof> = Vec::new();
-    for bld in &s.buildings {
-        let wall = if harbour && bld.height > TOWER {
-            b.pick(&[
-                paint([81, 131, 157], Material::Waterfront),
-                paint([133, 164, 175], Material::Waterfront),
-                paint([66, 98, 131], Material::Waterfront),
-            ])
-        } else {
-            let tone = b.pick(facades(bld.kind));
-            paint(
-                tone.color,
-                if harbour {
-                    Material::Waterfront
-                } else {
-                    Material::Festive
-                },
-            )
-        };
-        let parts = boxes(&bld.outline, 0.5, 0.0625);
-        if parts
-            .iter()
-            .any(|&r| Footprint::Aabb(r).distance(Vec2::ZERO) < TREE_CLEAR)
-        {
+    for (raw, bld) in original.buildings.iter().zip(&s.buildings) {
+        if harbour && raw.bridge_pylon() {
             continue;
         }
+        let tone = b.pick(facades(bld.kind));
+        let wall = paint(
+            tone.color,
+            if harbour {
+                Material::Waterfront
+            } else {
+                Material::Festive
+            },
+        );
+        let parts = building_boxes(&bld.outline);
+        // The harbour mesh follows the complete outline. Keep the same
+        // narrow collision strips for movement, doors and the camera.
+        let modelled = harbour && raw.in_skyline();
         for r in parts {
             let inside = b.bounds.overlaps(&r);
             // Across open water even low buildings on the far shore show.
             if !inside && !harbour && bld.height < SKYLINE {
                 continue;
             }
-            massing(b, r, bld.height, bld.kind, wall, inside, &mut roofs);
+            if modelled {
+                if inside {
+                    b.solids.push(Solid {
+                        shape: Footprint::Aabb(r),
+                        base: metres(raw.base()),
+                        height: bld.height,
+                    });
+                }
+                if matches!(raw.kind, Use::TowerPart { .. }) {
+                    continue;
+                }
+            } else {
+                massing(b, r, bld.height, bld.kind, wall, inside, &mut roofs);
+            }
             blocks.push((r, bld.height));
         }
     }
@@ -366,7 +375,7 @@ fn massing(
         inside,
         ground,
     };
-    if h > TOWER && w >= TOWER_WIDE && d >= TOWER_WIDE {
+    if wall.material != Material::Waterfront && h > TOWER && w >= TOWER_WIDE && d >= TOWER_WIDE {
         let base = h * 0.6;
         let upper = inset(r, 0.15);
         let top = inset(r, 0.32);
@@ -1024,6 +1033,14 @@ pub(super) fn sky(world: &World) -> f32 {
     ((roofs + OVER_ROOFS) / santa_top).clamp(STREETS_SKY, super::MAX_SKY)
 }
 
+fn rise_scale(setting: Setting) -> f32 {
+    if setting == Setting::Harbour {
+        STREETS_SCALE
+    } else {
+        RISE_SCALE
+    }
+}
+
 /// `s` with every place times `k` and every height times `up`.
 fn scaled(s: &Streets, k: f32, up: f32) -> Streets {
     let line = |ps: &[Vec2]| ps.iter().map(|&p| p * k).collect();
@@ -1098,6 +1115,10 @@ pub enum Use {
     Home,
     Church,
     Civic,
+    /// An upper section of a mapped building. Bottom in whole metres.
+    TowerPart {
+        base: u16,
+    },
 }
 
 /// How big a street is, which sets its width and look.
@@ -1129,6 +1150,55 @@ pub struct Building {
     pub outline: Vec<Vec2>,
     pub height: f32,
     pub kind: Use,
+}
+
+fn building_boxes(outline: &[Vec2]) -> Vec<Aabb2> {
+    let parts = boxes(outline, 0.5, 0.0625);
+    if parts
+        .iter()
+        .any(|&r| Footprint::Aabb(r).distance(Vec2::ZERO) < TREE_CLEAR)
+    {
+        return Vec::new();
+    }
+    parts
+}
+
+impl Building {
+    pub fn base(&self) -> f32 {
+        match self.kind {
+            Use::TowerPart { base } => f32::from(base),
+            _ => 0.0,
+        }
+    }
+
+    // Both abutments are also tagged as buildings. The bridge already
+    // supplies their granite towers and collision shapes.
+    fn bridge_pylon(&self) -> bool {
+        self.height == 89.0
+            && self
+                .outline
+                .iter()
+                .any(|p| p.y < -600.0 && p.x.abs() < 300.0)
+    }
+
+    fn in_skyline(&self) -> bool {
+        self.height >= 24.0
+    }
+
+    /// Buildings in the baked Sydney model, in original map metres.
+    /// Apply exactly the same plaza clearance as the collision geometry.
+    pub fn in_sydney_model(&self) -> bool {
+        !self.bridge_pylon()
+            && self.in_skyline()
+            && !building_boxes(
+                &self
+                    .outline
+                    .iter()
+                    .map(|&p| p * STREETS_SCALE)
+                    .collect::<Vec<_>>(),
+            )
+            .is_empty()
+    }
 }
 
 /// A street's centreline.
@@ -1243,7 +1313,7 @@ impl Streets {
             && self
                 .buildings
                 .iter()
-                .all(|b| line(&b.outline, 3) && (0.0..=MAX_STOREY_HEIGHT).contains(&b.height))
+                .all(|b| line(&b.outline, 3) && (b.base()..=MAX_STOREY_HEIGHT).contains(&b.height))
             && self.roads.iter().all(|r| line(&r.line, 2))
             && self.areas.iter().all(|a| line(&a.outline, 3))
             && self.trees.iter().all(near)
@@ -1428,6 +1498,18 @@ mod tests {
             world.props.len()
         );
         assert!(world.props.iter().any(|p| p.shape == Shape::BridgeArch));
+        // Salesforce Tower and Quay Quarter's twisting sections.
+        assert!(world.solids.iter().any(|s| s.height == metres(263.0)));
+        let quay = Vec2::new(144.0, 241.0) * STREETS_SCALE;
+        for levels in [0.0, 24.0, 48.0, 73.0, 106.0, 151.0].windows(2) {
+            assert!(
+                world.solids.iter().any(|s| s.shape.bounds().contains(quay)
+                    && s.base == metres(levels[0])
+                    && s.height == metres(levels[1])),
+                "missing Quay Quarter section {levels:?}"
+            );
+        }
+        assert_eq!(map.buildings.iter().filter(|b| b.bridge_pylon()).count(), 2);
         assert!(world.props.iter().any(|p| p.shape == Shape::Shell));
         assert!(
             !world
@@ -1568,11 +1650,8 @@ mod tests {
                 / 2.0
         };
         for l in Landmark::ALL {
-            let s = scaled(
-                &Streets::decode(baked(l)).expect("baked maps decode"),
-                STREETS_SCALE,
-                RISE_SCALE,
-            );
+            let map = Streets::decode(baked(l)).expect("baked maps decode");
+            let s = scaled(&map, STREETS_SCALE, rise_scale(map.setting()));
             // Each building in play by how much ground it covers: what an
             // avatar walking the streets has round it.
             let mut ground: Vec<(f32, f32)> = s
