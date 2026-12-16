@@ -120,12 +120,11 @@ pub struct Brief {
     pub lines: Vec<String>,
 }
 
-/// The goals card through the hide and the seek: your part first, then
-/// the other side's. `None` with no avatar or between rounds.
+/// The goals card through the hide and the seek: what your side does,
+/// and only yours. `None` with no avatar or between rounds.
 pub fn brief(view: &ViewState<'_>) -> Option<Brief> {
     let playing = matches!(view.phase, Phase::Hiding { .. } | Phase::Seeking { .. });
     let me = view.me.filter(|_| playing)?;
-    let santa = format!("🎅 Santa: fly into runners to freeze them · +{CATCH_POINTS} a catch");
     let gifts = format!(
         "🎁 Carry glowing gifts to {} · +{GIFT_POINTS} each",
         house(view.config.map)
@@ -134,16 +133,15 @@ pub fn brief(view: &ViewState<'_>) -> Option<Brief> {
     Some(match me.role {
         Role::Seeker => Brief {
             title: "You are Santa 🎅".into(),
-            lines: vec![
-                format!("Freeze every runner: fly into them · +{CATCH_POINTS} a catch"),
-                "🏃 Runners carry gifts home and rescue frozen friends".into(),
-            ],
+            lines: vec![format!(
+                "Freeze every runner: fly into them · +{CATCH_POINTS} a catch"
+            )],
         },
         Role::Hider => {
             let (name, talent) = character(me.costume);
             Brief {
                 title: format!("You are the {name} · a runner ({talent})"),
-                lines: vec![gifts, rescue, "🏃 Keep away from Santa!".into(), santa],
+                lines: vec![gifts, rescue, "🏃 Keep away from Santa!".into()],
             }
         }
     })
@@ -902,10 +900,8 @@ mod tests {
         assert_eq!(b.title, "You are Santa 🎅");
         assert_eq!(
             b.lines,
-            [
-                "Freeze every runner: fly into them · +3 a catch",
-                "🏃 Runners carry gifts home and rescue frozen friends",
-            ]
+            ["Freeze every runner: fly into them · +3 a catch"],
+            "only Santa's own goal"
         );
 
         let mut me = avatar(1, Role::Hider, Status::Active);
@@ -918,8 +914,8 @@ mod tests {
                 "🎁 Carry glowing gifts to a Gingerbread House · +3 each",
                 "❄ Rescue friends frozen on the tree · +2 each",
                 "🏃 Keep away from Santa!",
-                "🎅 Santa: fly into runners to freeze them · +3 a catch",
-            ]
+            ],
+            "only the runner's own goals"
         );
         assert_eq!(brief(&view(&roster, hiding, None, Vec::new())), None);
     }

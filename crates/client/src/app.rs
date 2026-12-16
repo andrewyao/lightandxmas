@@ -1034,7 +1034,8 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
             </button>
         </header>
         <MinimapPanel ui/>
-        <Show when=move || ui.hud.with(Option::is_some)>
+        // Santa waits out the hide with his eyes shut, and nothing to steer.
+        <Show when=move || ui.hud.with(|h| h.as_ref().is_some_and(|h| !h.blind))>
             <TouchControls sv steers=Memo::new(move |_| {
                 ui.hud.with(|h| match h.as_ref() {
                     Some(h) if h.seeker => Steers::Santa,
