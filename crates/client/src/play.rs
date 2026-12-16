@@ -74,6 +74,8 @@ pub struct Ui {
     pub cover: RwSignal<Option<Cover>>,
     /// Frames a second and triangles a frame, for the corner readout.
     pub perf: RwSignal<String>,
+    /// The goals card shows; the Goals button flips it.
+    pub goals: RwSignal<bool>,
 }
 
 impl Ui {
@@ -86,6 +88,7 @@ impl Ui {
             hud: RwSignal::new(None),
             standings: RwSignal::new(Vec::new()),
             toasts: RwSignal::new(Vec::new()),
+            goals: RwSignal::new(true),
             benched: RwSignal::new(false),
             sound: RwSignal::new(true),
             music: RwSignal::new(true),

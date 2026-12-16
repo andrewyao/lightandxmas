@@ -584,7 +584,12 @@ impl Room {
         }
         seated.extend(self.bots.iter().take(players.saturating_sub(seated.len())));
         let santas = rules::santas(self.config.players, self.config.difficulty);
-        let mut tuning = Tuning::draw(self.config.ease, santas, &mut self.rng);
+        let mut tuning = Tuning::draw(
+            self.config.ease,
+            santas,
+            self.config.difficulty,
+            &mut self.rng,
+        );
         let world = World::for_map(self.config.map, self.rng.next_u64(), tuning.houses.into());
         tuning.sleigh_top *= world.sky;
         let nav = NavGrid::new(&world);

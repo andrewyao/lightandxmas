@@ -1,7 +1,9 @@
 //! What the chrome shows, as plain values derived from a `ViewState`: the
 //! screen, the camera mode, the HUD, and the lobby rules.
 
-use game::rules::{MAX_EASE, MAX_PLAYERS, MIN_PLAYERS, players_per_santa, santas};
+use game::rules::{
+    MAX_EASE, MAX_PLAYERS, MIN_PLAYERS, fastest_share, players_per_santa, santas,
+};
 use game::{
     CATCH_POINTS, Control, Difficulty, GIFT_POINTS, Link, LobbyConfig, MapChoice, Member, Phase,
     PlayerId, RESCUE_POINTS, Refusal, Role, Status, ViewState,
@@ -102,53 +104,61 @@ pub struct Hud {
     pub wings: bool,
     /// What your gift errand needs next, if you are on one.
     pub gift: Option<String>,
-    /// Your mission, while the round is young.
+    /// What each side is out to do, all round.
     pub brief: Option<Brief>,
+    /// The keyboard hint shows, early in the round.
+    pub hint: bool,
 }
 
-/// How long into the seek the role briefing stays up.
-pub const BRIEF_SECS: f32 = 5.0;
+/// How long into the round the keyboard hint stays up.
+pub const HINT_SECS: f32 = 10.0;
 
-/// The card that tells you what your part is at the start of a round.
+/// The goals card: your part, and what Santa and the runners each do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Brief {
     pub title: String,
     pub lines: Vec<String>,
 }
 
-/// Your role's briefing, through the hide and the first `BRIEF_SECS` of
-/// the seek. `None` with no avatar.
+/// The goals card through the hide and the seek: your part first, then
+/// the other side's. `None` with no avatar or between rounds.
 pub fn brief(view: &ViewState<'_>) -> Option<Brief> {
-    let young = match view.phase {
-        Phase::Hiding { .. } => true,
-        Phase::Seeking { .. } => f32::from(view.config.seek_secs) - view.seconds_left < BRIEF_SECS,
-        Phase::Lobby | Phase::Starting { .. } | Phase::Results { .. } => false,
-    };
-    let me = view.me.filter(|_| young)?;
+    let playing = matches!(view.phase, Phase::Hiding { .. } | Phase::Seeking { .. });
+    let me = view.me.filter(|_| playing)?;
+    let santa = format!("🎅 Santa: fly into runners to freeze them · +{CATCH_POINTS} a catch");
+    let gifts = format!(
+        "🎁 Carry glowing gifts to {} · +{GIFT_POINTS} each",
+        house(view.config.map)
+    );
+    let rescue = format!("❄ Rescue friends frozen on the tree · +{RESCUE_POINTS} each");
     Some(match me.role {
         Role::Seeker => Brief {
             title: "You are Santa 🎅".into(),
             lines: vec![
-                "Catch the runners: fly into them to freeze them on the tree".into(),
-                format!("+{CATCH_POINTS} for every catch"),
+                format!("Freeze every runner: fly into them · +{CATCH_POINTS} a catch"),
+                "🏃 Runners carry gifts home and rescue frozen friends".into(),
             ],
         },
         Role::Hider => {
             let (name, talent) = character(me.costume);
             Brief {
-                title: format!("You are the {name} · a runner"),
-                lines: vec![
-                    format!(
-                        "Grab glowing gifts 🎁 and carry them to {} · +{GIFT_POINTS} each",
-                        house(view.config.map)
-                    ),
-                    format!("Rescue friends frozen on the tree ❄ · +{RESCUE_POINTS} each"),
-                    "Keep away from Santa!".into(),
-                    format!("Your knack: {talent}"),
-                ],
+                title: format!("You are the {name} · a runner ({talent})"),
+                lines: vec![gifts, rescue, "🏃 Keep away from Santa!".into(), santa],
             }
         }
     })
+}
+
+/// Whether the keyboard hint still shows: the first `HINT_SECS` of the
+/// round, counted from the start of the hide.
+pub fn hint(view: &ViewState<'_>) -> bool {
+    let hide = f32::from(view.config.hide_secs);
+    let elapsed = match view.phase {
+        Phase::Hiding { .. } => hide - view.seconds_left,
+        Phase::Seeking { .. } => hide + f32::from(view.config.seek_secs) - view.seconds_left,
+        Phase::Lobby | Phase::Starting { .. } | Phase::Results { .. } => return false,
+    };
+    elapsed < HINT_SECS
 }
 
 /// A hider costume's name and what it is good at, for the HUD.
@@ -180,11 +190,8 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
         Some(m) if m.status == Status::Frozen => {
             "Frozen under the tree · a friend can thaw you".to_owned()
         }
-        Some(m) if m.role == Role::Seeker => "Santa · catch the runners".to_owned(),
-        Some(m) => {
-            let (name, talent) = character(m.costume);
-            format!("{name} · {talent} · gifts & rescues")
-        }
+        Some(m) if m.role == Role::Seeker => "Santa".to_owned(),
+        Some(m) => character(m.costume).0.to_owned(),
         None => "Spectating".to_owned(),
     };
     let wings = view
@@ -226,6 +233,7 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
         role,
         seeker: view.me.is_some_and(|m| m.role == Role::Seeker),
         brief: brief(view),
+        hint: hint(view),
         phase,
         seconds: view.seconds_left.ceil() as u32,
         hiders_left: (!view.blind()).then_some(view.hiders_left),
@@ -293,8 +301,9 @@ pub fn skill_note(config: LobbyConfig) -> String {
     };
     let n = santas(config.players, config.difficulty);
     let s = if n == 1 { "" } else { "s" };
+    let share = (fastest_share(config.difficulty) * 100.0).round();
     format!(
-        "{bots} · {n} Santa{s}, 1 per {} players",
+        "{bots} · {n} Santa{s}, 1 per {} players · runners up to {share}% of Santa's speed",
         players_per_santa(config.difficulty)
     )
 }
@@ -625,15 +634,15 @@ mod tests {
         };
         assert_eq!(
             skill_note(c(10, Difficulty::Easy)),
-            "Bots play gently · 3 Santas, 1 per 3 players"
+            "Bots play gently · 3 Santas, 1 per 3 players · runners up to 95% of Santa's speed"
         );
         assert_eq!(
             skill_note(c(4, Difficulty::Medium)),
-            "Bots play smart · 1 Santa, 1 per 4 players"
+            "Bots play smart · 1 Santa, 1 per 4 players · runners up to 85% of Santa's speed"
         );
         assert_eq!(
             skill_note(c(10, Difficulty::Hard)),
-            "Bots play their best · 2 Santas, 1 per 5 players"
+            "Bots play their best · 2 Santas, 1 per 5 players · runners up to 75% of Santa's speed"
         );
     }
 
@@ -801,7 +810,7 @@ mod tests {
                 h.hiders_left,
                 h.blind
             ),
-            ("Santa · catch the runners", true, "Hide!", 3, None, true)
+            ("Santa", true, "Hide!", 3, None, true)
         );
         let h = hud(
             &view(&roster, SEEKING, None, Vec::new()),
@@ -864,7 +873,7 @@ mod tests {
         );
         assert_eq!(
             (h.role.as_str(), h.wings, h.seeker),
-            ("Angel · flies · gifts & rescues", true, false)
+            ("Angel", true, false)
         );
         me.costume = game::Costume::Snowman;
         let h = hud(
@@ -873,7 +882,7 @@ mod tests {
         );
         assert_eq!(
             (h.role.as_str(), h.wings),
-            ("Snowman · runs fast, jumps low · gifts & rescues", false)
+            ("Snowman", false)
         );
         me.role = Role::Seeker;
         me.costume = game::Costume::Angel;
@@ -891,41 +900,53 @@ mod tests {
         let santa = avatar(1, Role::Seeker, Status::Active);
         let b = brief(&view(&roster, hiding, Some(santa), Vec::new())).expect("a brief");
         assert_eq!(b.title, "You are Santa 🎅");
-        assert!(b.lines.iter().any(|l| l.contains("Catch the runners")));
-        assert!(b.lines.iter().any(|l| l == "+3 for every catch"));
+        assert_eq!(
+            b.lines,
+            [
+                "Freeze every runner: fly into them · +3 a catch",
+                "🏃 Runners carry gifts home and rescue frozen friends",
+            ]
+        );
 
         let mut me = avatar(1, Role::Hider, Status::Active);
         me.costume = game::Costume::Snowman;
         let b = brief(&view(&roster, hiding, Some(me), Vec::new())).expect("a brief");
-        assert_eq!(b.title, "You are the Snowman · a runner");
+        assert_eq!(b.title, "You are the Snowman · a runner (runs fast, jumps low)");
         assert_eq!(
             b.lines,
             [
-                "Grab glowing gifts 🎁 and carry them to a Gingerbread House · +3 each",
-                "Rescue friends frozen on the tree ❄ · +2 each",
-                "Keep away from Santa!",
-                "Your knack: runs fast, jumps low",
+                "🎁 Carry glowing gifts to a Gingerbread House · +3 each",
+                "❄ Rescue friends frozen on the tree · +2 each",
+                "🏃 Keep away from Santa!",
+                "🎅 Santa: fly into runners to freeze them · +3 a catch",
             ]
         );
         assert_eq!(brief(&view(&roster, hiding, None, Vec::new())), None);
     }
 
     #[test]
-    fn the_brief_stays_up_for_the_first_seconds_of_the_seek_only() {
+    fn the_goals_stay_up_all_round_and_the_hint_only_its_first_seconds() {
         let roster = [];
         let me = avatar(1, Role::Hider, Status::Active);
-        let at = |seconds_left| {
+        let config = LobbyConfig {
+            hide_secs: 30,
+            ..LobbyConfig::default()
+        };
+        let at = |phase, seconds_left| {
             let v = ViewState {
                 seconds_left,
-                ..view(&roster, SEEKING, Some(me), Vec::new())
+                config,
+                ..view(&roster, phase, Some(me), Vec::new())
             };
-            brief(&v).is_some()
+            (brief(&v).is_some(), hint(&v))
         };
-        let seek = f32::from(LobbyConfig::default().seek_secs);
-        assert!(at(seek), "the seek begins");
-        assert!(at(seek - BRIEF_SECS + 0.1));
-        assert!(!at(seek - BRIEF_SECS), "gone after BRIEF_SECS");
-        assert!(!at(10.0));
+        let (hide, seek) = (f32::from(config.hide_secs), f32::from(config.seek_secs));
+        let hiding = Phase::Hiding { until: Tick(9) };
+        assert_eq!(at(hiding, hide), (true, true), "the round begins");
+        assert_eq!(at(hiding, hide - HINT_SECS + 0.1), (true, true));
+        assert_eq!(at(hiding, hide - HINT_SECS), (true, false), "hint gone");
+        assert_eq!(at(SEEKING, seek), (true, false));
+        assert_eq!(at(SEEKING, 1.0), (true, false), "goals late in the seek");
         let results = view(
             &roster,
             Phase::Results { until: Tick(9) },
@@ -935,6 +956,7 @@ mod tests {
         assert_eq!(brief(&results), None);
         let lobby = view(&roster, Phase::Lobby, Some(me), Vec::new());
         assert_eq!(hud(&lobby, Camera::Follow).brief, None);
+        assert!(!hud(&lobby, Camera::Follow).hint);
     }
 
     #[test]

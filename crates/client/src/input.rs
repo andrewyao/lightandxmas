@@ -8,8 +8,11 @@
 //! An angel walks like any hider, holding Space to fly up and C or Shift
 //! to swoop down; let go of both and it glides.
 //!
-//! The touch pads (`touch`) push by how far the thumb is from their middle:
-//! they walk slower, turn gentler, and hold Santa level in between.
+//! On a touch screen (`touch`), Santa climbs or dives on one stick and turns
+//! on another. A hider walks on a round stick: it runs the way the stick
+//! points, turning toward that side, or backs up when pulled straight back.
+//! An angel climbs or dives on a second stick, as Santa does. Every stick
+//! pushes by how far the thumb is from its middle.
 //!
 //! `mv.x` is forward and `mv.y` strafe-right, as `game::Input` reads them.
 
@@ -27,6 +30,9 @@ const MAX_CATCH_UP: u32 = 4;
 const TURN_PER_PX: f32 = 0.004;
 /// Radians per second A/D or Left/Right turn.
 const KEY_TURN_RATE: f32 = 2.6;
+/// The walk stick pulled within this many radians of straight back backs
+/// up rather than turning round.
+const BACK_CONE: f32 = PI / 6.0;
 /// Longer frame gaps (a backgrounded tab) turn no further than this.
 const MAX_SPIN_MS: f64 = 100.0;
 
@@ -76,10 +82,12 @@ pub struct Controls {
     /// Flying an angel: see the module docs.
     wings: bool,
     dive_held: bool,
-    /// The left touch pad's push, 1 forward or up, while a thumb is on it.
+    /// The climb stick's push, 1 up, while a thumb is on it.
     lift: Option<f32>,
-    /// The right touch pad's push, 1 turning right.
+    /// Santa's turn stick's push, 1 turning right.
     steer: Option<f32>,
+    /// The walk stick's push, `.x` ahead and `.y` right, from `Stick::tilt`.
+    walk: Option<Vec2>,
 }
 
 impl Controls {
@@ -116,10 +124,33 @@ impl Controls {
         }
     }
 
+    /// A thumb on the walk stick pushes it `tilt`, from `Stick::tilt`, or
+    /// lifted off (`None`).
+    pub fn walk_stick(&mut self, tilt: Option<Vec2>) {
+        self.walk = tilt;
+    }
+
+    /// How hard the walk stick runs and turns right, from -1 to 1:
+    /// ahead by how far it is pushed, back when pulled straight back, and
+    /// turning by how far round from ahead it points.
+    fn walking(&self) -> Option<(f32, f32)> {
+        let w = self.walk.filter(|_| !self.santa)?;
+        let push = w.length();
+        if push == 0.0 {
+            return Some((0.0, 0.0));
+        }
+        let angle = w.y.atan2(w.x);
+        if angle.abs() > PI - BACK_CONE {
+            return Some((-push, 0.0));
+        }
+        Some((push, (angle / (PI / 2.0)).clamp(-1.0, 1.0)))
+    }
+
     /// Lets go of every key and pad, for when the window loses focus
     /// mid-press.
     pub fn release_keys(&mut self) {
         self.held = [false; 4];
+        self.walk = None;
         self.lift = None;
         self.steer = None;
         self.jump_held = false;
@@ -146,14 +177,15 @@ impl Controls {
     }
 
     /// How Santa's sleigh or an angel climbs this tick, as
-    /// `game::Input::climb`. Santa: S or Down dives, a thumb on the left pad
-    /// holds its push, and otherwise the sleigh glides. An angel: the dive
-    /// key drops, and otherwise it glides, or climbs on jump.
+    /// `game::Input::climb`. Santa: S or Down dives, a thumb on the climb
+    /// stick holds its push, and otherwise the sleigh glides. An angel: the
+    /// dive key drops, the climb stick holds its push, and otherwise it
+    /// glides, or climbs on jump.
     pub fn climb(&self) -> Option<f32> {
         if self.script.is_some() {
             None
         } else if self.wings && !self.santa {
-            self.dive_held.then_some(-1.0)
+            if self.dive_held { Some(-1.0) } else { self.lift }
         } else if !self.santa {
             None
         } else if self.held[Dir::Back as usize] {
@@ -174,9 +206,11 @@ impl Controls {
         if self.script.is_some() {
             return;
         }
-        let right = self
-            .steer
-            .unwrap_or_else(|| self.axis(Dir::Right, Dir::Left));
+        let right = match (self.walking(), self.steer) {
+            (Some((_, turn)), _) => turn,
+            (None, Some(steer)) => steer,
+            (None, None) => self.axis(Dir::Right, Dir::Left),
+        };
         if right != 0.0 {
             self.set_yaw(self.yaw - right * KEY_TURN_RATE * (dt_ms / 1000.0) as f32);
         }
@@ -225,9 +259,10 @@ impl Controls {
         }
         let ahead = if self.santa {
             1.0
+        } else if let Some((ahead, _)) = self.walking() {
+            ahead
         } else {
-            self.lift
-                .unwrap_or_else(|| self.axis(Dir::Forward, Dir::Back))
+            self.axis(Dir::Forward, Dir::Back)
         };
         (Vec2::new(ahead, 0.0), self.yaw)
     }
@@ -259,6 +294,8 @@ impl Ticker {
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::FRAC_1_SQRT_2;
+
     use game::geom::{facing, right};
 
     use super::*;
@@ -312,11 +349,11 @@ mod tests {
     }
 
     #[test]
-    fn the_left_pad_walks_a_hider_in_proportion_and_holds_santa_level() {
+    fn the_climb_stick_holds_santa_level_and_never_walks_a_hider() {
         let mut c = Controls::default();
         c.stick(Rocker::Vertical, Some(0.4));
-        assert_eq!(c.intent().0, Vec2::new(0.4, 0.0), "a slow walk");
-        assert_eq!(c.climb(), None, "a hider does not climb");
+        assert_eq!(c.intent().0, Vec2::ZERO, "a walker does not walk on it");
+        assert_eq!(c.climb(), None, "nor climb");
         c.set_santa(true);
         assert_eq!(c.intent().0, Vec2::new(1.0, 0.0), "Santa still flies on");
         assert_eq!(c.climb(), Some(0.4), "a gentle climb");
@@ -328,6 +365,62 @@ mod tests {
         c.stick(Rocker::Vertical, Some(-0.5));
         c.release_keys();
         assert_eq!(c.climb(), None, "focus lost lets go of the pad");
+    }
+
+    #[test]
+    fn an_angel_climbs_and_dives_on_the_climb_stick() {
+        let mut c = Controls::default();
+        c.set_wings(true);
+        c.stick(Rocker::Vertical, Some(0.6));
+        assert_eq!(c.climb(), Some(0.6), "rises");
+        assert_eq!(c.intent().0, Vec2::ZERO, "without walking");
+        c.stick(Rocker::Vertical, Some(-1.0));
+        assert_eq!(c.climb(), Some(-1.0), "dives");
+        c.stick(Rocker::Vertical, None);
+        assert_eq!(c.climb(), None, "let go, it glides");
+    }
+
+    /// Where a hider faces and how hard it runs after half a second on the
+    /// walk stick pushed `tilt`.
+    fn walked(tilt: Vec2) -> (f32, f32) {
+        let mut c = Controls::default();
+        c.spin(0.0);
+        c.walk_stick(Some(tilt));
+        for i in 1..=10 {
+            c.spin(f64::from(i) * 50.0);
+        }
+        let (mv, yaw) = c.intent();
+        assert_eq!(mv.y, 0.0, "never strafes");
+        (mv.x, yaw)
+    }
+
+    #[test]
+    fn the_walk_stick_runs_the_way_it_points_turning_toward_that_side() {
+        assert_eq!(walked(Vec2::new(1.0, 0.0)), (1.0, 0.0), "straight ahead");
+        assert_eq!(walked(Vec2::new(0.4, 0.0)), (0.4, 0.0), "a slow walk");
+        let (run, yaw) = walked(Vec2::new(0.0, 1.0));
+        assert!((run - 1.0).abs() < 1e-6, "runs while turning");
+        assert!(
+            (yaw + KEY_TURN_RATE * 0.5).abs() < 1e-4,
+            "turns right at full rate: {yaw}"
+        );
+        let (_, half) = walked(Vec2::new(FRAC_1_SQRT_2, -FRAC_1_SQRT_2));
+        assert!((half - KEY_TURN_RATE * 0.25).abs() < 1e-3, "half left: {half}");
+        assert_eq!(walked(Vec2::new(-1.0, 0.0)), (-1.0, 0.0), "backs up");
+        let (back, yaw) = walked(Vec2::new(-0.9, 0.3));
+        assert!(back < 0.0 && yaw == 0.0, "near straight back still backs up");
+        assert_eq!(walked(Vec2::ZERO), (0.0, 0.0), "the middle stands");
+    }
+
+    #[test]
+    fn santa_ignores_the_walk_stick_and_letting_go_stops_a_hider() {
+        let mut c = Controls::default();
+        c.walk_stick(Some(Vec2::new(-1.0, 0.0)));
+        c.set_santa(true);
+        assert_eq!(c.intent().0, Vec2::new(1.0, 0.0));
+        c.set_santa(false);
+        c.release_keys();
+        assert_eq!(c.intent().0, Vec2::ZERO);
     }
 
     #[test]

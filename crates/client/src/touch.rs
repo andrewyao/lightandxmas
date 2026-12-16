@@ -1,8 +1,8 @@
-//! The two joysticks a touch screen plays with. Each slides along one axis:
-//! how far the thumb sits from the middle says how hard it pushes. The left
-//! one walks a hider forward or back, or climbs or dives Santa's sleigh,
-//! and its middle holds Santa level. The right one turns, faster toward
-//! either edge.
+//! The joysticks a touch screen plays with. A `Rocker` slides along one
+//! axis: Santa's climbs or dives his sleigh, its middle holding him level,
+//! and an angel's does the same for its wings; Santa's other one turns. A
+//! `Stick` walks a hider any way it points. Either pushes by how far the
+//! thumb sits from the middle.
 
 /// Thumbs this close to the middle, as a fraction of the way to the edge,
 /// push nothing, so the pad has a place to rest.
@@ -42,6 +42,45 @@ impl Rocker {
             Rocker::Horizontal => (x - left - width / 2.0) / (width / 2.0),
         };
         if off.is_finite() { off } else { 0.0 }
+    }
+}
+
+/// The round joystick a hider walks with: it pushes the way the thumb
+/// sits from its middle, harder farther out, in any direction.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Stick;
+
+impl Stick {
+    /// How a finger at `(x, y)` pushes a pad whose box is `left`, `top`,
+    /// `width`, `height`, in CSS pixels: `.x` up, `.y` right, no longer
+    /// than 1, and nothing near the middle. A finger slid off the pad
+    /// pushes all the way toward it.
+    pub fn tilt(x: f64, y: f64, pad: [f64; 4]) -> game::Vec2 {
+        let (up, right) = Stick::offset(x, y, pad);
+        let r = up.hypot(right);
+        if r <= DEAD {
+            return game::Vec2::ZERO;
+        }
+        let push = ((r - DEAD) / (FULL - DEAD)).min(1.0);
+        game::Vec2::new((up / r * push) as f32, (right / r * push) as f32)
+    }
+
+    /// Where the knob sits under a finger at `(x, y)`: `(right, up)`, each
+    /// from -1 to 1, held on the rim when the finger slides off.
+    pub fn knob(x: f64, y: f64, pad: [f64; 4]) -> (f32, f32) {
+        let (up, right) = Stick::offset(x, y, pad);
+        let r = up.hypot(right).max(1.0);
+        ((right / r) as f32, (up / r) as f32)
+    }
+
+    fn offset(x: f64, y: f64, [left, top, width, height]: [f64; 4]) -> (f64, f64) {
+        let up = (top + height / 2.0 - y) / (height / 2.0);
+        let right = (x - left - width / 2.0) / (width / 2.0);
+        if up.is_finite() && right.is_finite() {
+            (up, right)
+        } else {
+            (0.0, 0.0)
+        }
     }
 }
 
@@ -95,5 +134,32 @@ mod tests {
         let flat = [20.0, 600.0, 0.0, 0.0];
         assert_eq!(Rocker::Vertical.tilt(20.0, 600.0, flat), 0.0);
         assert_eq!(Rocker::Horizontal.tilt(30.0, 600.0, flat), 0.0);
+        assert_eq!(Stick::tilt(30.0, 600.0, flat), game::Vec2::ZERO);
+        assert_eq!(Stick::knob(30.0, 600.0, flat), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_stick_pushes_whichever_way_the_thumb_sits_and_rests_in_the_middle() {
+        // PAD's middle is (90, 670) and its radius 70.
+        let near = |a: game::Vec2, b: game::Vec2| (a - b).length() < 1e-5;
+        assert_eq!(Stick::tilt(90.0, 670.0, PAD), game::Vec2::ZERO, "rest");
+        assert_eq!(Stick::tilt(95.0, 665.0, PAD), game::Vec2::ZERO, "dead");
+        assert!(near(Stick::tilt(90.0, 605.0, PAD), game::Vec2::new(1.0, 0.0)), "up");
+        assert!(near(Stick::tilt(155.0, 670.0, PAD), game::Vec2::new(0.0, 1.0)), "right");
+        assert!(near(Stick::tilt(90.0, 900.0, PAD), game::Vec2::new(-1.0, 0.0)), "off below");
+        let diag = Stick::tilt(140.0, 620.0, PAD);
+        assert!((diag.x - diag.y).abs() < 1e-5 && diag.x > 0.5, "{diag:?}");
+        assert!(diag.length() <= 1.0 + 1e-5, "never past full: {diag:?}");
+        let gentle = Stick::tilt(90.0, 640.0, PAD).x;
+        assert!(0.2 < gentle && gentle < 0.6, "between: {gentle}");
+    }
+
+    #[test]
+    fn the_sticks_knob_follows_the_thumb_and_stops_at_the_rim() {
+        assert_eq!(Stick::knob(90.0, 670.0, PAD), (0.0, 0.0));
+        let (dx, dy) = Stick::knob(125.0, 670.0, PAD);
+        assert!((dx - 0.5).abs() < 1e-5 && dy == 0.0);
+        let (dx, dy) = Stick::knob(90.0 + 700.0, 670.0 - 700.0, PAD);
+        assert!((dx.hypot(dy) - 1.0).abs() < 1e-5, "on the rim: {dx} {dy}");
     }
 }

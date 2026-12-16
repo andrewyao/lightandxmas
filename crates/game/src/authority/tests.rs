@@ -366,7 +366,7 @@ fn the_room_takes_an_ease_in_range_and_runs_the_round_it_draws() {
     let tuning = round(&mut net).tuning;
     assert_eq!(
         tuning,
-        Tuning::at([0; rules::KNOBS], santas),
+        Tuning::at([0; rules::KNOBS], santas, tilted.difficulty),
         "the round runs it"
     );
     assert_eq!(

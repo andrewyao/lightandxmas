@@ -15,8 +15,25 @@ pub const DT: f32 = 1.0 / TICK_HZ as f32;
 
 /// Santa's speed, the same whatever the lobby's ease.
 pub const SEEKER_SPEED: f32 = 5.6;
-/// A plain hider's speed at even ease. Rules read `Tuning::hider_speed`.
+/// A reference walking pace, for tests of movement and animation. Rounds
+/// read `Tuning::hider_speed`, set by `hider_speed`.
 pub const HIDER_SPEED: f32 = 4.0;
+
+/// How fast the fastest hider build runs, as a share of Santa's speed, at
+/// each difficulty. Below 1 always, so nobody outruns Santa.
+pub fn fastest_share(difficulty: Difficulty) -> f32 {
+    match difficulty {
+        Difficulty::Easy => 0.95,
+        Difficulty::Medium => 0.85,
+        Difficulty::Hard => 0.75,
+    }
+}
+
+/// A plain hider's speed at `difficulty`: the fastest build
+/// (`SPEEDY_SPEED`) runs at `fastest_share` of Santa's.
+pub fn hider_speed(difficulty: Difficulty) -> f32 {
+    SEEKER_SPEED * fastest_share(difficulty) / SPEEDY_SPEED
+}
 
 /// Horizontal centre-to-centre distance, strictly less than, Santa catches
 /// at with ease 50. Rules read `Tuning::catch_dist`.
@@ -73,11 +90,13 @@ pub const MAX_EASE: u8 = 100;
 pub const EASE_JITTER: u8 = 8;
 
 /// One number the lobby's ease tilts. Each runs from its Santa end, at
-/// ease 0, to its hiders' end, at `MAX_EASE`. Santa's speed never moves.
+/// ease 0, to its hiders' end, at `MAX_EASE`. Santa's speed never moves,
+/// and the difficulty, not the ease, sets the hiders'.
 /// WIRE STABILITY: append-only, and `KNOBS` grows with it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Knob {
-    /// Every hider's running speed.
+    /// Retired: hider speed now comes from the difficulty
+    /// (`hider_speed`). Kept so later knobs keep their place on the wire.
     HiderSpeed,
     /// How high every hider jumps, and how fast an angel climbs.
     HiderJump,
@@ -178,12 +197,13 @@ pub struct Tuning {
 }
 
 impl Tuning {
-    /// Every knob at its own ease, by `Knob` order.
-    pub fn at(eases: [u8; KNOBS], santas: u8) -> Tuning {
+    /// Every knob at its own ease, by `Knob` order, with hiders running at
+    /// `difficulty`'s speed.
+    pub fn at(eases: [u8; KNOBS], santas: u8, difficulty: Difficulty) -> Tuning {
         let v = |k: Knob| k.at(eases[k as usize], santas);
         Tuning {
             seeker_speed: SEEKER_SPEED,
-            hider_speed: v(Knob::HiderSpeed),
+            hider_speed: hider_speed(difficulty),
             jump: v(Knob::HiderJump),
             carry: v(Knob::GiftWeight),
             catch_dist: v(Knob::Reach),
@@ -194,10 +214,11 @@ impl Tuning {
         }
     }
 
-    /// A round's numbers: every knob near `ease`.
-    pub fn draw(ease: u8, santas: u8, rng: &mut Rng) -> Tuning {
+    /// A round's numbers: every knob near `ease`, hiders at `difficulty`'s
+    /// speed.
+    pub fn draw(ease: u8, santas: u8, difficulty: Difficulty, rng: &mut Rng) -> Tuning {
         let eases = Knob::ALL.map(|_| jittered(ease, rng));
-        Tuning::at(eases, santas)
+        Tuning::at(eases, santas, difficulty)
     }
 
     /// How Santa's sleigh climbs, glides, and dives, and how high it goes.
@@ -219,9 +240,9 @@ impl Tuning {
 }
 
 impl Default for Tuning {
-    /// Every knob at even ease, with one Santa.
+    /// Every knob at even ease, with one Santa, at the default difficulty.
     fn default() -> Tuning {
-        Tuning::at([MAX_EASE / 2; KNOBS], 1)
+        Tuning::at([MAX_EASE / 2; KNOBS], 1, Difficulty::default())
     }
 }
 
@@ -232,9 +253,10 @@ pub fn secs(s: u32) -> u32 {
 /// What each build does to the hider speed, and how high it jumps.
 /// Retune the characters here.
 pub const SPEEDY_SPEED: f32 = 1.3;
-pub const SPEEDY_JUMP: f32 = 0.55;
+pub const SPEEDY_JUMP: f32 = 1.1;
 pub const BOUNCY_SPEED: f32 = 0.8;
-pub const BOUNCY_JUMP: f32 = 1.9;
+pub const BOUNCY_JUMP: f32 = 3.8;
+pub const PLAIN_JUMP: f32 = 2.0 * JUMP_APEX;
 /// An angel rises, glides, and dives at this share of Santa's speeds.
 pub const WINGED_LIFT: f32 = 0.6;
 
@@ -242,7 +264,7 @@ pub const WINGED_LIFT: f32 = 0.6;
 /// `jump` times their build's height.
 pub fn stride(costume: Costume, speed: f32, jump: f32) -> Stride {
     match costume.build() {
-        Build::Plain => Stride::hop(speed, JUMP_APEX * jump),
+        Build::Plain => Stride::hop(speed, PLAIN_JUMP * jump),
         Build::Speedy => Stride::hop(speed * SPEEDY_SPEED, SPEEDY_JUMP * jump),
         Build::Bouncy => Stride::hop(speed * BOUNCY_SPEED, BOUNCY_JUMP * jump),
         Build::Winged => Stride::wings(speed, Flight::SLEIGH.scaled(WINGED_LIFT * jump)),
@@ -384,7 +406,7 @@ mod tests {
         let t = Tuning::default();
         let (hider, seeker) = (Role::Hider, Role::Seeker);
         let (active, frozen) = (Status::Active, Status::Frozen);
-        let walk = Some(Stride::walk(HIDER_SPEED));
+        let walk = Some(Stride::hop(t.hider_speed, PLAIN_JUMP));
         assert_eq!(mobility(seek, &plain(hider, active), t, false), walk);
         assert_eq!(mobility(seek, &plain(hider, frozen), t, false), None);
         assert_eq!(
@@ -439,17 +461,12 @@ mod tests {
         let (speedy, speedy_jump) = run_and_jump(Costume::Snowman, 20);
         let (plain, plain_jump) = run_and_jump(Costume::Gingerbread, 20);
         let (bouncy, bouncy_jump) = run_and_jump(Costume::MarchingBand, 20);
-        assert!((plain - HIDER_SPEED).abs() < 1e-3, "{plain}");
-        assert!(
-            (speedy - HIDER_SPEED * SPEEDY_SPEED).abs() < 1e-3,
-            "{speedy}"
-        );
-        assert!(
-            (bouncy - HIDER_SPEED * BOUNCY_SPEED).abs() < 1e-3,
-            "{bouncy}"
-        );
+        let pace = Tuning::default().hider_speed;
+        assert!((plain - pace).abs() < 1e-3, "{plain}");
+        assert!((speedy - pace * SPEEDY_SPEED).abs() < 1e-3, "{speedy}");
+        assert!((bouncy - pace * BOUNCY_SPEED).abs() < 1e-3, "{bouncy}");
         assert!((speedy_jump - SPEEDY_JUMP).abs() < 0.05, "{speedy_jump}");
-        assert!((plain_jump - JUMP_APEX).abs() < 0.05, "{plain_jump}");
+        assert!((plain_jump - PLAIN_JUMP).abs() < 0.05, "{plain_jump}");
         assert!((bouncy_jump - BOUNCY_JUMP).abs() < 0.05, "{bouncy_jump}");
         for c in [Costume::Elf, Costume::PolarBear] {
             assert_eq!(run_and_jump(c, 20), (speedy, speedy_jump), "{c:?}");
@@ -460,7 +477,7 @@ mod tests {
     #[test]
     fn an_angel_runs_at_the_plain_speed_and_flies_slower_up_than_santa() {
         let (ran, _) = run_and_jump(Costume::Angel, 20);
-        assert!((ran - HIDER_SPEED).abs() < 1e-3, "{ran}");
+        assert!((ran - Tuning::default().hider_speed).abs() < 1e-3, "{ran}");
         let world = World::open();
         let seek = Phase::Seeking { until: Tick(999) };
         let t = Tuning::default();
@@ -501,14 +518,13 @@ mod tests {
     #[test]
     fn every_knob_sits_at_its_santa_end_at_zero_ease_and_its_hiders_end_at_full() {
         let santas = 3;
-        let zero = Tuning::at([0; KNOBS], santas);
-        let full = Tuning::at([MAX_EASE; KNOBS], santas);
+        let zero = Tuning::at([0; KNOBS], santas, Difficulty::Medium);
+        let full = Tuning::at([MAX_EASE; KNOBS], santas, Difficulty::Medium);
         for (t, end) in [(zero, 0), (full, 1)] {
             let pick = |k: Knob| {
                 let (lo, hi) = k.ends(santas);
                 if end == 0 { lo } else { hi }
             };
-            assert_eq!(t.hider_speed, pick(Knob::HiderSpeed));
             assert_eq!(t.jump, pick(Knob::HiderJump));
             assert_eq!(t.carry, pick(Knob::GiftWeight));
             assert_eq!(f32::from(t.unwrap_secs), pick(Knob::Unwrap));
@@ -519,7 +535,7 @@ mod tests {
             assert_eq!(t.seeker_speed, SEEKER_SPEED, "Santa's speed never moves");
         }
         assert_eq!((zero.houses, full.houses), (1, santas + 1));
-        assert!(zero.hider_speed < full.hider_speed && zero.jump < full.jump);
+        assert!(zero.jump < full.jump);
         assert!(zero.carry < full.carry && zero.unwrap_secs > full.unwrap_secs);
         assert!(zero.catch_dist > full.catch_dist);
         assert!(zero.thaw_secs > full.thaw_secs);
@@ -531,10 +547,10 @@ mod tests {
         for seed in 0..50 {
             let mut rng = Rng::new(seed);
             for ease in [0, MAX_EASE] {
-                let drawn = Tuning::draw(ease, 2, &mut rng);
+                let drawn = Tuning::draw(ease, 2, Difficulty::Hard, &mut rng);
                 assert_eq!(
                     drawn,
-                    Tuning::at([ease; KNOBS], 2),
+                    Tuning::at([ease; KNOBS], 2, Difficulty::Hard),
                     "seed {seed} ease {ease}"
                 );
             }
@@ -553,7 +569,7 @@ mod tests {
     #[test]
     fn a_carrier_runs_at_the_gift_weights_share_and_santa_never_slows() {
         let seek = Phase::Seeking { until: Tick(9) };
-        let t = Tuning::at([0; KNOBS], 1);
+        let t = Tuning::at([0; KNOBS], 1, Difficulty::Medium);
         let hider = plain(Role::Hider, Status::Active);
         let speed = |carrying| mobility(seek, &hider, t, carrying).map(|s| s.speed);
         assert_eq!(speed(true), Some(t.hider_speed * t.carry));
@@ -561,7 +577,7 @@ mod tests {
         assert!(t.carry < 1.0);
         let santa = plain(Role::Seeker, Status::Active);
         for e in [0, 50, MAX_EASE] {
-            let t = Tuning::at([e; KNOBS], 1);
+            let t = Tuning::at([e; KNOBS], 1, Difficulty::Medium);
             let sleigh = mobility(seek, &santa, t, false).expect("Santa flies");
             assert_eq!(sleigh.speed, SEEKER_SPEED);
             assert_eq!(sleigh.flight.map(|f| f.top), Some(t.sleigh_top));
@@ -569,20 +585,49 @@ mod tests {
     }
 
     #[test]
-    fn the_jump_knob_scales_every_builds_jump() {
-        let t = Tuning::at([MAX_EASE; KNOBS], 1);
+    fn the_jump_knob_scales_every_builds_jump_twice_the_old_heights() {
+        let t = Tuning::at([MAX_EASE; KNOBS], 1, Difficulty::Medium);
         let jump = |c| stride(c, 1.0, t.jump).jump_apex;
-        assert_eq!(jump(Costume::Gingerbread), JUMP_APEX * t.jump);
+        assert_eq!(jump(Costume::Gingerbread), PLAIN_JUMP * t.jump);
+        assert_eq!(
+            (PLAIN_JUMP, SPEEDY_JUMP, BOUNCY_JUMP),
+            (2.0 * JUMP_APEX, 2.0 * 0.55, 2.0 * 1.9),
+            "every build jumps twice as high as before"
+        );
         assert_eq!(jump(Costume::MarchingBand), BOUNCY_JUMP * t.jump);
         assert_eq!(jump(Costume::Snowman), SPEEDY_JUMP * t.jump);
     }
 
     #[test]
-    fn even_ease_keeps_the_plain_hider_speed_and_middle_reach() {
+    fn even_ease_keeps_the_medium_hider_speed_and_middle_reach() {
         let even = Tuning::default();
-        assert_eq!(even.hider_speed, HIDER_SPEED);
+        assert_eq!(even.hider_speed, hider_speed(Difficulty::Medium));
         assert_eq!(even.jump, 1.0);
         assert!((even.catch_dist - CATCH_DIST).abs() < 1e-6);
+    }
+
+    #[test]
+    fn no_hider_ever_outruns_santa_at_any_difficulty_or_ease() {
+        for d in Difficulty::ALL {
+            for ease in [0, 50, MAX_EASE] {
+                let t = Tuning::at([ease; KNOBS], 1, d);
+                for c in Costume::WARDROBE {
+                    for carrying in [false, true] {
+                        let s = stride(c, t.speed(Role::Hider, carrying), t.jump).speed;
+                        assert!(s < SEEKER_SPEED, "{d:?} {ease} {c:?}: {s}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn harder_difficulty_slows_the_hiders() {
+        let speed = |d| Tuning::at([50; KNOBS], 1, d).hider_speed;
+        assert!(speed(Difficulty::Easy) > speed(Difficulty::Medium));
+        assert!(speed(Difficulty::Medium) > speed(Difficulty::Hard));
+        let ease = |e| Tuning::at([e; KNOBS], 1, Difficulty::Medium).hider_speed;
+        assert_eq!(ease(0), ease(MAX_EASE), "the ease no longer sets speed");
     }
 
     #[test]

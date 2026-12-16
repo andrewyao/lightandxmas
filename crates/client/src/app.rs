@@ -5,7 +5,7 @@ use std::time::Duration;
 use client::input::{Controls, Dir};
 use client::minimap;
 use client::rooms;
-use client::touch::Rocker;
+use client::touch::{Rocker, Stick};
 use client::ui::{self, Brief, Camera, Cover, Screen};
 use game::rooms::Listing;
 use game::rules::MAX_EASE;
@@ -145,17 +145,31 @@ fn on_touch(sv: Sv, e: &PointerEvent) {
     }
 }
 
-/// The finger holding a stick, how hard it pushes (`Rocker::tilt`), and
-/// where its knob sits (`Rocker::knob`).
-type Held = RwSignal<Option<(i32, f32, f32)>>;
+/// A touch pad: a one-axis `Rocker`, or the round walk `Stick`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Pad {
+    Rocker(Rocker),
+    Walk,
+}
+
+/// A finger on a pad: which finger, how hard it pushes, from 0 to 1, and
+/// where the knob sits, `(right, up)` from -1 to 1.
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct Thumb {
+    finger: i32,
+    push: f32,
+    knob: (f32, f32),
+}
+
+type Held = RwSignal<Option<Thumb>>;
 
 /// A finger on a pad went down, slid, or lifted: pushes the pad by where it
 /// is, or lets go. A second finger on the same pad is ignored.
-fn on_pad(sv: Sv, rocker: Rocker, held: Held, e: &PointerEvent, finger: Finger) {
+fn on_pad(sv: Sv, kind: Pad, held: Held, e: &PointerEvent, finger: Finger) {
     e.prevent_default();
     let id = e.pointer_id();
     let before = held.get_untracked();
-    if before.is_some_and(|(f, _, _)| f != id)
+    if before.is_some_and(|t| t.finger != id)
         || (before.is_none() && !matches!(finger, Finger::Down))
     {
         return;
@@ -169,23 +183,37 @@ fn on_pad(sv: Sv, rocker: Rocker, held: Held, e: &PointerEvent, finger: Finger) 
     if matches!(finger, Finger::Down) {
         let _ = el.set_pointer_capture(id);
     }
-    let after = match finger {
-        Finger::Up => None,
-        Finger::Down | Finger::Move => {
-            let r = el.get_bounding_client_rect();
-            let (x, y) = (f64::from(e.client_x()), f64::from(e.client_y()));
-            let pad = [r.left(), r.top(), r.width(), r.height()];
-            Some((id, rocker.tilt(x, y, pad), rocker.knob(x, y, pad)))
-        }
-    };
-    if after == before {
-        return;
-    }
-    held.set(after);
+    let r = el.get_bounding_client_rect();
+    let (x, y) = (f64::from(e.client_x()), f64::from(e.client_y()));
+    let pad = [r.left(), r.top(), r.width(), r.height()];
+    let down = !matches!(finger, Finger::Up);
     sv.with_value(|sh| {
         let mut p = sh.borrow_mut();
         p.touched = true;
-        p.controls.stick(rocker, after.map(|(_, tilt, _)| tilt));
+        let after = match kind {
+            Pad::Rocker(rocker) => {
+                let tilt = down.then(|| rocker.tilt(x, y, pad));
+                p.controls.stick(rocker, tilt);
+                tilt.map(|t| {
+                    let k = rocker.knob(x, y, pad);
+                    let knob = match rocker {
+                        Rocker::Vertical => (0.0, k),
+                        Rocker::Horizontal => (k, 0.0),
+                    };
+                    (t.abs(), knob)
+                })
+            }
+            Pad::Walk => {
+                let tilt = down.then(|| Stick::tilt(x, y, pad));
+                p.controls.walk_stick(tilt);
+                tilt.map(|t| (t.length(), Stick::knob(x, y, pad)))
+            }
+        };
+        held.set(after.map(|(push, knob)| Thumb {
+            finger: id,
+            push,
+            knob,
+        }));
     });
 }
 
@@ -962,6 +990,19 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
             >
                 "♪"
             </button>
+            <Show when=move || ui.hud.with(|h| h.as_ref().is_some_and(|h| h.brief.is_some()))>
+                <button
+                    class="goals-toggle"
+                    class:off=move || !ui.goals.get()
+                    data-testid="goals-toggle"
+                    aria-pressed=move || ui.goals.get().to_string()
+                    title=move || if ui.goals.get() { "Hide the goals" } else { "Show the goals" }
+                    on:mousedown=|e: MouseEvent| e.prevent_default()
+                    on:click=move |_| ui.goals.update(|g| *g = !*g)
+                >
+                    "Goals"
+                </button>
+            </Show>
             <Show when=is_host>
                 <button
                     class="icon"
@@ -994,7 +1035,13 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
         </header>
         <MinimapPanel ui/>
         <Show when=move || ui.hud.with(Option::is_some)>
-            <TouchControls sv seeker=Signal::derive(move || ui.hud.with(|h| h.as_ref().is_some_and(|h| h.seeker)))/>
+            <TouchControls sv steers=Memo::new(move |_| {
+                ui.hud.with(|h| match h.as_ref() {
+                    Some(h) if h.seeker => Steers::Santa,
+                    Some(h) if h.wings => Steers::Angel,
+                    _ => Steers::Walker,
+                })
+            }).into()/>
         </Show>
         {move || {
             hud()
@@ -1047,8 +1094,13 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                             }
                                 .into_any()
                         } else {
-                            h.brief.clone().map(|b| view! { <BriefCard brief=b/> }).into_any()
+                            h.brief
+                                .clone()
+                                .filter(|_| ui.goals.get())
+                                .map(|b| view! { <BriefCard brief=b/> })
+                                .into_any()
                         }}
+                        <Show when=move || h.hint>
                         <p class="hint mouse-only">
                             {if seeker {
                                 "Your sleigh flies by itself! · A/D or ←/→ to steer · Space, W, or ↑ to fly up · S or ↓ to swoop down · tag them all! · M for music"
@@ -1059,6 +1111,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                             }}
                             {move || is_host().then_some(" · P to pause")}
                         </p>
+                        </Show>
                     }
                 })
         }}
@@ -1149,84 +1202,97 @@ fn MinimapPanel(ui: Ui) -> impl IntoView {
     }
 }
 
-/// Two one-axis joysticks, and a Jump button for hiders. Shown only on
-/// touch screens. The left stick climbs and dives Santa's sleigh, or walks
-/// a hider forward and back; the right stick turns. Each pushes harder the
-/// farther its knob is from the middle, and the knob's glow shows how hard.
+/// Who the touch controls steer, so each gets its own.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Steers {
+    /// A climb stick on the left and a turn stick on the right; the sleigh
+    /// flies on by itself.
+    Santa,
+    /// The walk stick on the left and a Jump button on the right.
+    Walker,
+    /// The walk stick on the left and a climb stick on the right.
+    Angel,
+}
+
+/// The touch screen's controls for whoever you play (`Steers`). Shown only
+/// on touch screens. Each stick pushes harder the farther its knob is from
+/// the middle, and the knob's glow shows how hard.
 #[component]
-fn TouchControls(sv: Sv, seeker: Signal<bool>) -> impl IntoView {
-    let lift: Held = RwSignal::new(None);
-    let turn: Held = RwSignal::new(None);
+fn TouchControls(sv: Sv, steers: Signal<Steers>) -> impl IntoView {
+    let left: Held = RwSignal::new(None);
+    let right: Held = RwSignal::new(None);
     // Pads gone mid-press, as a round ends, let go of their keys.
     on_cleanup(move || {
         sv.try_with_value(|sh| sh.borrow_mut().controls.release_keys());
     });
-    let pad = move |held: Held, rocker: Rocker| {
-        (
-            move |e: PointerEvent| on_pad(sv, rocker, held, &e, Finger::Down),
-            move |e: PointerEvent| on_pad(sv, rocker, held, &e, Finger::Move),
-            move |e: PointerEvent| on_pad(sv, rocker, held, &e, Finger::Up),
-            move |e: PointerEvent| on_pad(sv, rocker, held, &e, Finger::Up),
-        )
-    };
-    // The knob rides along the stick's slot under the thumb, glows as hard
-    // as it pushes, and springs back to the middle when let go.
-    let knob = move |held: Held, rocker: Rocker| {
-        move || {
-            let (push, at) = held.get().map_or((0.0, 0.0), |(_, t, k)| (t.abs(), k));
-            let (dx, dy) = match rocker {
-                Rocker::Vertical => (0.0, -at),
-                Rocker::Horizontal => (at, 0.0),
-            };
-            format!("--dx: {dx:.3}; --dy: {dy:.3}; --push: {push:.2}",)
+    let pad = move |side: &'static str, held: Held, kind: Pad| {
+        let (class, testid, ends) = match kind {
+            Pad::Rocker(Rocker::Vertical) => ("lift", "pad-lift", ["▲", "▼"]),
+            Pad::Rocker(Rocker::Horizontal) => ("turn", "pad-turn", ["◀", "▶"]),
+            Pad::Walk => ("walk", "pad-walk", ["", ""]),
+        };
+        // The knob rides under the thumb, glows as hard as it pushes, and
+        // springs back to the middle when let go.
+        let knob = move || {
+            let t = held.get();
+            let (push, (dx, dy)) = t.map_or((0.0, (0.0, 0.0)), |t| (t.push, t.knob));
+            format!("--dx: {dx:.3}; --dy: {:.3}; --push: {push:.2}", -dy)
+        };
+        view! {
+            <div
+                class=format!("pad {side} {class} touch-only")
+                class:held=move || held.with(Option::is_some)
+                data-testid=testid
+                on:pointerdown=move |e: PointerEvent| on_pad(sv, kind, held, &e, Finger::Down)
+                on:pointermove=move |e: PointerEvent| on_pad(sv, kind, held, &e, Finger::Move)
+                on:pointerup=move |e: PointerEvent| on_pad(sv, kind, held, &e, Finger::Up)
+                on:pointercancel=move |e: PointerEvent| on_pad(sv, kind, held, &e, Finger::Up)
+                on:contextmenu=move |e: MouseEvent| e.prevent_default()
+            >
+                <i class="slot"></i>
+                <b class="end">{ends[0]}</b>
+                <b class="end">{ends[1]}</b>
+                <i class="knob" style=knob></i>
+            </div>
         }
     };
-    let (l_down, l_move, l_up, l_cancel) = pad(lift, Rocker::Vertical);
-    let (r_down, r_move, r_up, r_cancel) = pad(turn, Rocker::Horizontal);
-    view! {
-        <div
-            class="pad lift touch-only"
-            class:held=move || lift.with(Option::is_some)
-            data-testid="pad-lift"
-            on:pointerdown=l_down
-            on:pointermove=l_move
-            on:pointerup=l_up
-            on:pointercancel=l_cancel
-            on:contextmenu=move |e: MouseEvent| e.prevent_default()
-        >
-            <i class="slot"></i>
-            <b class="end">"▲"</b>
-            <b class="end">"▼"</b>
-            <i class="knob" style=knob(lift, Rocker::Vertical)></i>
-        </div>
-        <div
-            class="pad turn touch-only"
-            class:held=move || turn.with(Option::is_some)
-            data-testid="pad-turn"
-            on:pointerdown=r_down
-            on:pointermove=r_move
-            on:pointerup=r_up
-            on:pointercancel=r_cancel
-            on:contextmenu=move |e: MouseEvent| e.prevent_default()
-        >
-            <i class="slot"></i>
-            <b class="end">"◀"</b>
-            <b class="end">"▶"</b>
-            <i class="knob" style=knob(turn, Rocker::Horizontal)></i>
-        </div>
-        <Show when=move || !seeker.get()>
-                    <button
-                        class="jump touch-only"
-                        data-testid="jump"
-                        on:pointerdown=move |e: PointerEvent| jump_button(sv, &e, true)
-                        on:pointerup=move |e: PointerEvent| jump_button(sv, &e, false)
-                        on:pointercancel=move |e: PointerEvent| jump_button(sv, &e, false)
-                        on:pointerleave=move |e: PointerEvent| jump_button(sv, &e, false)
-                        on:contextmenu=move |e: MouseEvent| e.prevent_default()
-                    >
-                        "Jump"
-                    </button>
-        </Show>
+    let jump = move || {
+        view! {
+            <button
+                class="jump touch-only"
+                data-testid="jump"
+                on:pointerdown=move |e: PointerEvent| jump_button(sv, &e, true)
+                on:pointerup=move |e: PointerEvent| jump_button(sv, &e, false)
+                on:pointercancel=move |e: PointerEvent| jump_button(sv, &e, false)
+                on:pointerleave=move |e: PointerEvent| jump_button(sv, &e, false)
+                on:contextmenu=move |e: MouseEvent| e.prevent_default()
+            >
+                "Jump"
+            </button>
+        }
+    };
+    move || {
+        // A new part drops whatever the old pads held.
+        left.set(None);
+        right.set(None);
+        sv.with_value(|sh| sh.borrow_mut().controls.release_keys());
+        match steers.get() {
+            Steers::Santa => view! {
+                {pad("left", left, Pad::Rocker(Rocker::Vertical))}
+                {pad("right", right, Pad::Rocker(Rocker::Horizontal))}
+            }
+            .into_any(),
+            Steers::Walker => view! {
+                {pad("left", left, Pad::Walk)}
+                {jump()}
+            }
+            .into_any(),
+            Steers::Angel => view! {
+                {pad("left", left, Pad::Walk)}
+                {pad("right", right, Pad::Rocker(Rocker::Vertical))}
+            }
+            .into_any(),
+        }
     }
 }
 
