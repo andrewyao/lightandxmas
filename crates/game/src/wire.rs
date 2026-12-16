@@ -23,7 +23,7 @@ pub const MAX_CLIENT_FRAME: usize = 64 * 1024;
 /// refuses a WebSocket message over 1 MiB.
 pub const MAX_SERVER_FRAME: usize = 768 * 1024;
 
-pub(crate) const VERSION: u8 = 25;
+pub(crate) const VERSION: u8 = 26;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]

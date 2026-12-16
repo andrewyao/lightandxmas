@@ -4,7 +4,7 @@
 //! with a glowing rim.
 
 use game::Prop;
-use glam::Vec3;
+use glam::{Mat4, Quat, Vec3};
 use lightrender::{Instance, Material, Placed, PointLight, Shape};
 
 fn shape(shape: Shape, at: Vec3, size: Vec3, yaw: f32, color: [f32; 3], m: Material) -> Instance {
@@ -15,7 +15,7 @@ fn shape(shape: Shape, at: Vec3, size: Vec3, yaw: f32, color: [f32; 3], m: Mater
 /// tallest glowing cone: candle flames are short. In the streets, the
 /// tree's lights reach farther, and each house's door is lit.
 pub fn lights(world: &game::World) -> Vec<PointLight> {
-    if world.setting == game::Setting::Outdoors {
+    if world.setting != game::Setting::Indoors {
         let tree = PointLight {
             pos: Vec3::new(0.0, 14.0, 0.0),
             radius: 60.0,
@@ -63,6 +63,20 @@ pub fn prop(p: &Prop, out: &mut Vec<Instance>, models: &mut Vec<Placed>) {
         game::Shape::Rounded => Shape::Rounded,
         game::Shape::Blob => Shape::Blob,
         game::Shape::Prism => Shape::Prism,
+        game::Shape::Shell => {
+            let foot = Vec3::new(p.center.x, p.center.y - p.size.y / 2.0, p.center.z);
+            models.push(Placed::new(
+                art::Model::Shell,
+                foot,
+                p.yaw,
+                Vec3::new(p.size.x, p.size.y, p.size.z),
+            ));
+            return;
+        }
+        game::Shape::BridgeArch => {
+            arch(p, out);
+            return;
+        }
         game::Shape::Fir => {
             models.push(fir(p));
             return;
@@ -77,11 +91,81 @@ pub fn prop(p: &Prop, out: &mut Vec<Instance>, models: &mut Vec<Placed>) {
         crate::draw::material(p.material),
     );
     // A building's wall: windows, bulbs, and wreaths over plaster.
-    out.push(if p.material == game::Material::Festive {
-        drawn.with_surface(art::FESTIVE)
-    } else {
-        drawn
+    out.push(match p.material {
+        game::Material::Festive => drawn.with_surface(art::FESTIVE),
+        game::Material::Waterfront => drawn.with_surface(art::WATERFRONT),
+        _ => drawn,
     });
+}
+
+/// Straight steel beams between the joints of two parabolic ribs.
+/// All beams share the bridge's local frame, including the diagonals.
+fn arch(p: &Prop, out: &mut Vec<Instance>) {
+    const PANELS: usize = 28;
+    let foot = Vec3::new(p.center.x, p.center.y - p.size.y / 2.0, p.center.z);
+    let turn = Quat::from_rotation_y(p.yaw);
+    let steel = p.color.map(|v| f32::from(v) / 255.0);
+    let unit = p.size.y / 134.0;
+    let point = |i: usize, side: f32, top: bool| {
+        let t = 2.0 * i as f32 / PANELS as f32 - 1.0;
+        let crest = 1.0 - t * t;
+        let h = if top {
+            57.0 + 77.0 * crest
+        } else {
+            118.0 * crest
+        };
+        Vec3::new(side * p.size.x * 0.38, h * unit, t * p.size.z * 0.5)
+    };
+    let beam = |a: Vec3, b: Vec3, width: f32| {
+        let d = b - a;
+        let size = Vec3::new(width * unit, width * unit, d.length() + unit * 0.4);
+        let rotation = turn * Quat::from_rotation_arc(Vec3::Z, d.normalize_or(Vec3::Z));
+        Instance {
+            model: Mat4::from_scale_rotation_translation(
+                size,
+                rotation,
+                foot + turn * ((a + b) * 0.5),
+            ),
+            ..shape(
+                Shape::Box,
+                Vec3::ZERO,
+                Vec3::ONE,
+                0.0,
+                steel,
+                Material::Metal,
+            )
+        }
+    };
+    for i in 0..PANELS {
+        out.push(beam(point(i, -1.0, true), point(i, 1.0, true), 1.6));
+        for side in [-1.0, 1.0] {
+            let a = point(i, side, false);
+            let b = point(i, side, true);
+            let c = point(i + 1, side, false);
+            let d = point(i + 1, side, true);
+            out.push(beam(a, c, 3.8));
+            out.push(beam(b, d, 3.8));
+            out.push(beam(a, b, 1.6));
+            out.push(if i % 2 == 0 {
+                beam(a, d, 2.0)
+            } else {
+                beam(b, c, 2.0)
+            });
+            if a.y > 49.0 * unit {
+                out.push(beam(a, Vec3::new(a.x, 49.0 * unit, a.z), 1.0));
+            }
+            if i % 2 == 0 {
+                out.push(shape(
+                    Shape::Sphere,
+                    foot + turn * b + Vec3::Y * 2.0 * unit,
+                    Vec3::splat(2.6 * unit),
+                    0.0,
+                    [1.0, 0.73, 0.36],
+                    Material::Glow,
+                ));
+            }
+        }
+    }
 }
 
 /// The grown fir standing in `p`'s size: its foot at the bottom, as tall

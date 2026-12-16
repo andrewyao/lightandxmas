@@ -2175,7 +2175,11 @@ fn a_round_in_the_streets_of(landmark: crate::model::Landmark) {
     let started = std::time::Instant::now();
     net.start(1);
     let r = round(&mut net);
-    assert_eq!(r.world.setting, crate::world::Setting::Outdoors);
+    let expected = match landmark {
+        crate::model::Landmark::Sydney => crate::world::Setting::Harbour,
+        _ => crate::world::Setting::Outdoors,
+    };
+    assert_eq!(r.world.setting, expected);
     // At Santa's end of the ease, the sleigh clears every roof in play.
     let (santa_top, _) = rules::Knob::SleighTop.ends(1);
     let roofs = r

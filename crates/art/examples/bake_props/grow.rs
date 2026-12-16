@@ -10,7 +10,13 @@ type Make = fn(&mut Layers) -> Result<Model>;
 
 /// Every generated model but the trees, by the name `@NAME` gives it on
 /// the command line.
-const GENERATED: [(&str, Make); 3] = [("grass", grass), ("stump", stump), ("log", log)];
+const GENERATED: [(&str, Make); 5] = [
+    ("sydney", super::sydney::land),
+    ("shell", super::sydney::shell),
+    ("grass", grass),
+    ("stump", stump),
+    ("log", log),
+];
 
 /// Makes the model `@NAME` names: one of `GENERATED`, or a tree as
 /// `SPECIES-VARIANT`, such as `birch-0`, with `-far` for its far twin.

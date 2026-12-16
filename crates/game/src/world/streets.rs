@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::house::{BULBS, STAR, presents, tree};
 use super::nav::NavGrid;
-use super::{Builder, Footprint, House, MAX_PROPS, Material, Paint, Shape, World, paint};
+use super::{Builder, Footprint, House, MAX_PROPS, Material, Paint, Setting, Shape, World, paint};
 use crate::geom::{Aabb2, Vec2, Vec3, yaw_toward};
 use crate::model::Landmark;
 use crate::physics::blocks;
@@ -160,9 +160,124 @@ pub fn baked(landmark: Landmark) -> &'static [u8] {
 /// tree in the middle, then `stations` houses about the streets that
 /// gifts are delivered to, then sidewalks, snow, and lit windows as the
 /// props allow.
-pub(super) fn build(b: &mut Builder, s: &Streets, stations: usize) {
+pub(super) fn build(b: &mut Builder, s: &Streets, stations: usize, setting: Setting) {
     let s = &scaled(s, STREETS_SCALE, RISE_SCALE);
     b.bounds = Aabb2::centered(Vec2::ZERO, Vec2::new(s.play, s.play));
+    let harbour = setting == Setting::Harbour;
+    if harbour {
+        // The client draws the baked ground. Mark the limit with small
+        // spaced lights, leaving the harbour open between them.
+        for i in 0..32 {
+            let t = (i as f32 / 16.0 - 1.0) * s.play;
+            for (x, z) in [(t, s.play), (s.play, -t), (-t, -s.play), (-s.play, t)] {
+                b.deco(
+                    Shape::Cylinder,
+                    Vec3::new(x, 0.11, z),
+                    Vec3::new(0.42, 0.22, 0.42),
+                    MAT,
+                );
+            }
+        }
+    } else {
+        streets_and_parks(b, s);
+    }
+    // Each building's boxes, kept for the houses, and every roof they
+    // leave, for the extras.
+    let mut blocks: Vec<(Aabb2, f32)> = Vec::new();
+    let mut roofs: Vec<Roof> = Vec::new();
+    for bld in &s.buildings {
+        let wall = if harbour && bld.height > TOWER {
+            b.pick(&[
+                paint([81, 131, 157], Material::Waterfront),
+                paint([133, 164, 175], Material::Waterfront),
+                paint([66, 98, 131], Material::Waterfront),
+            ])
+        } else {
+            let tone = b.pick(facades(bld.kind));
+            paint(
+                tone.color,
+                if harbour {
+                    Material::Waterfront
+                } else {
+                    Material::Festive
+                },
+            )
+        };
+        let parts = boxes(&bld.outline, 0.5, 0.0625);
+        if parts
+            .iter()
+            .any(|&r| Footprint::Aabb(r).distance(Vec2::ZERO) < TREE_CLEAR)
+        {
+            continue;
+        }
+        for r in parts {
+            let inside = b.bounds.overlaps(&r);
+            // Across open water even low buildings on the far shore show.
+            if !inside && !harbour && bld.height < SKYLINE {
+                continue;
+            }
+            massing(b, r, bld.height, bld.kind, wall, inside, &mut roofs);
+            blocks.push((r, bld.height));
+        }
+    }
+    for &p in &s.trees {
+        if b.bounds.grow(-1.0).contains(p) && p.length() > TREE_CLEAR {
+            let garden = harbour && p.x > metres(390.0) && p.y < metres(480.0);
+            street_tree(b, p, garden);
+        }
+    }
+    for icon in &s.icons {
+        match icon.sight {
+            Sight::OperaHouse => opera_house(b, icon.a, icon.b),
+            Sight::ArchBridge => arch_bridge(b, icon.a, icon.b),
+        }
+    }
+    b.structural();
+    tree(b);
+    presents(b);
+    // Doors only where a walker can get to them.
+    let mut ground = World::open();
+    ground.bounds = b.bounds;
+    ground.solids = b.solids.clone();
+    ground.pads = b.pads.clone();
+    let grid = NavGrid::new(&ground);
+    houses(b, &blocks, stations, |p| grid.in_largest(p));
+    let room = |b: &Builder| b.props.len() + SPARE < MAX_PROPS;
+    if harbour {
+        // The pavements are in the ground texture. Leave the roofs free
+        // of snow. The added rooftop details mustn't move spawns or gifts.
+        let placement = b.rng.clone();
+        for roof in &roofs {
+            if room(b) {
+                kit(b, roof);
+            }
+        }
+        *b.rng = placement;
+        return;
+    }
+    for &(r, _) in &blocks {
+        if room(b) && b.bounds.overlaps(&r) {
+            flat(b, r.grow(metres(3.0)), 0.1, SIDEWALK);
+        }
+    }
+    for roof in roofs.iter().filter(|r| r.inside) {
+        if room(b) {
+            cap(b, roof);
+        }
+    }
+    for roof in &roofs {
+        if room(b) {
+            kit(b, roof);
+        }
+    }
+    for roof in &roofs {
+        if room(b) {
+            awnings(b, roof);
+        }
+    }
+}
+
+fn streets_and_parks(b: &mut Builder, s: &Streets) {
     edge(b);
     for a in &s.areas {
         let (paint, top) = match a.kind {
@@ -186,72 +301,6 @@ pub(super) fn build(b: &mut Builder, s: &Streets, stations: usize) {
         };
         if shown {
             road(b, r);
-        }
-    }
-    // Each building's boxes, kept for the houses, and every roof they
-    // leave, for the extras.
-    let mut blocks: Vec<(Aabb2, f32)> = Vec::new();
-    let mut roofs: Vec<Roof> = Vec::new();
-    for bld in &s.buildings {
-        let tone = b.pick(facades(bld.kind));
-        let wall = paint(tone.color, Material::Festive);
-        let parts = boxes(&bld.outline, 0.5, 0.0625);
-        if parts
-            .iter()
-            .any(|&r| Footprint::Aabb(r).distance(Vec2::ZERO) < TREE_CLEAR)
-        {
-            continue;
-        }
-        for r in parts {
-            let inside = b.bounds.overlaps(&r);
-            // Beyond the play area only what rises over it shows.
-            if !inside && bld.height < SKYLINE {
-                continue;
-            }
-            massing(b, r, bld.height, bld.kind, wall, inside, &mut roofs);
-            blocks.push((r, bld.height));
-        }
-    }
-    for &p in &s.trees {
-        if b.bounds.grow(-1.0).contains(p) && p.length() > TREE_CLEAR {
-            pine(b, p);
-        }
-    }
-    for icon in &s.icons {
-        match icon.sight {
-            Sight::OperaHouse => opera_house(b, icon.a, icon.b),
-            Sight::ArchBridge => arch_bridge(b, icon.a, icon.b),
-        }
-    }
-    b.structural();
-    tree(b);
-    presents(b);
-    // Doors only where a walker can get to them.
-    let mut ground = World::open();
-    ground.bounds = b.bounds;
-    ground.solids = b.solids.clone();
-    ground.pads = b.pads.clone();
-    let grid = NavGrid::new(&ground);
-    houses(b, &blocks, stations, |p| grid.in_largest(p));
-    let room = |b: &Builder| b.props.len() + SPARE < MAX_PROPS;
-    for &(r, _) in &blocks {
-        if room(b) && b.bounds.overlaps(&r) {
-            flat(b, r.grow(metres(3.0)), 0.1, SIDEWALK);
-        }
-    }
-    for roof in roofs.iter().filter(|r| r.inside) {
-        if room(b) {
-            cap(b, roof);
-        }
-    }
-    for roof in &roofs {
-        if room(b) {
-            kit(b, roof);
-        }
-    }
-    for roof in &roofs {
-        if room(b) {
-            awnings(b, roof);
         }
     }
 }
@@ -515,30 +564,69 @@ fn opera_house(b: &mut Builder, a: Vec2, z: Vec2) {
         yaw,
         PODIUM,
     );
-    // Each hall's shells, front to back: where along, how tall, how long,
-    // in shares of the building's length and metres.
-    let hall = |b: &mut Builder, off: f32, k: f32, shells: &[(f32, f32, f32)]| {
-        for &(t, tall, long) in shells {
-            let c = front + along * (len * t) + across * (wide * off);
+    // Bronze strip, projecting terrace and a broad flight of
+    // sandstone steps down to the forecourt.
+    for (y, h, scale, finish) in [
+        (
+            rise * 0.66,
+            0.36,
+            1.006,
+            paint([69, 58, 52], Material::Metal),
+        ),
+        (rise, 0.14, 1.025, PODIUM),
+    ] {
+        b.turned(
+            Shape::Box,
+            Vec3::new(mid.x, y, mid.y),
+            Vec3::new(wide * scale, h, len * scale),
+            yaw,
+            finish,
+        );
+    }
+    // Mullions along the podium's waterfront galleries.
+    for i in 0..36 {
+        for side in [-0.5, 0.5] {
+            let c = front + along * (len * (i as f32 + 0.5) / 36.0) + across * (wide * side);
+            b.turned(
+                Shape::Box,
+                Vec3::new(c.x, rise * 0.66, c.y),
+                Vec3::new(0.18, 0.39, 0.065),
+                yaw,
+                PODIUM,
+            );
+        }
+    }
+    for i in 0..8 {
+        let c = front - along * (i as f32 * 0.26);
+        let h = rise * (1.0 - i as f32 / 8.0);
+        b.turned(
+            Shape::Box,
+            Vec3::new(c.x, h / 2.0, c.y),
+            Vec3::new(wide * 0.69, h, 0.29),
+            yaw,
+            PODIUM,
+        );
+    }
+    // A pair of halls, staggered, each culminating in two opposing
+    // vaults. The small restaurant sits beside the forecourt.
+    for (off, start, k) in [(-0.19, 0.14, 0.95), (0.2, 0.12, 0.85), (-0.32, 0.0, 0.31)] {
+        for (t, tall, long, reverse) in [
+            (0.15, 28.0, 0.25, true),
+            (0.34, 50.0, 0.34, true),
+            (0.57, 58.0, 0.38, false),
+            (0.77, 31.0, 0.24, false),
+        ] {
+            let c = front + along * (len * (start + k * t)) + across * (wide * off);
             let h = metres(tall) * k;
             b.turned(
-                Shape::Prism,
+                Shape::Shell,
                 Vec3::new(c.x, rise + h / 2.0, c.y),
-                Vec3::new(len * long * k, h, wide * 0.3 * k),
-                yaw_toward(across),
+                Vec3::new(wide * 0.41 * k, h, len * long * k),
+                yaw + if reverse { std::f32::consts::PI } else { 0.0 },
                 SAILS,
             );
         }
-    };
-    let shells = [
-        (0.3, 46.0, 0.2),
-        (0.45, 60.0, 0.24),
-        (0.6, 50.0, 0.22),
-        (0.74, 34.0, 0.16),
-    ];
-    hall(b, -0.2, 1.0, &shells);
-    hall(b, 0.2, 0.85, &shells);
-    hall(b, -0.32, 0.55, &[(0.1, 30.0, 0.16), (0.18, 22.0, 0.12)]);
+    }
 }
 
 /// A steel arch bridge whose arch springs from `a` and `b`: two ribs of
@@ -553,62 +641,15 @@ fn arch_bridge(b: &mut Builder, a: Vec2, z: Vec2) {
     let yaw = yaw_toward(along);
     let deck_y = metres(49.0);
     let deck_w = metres(49.0);
-    let crest = |t: f32| 1.0 - (2.0 * t - 1.0).powi(2);
-    let bottom = |t: f32| metres(118.0) * crest(t);
-    let top = |t: f32| metres(57.0) + metres(77.0) * crest(t);
-    let chord = metres(7.0);
-    const SLICES: usize = 64;
-    let step = span / SLICES as f32;
-    for side in [-0.5f32, 0.5] {
-        let rib = across * (deck_w * 0.42 * side);
-        for k in 0..SLICES {
-            let (t0, t1) = (k as f32 / SLICES as f32, (k + 1) as f32 / SLICES as f32);
-            let c = a + along * (step * (k as f32 + 0.5)) + rib;
-            for curve in [&bottom as &dyn Fn(f32) -> f32, &top] {
-                let (y0, y1) = (curve(t0), curve(t1));
-                let lo = y0.min(y1) - chord / 2.0;
-                let hi = y0.max(y1) + chord / 2.0;
-                b.turned(
-                    Shape::Box,
-                    Vec3::new(c.x, (lo + hi) / 2.0, c.y),
-                    Vec3::new(chord * 0.8, hi - lo, step * 1.02),
-                    yaw,
-                    GIRDER,
-                );
-            }
-            let t = (t0 + t1) / 2.0;
-            if k % 2 == 0 {
-                // The truss between the chords.
-                b.turned(
-                    Shape::Box,
-                    Vec3::new(c.x, (bottom(t) + top(t)) / 2.0, c.y),
-                    Vec3::new(chord * 0.4, top(t) - bottom(t), chord * 0.4),
-                    yaw,
-                    GIRDER,
-                );
-            }
-            if k % 2 == 1 && bottom(t) > deck_y + 0.3 {
-                // A hanger down to the deck.
-                b.turned(
-                    Shape::Box,
-                    Vec3::new(c.x, (bottom(t) + deck_y) / 2.0, c.y),
-                    Vec3::new(0.12, bottom(t) - deck_y, 0.12),
-                    yaw,
-                    GIRDER,
-                );
-            }
-            if k % 2 == 0 {
-                let bulb = BULBS[(k / 2) % BULBS.len()];
-                let y = top(t) + chord / 2.0 + 0.15;
-                b.deco(
-                    Shape::Sphere,
-                    Vec3::new(c.x, y, c.y),
-                    Vec3::new(0.35, 0.35, 0.35),
-                    bulb,
-                );
-            }
-        }
-    }
+    let mid = a.lerp(z, 0.5);
+    let height = metres(134.0);
+    b.turned(
+        Shape::BridgeArch,
+        Vec3::new(mid.x, height / 2.0, mid.y),
+        Vec3::new(deck_w, height, span),
+        yaw,
+        GIRDER,
+    );
     // The deck, on over the approaches, in strips no longer than `STRIP`.
     let run = span * 0.3;
     let (start, end) = (a - along * run, z + along * run);
@@ -622,6 +663,17 @@ fn arch_bridge(b: &mut Builder, a: Vec2, z: Vec2) {
             Vec3::new(deck_w, metres(6.0), length / strips),
             yaw,
             DECK,
+        );
+    }
+    // Parapets catch the light along each side of the deck.
+    for side in [-0.48, 0.48] {
+        let c = mid + across * (deck_w * side);
+        b.turned(
+            Shape::Box,
+            Vec3::new(c.x, deck_y + metres(3.7), c.y),
+            Vec3::new(metres(1.0), metres(1.5), length),
+            yaw,
+            GRANITE,
         );
     }
     // Piers under the approaches.
@@ -761,8 +813,8 @@ fn road(b: &mut Builder, r: &Road) {
     }
 }
 
-/// A street tree hung with lights.
-fn pine(b: &mut Builder, p: Vec2) {
+/// Broad canopies in the Botanic Garden, Christmas firs elsewhere.
+fn street_tree(b: &mut Builder, p: Vec2, garden: bool) {
     let tall = b.rng.range(1.4, 2.2);
     b.solid(
         Footprint::Circle {
@@ -771,6 +823,32 @@ fn pine(b: &mut Builder, p: Vec2) {
         },
         tall,
     );
+    if garden {
+        b.deco(
+            Shape::Cylinder,
+            Vec3::new(p.x, tall * 0.29, p.y),
+            Vec3::new(0.16, tall * 0.58, 0.16),
+            TRUNK,
+        );
+        // The same four draws as the bulbs, keeping gameplay placements
+        // independent of which kind of tree stands here.
+        for k in 0..4 {
+            let a = k as f32 * 1.7 + b.rng.range(0.0, 1.0);
+            let r = tall * 0.21;
+            let shade = [[44, 100, 82], [62, 124, 86], [83, 143, 93], [90, 151, 99]][k];
+            b.deco(
+                Shape::Blob,
+                Vec3::new(
+                    p.x + a.cos() * r,
+                    tall * (0.54 + k as f32 * 0.06),
+                    p.y + a.sin() * r,
+                ),
+                Vec3::new(0.77 * tall, 0.59 * tall, 0.77 * tall),
+                paint(shade, Material::Foliage),
+            );
+        }
+        return;
+    }
     b.deco(
         Shape::Cylinder,
         Vec3::new(p.x, 0.15, p.y),
@@ -1104,6 +1182,16 @@ pub struct Streets {
 }
 
 impl Streets {
+    // Only this exact snapshot has a matching ground texture. A custom
+    // map with the same name still needs its own geometry.
+    pub(super) fn setting(&self) -> Setting {
+        if self.name == Landmark::Sydney.name() && self.encode() == baked(Landmark::Sydney) {
+            Setting::Harbour
+        } else {
+            Setting::Outdoors
+        }
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![STREETS_VERSION];
         out.extend(postcard::to_allocvec(self).expect("in-memory encode cannot fail"));
@@ -1331,6 +1419,32 @@ mod tests {
     }
 
     #[test]
+    fn sydney_leaves_room_for_detail_and_keeps_the_harbour_open() {
+        let map = Streets::decode(baked(Landmark::Sydney)).unwrap();
+        let world = World::streets(11, &map, super::super::MAX_HOUSES);
+        assert!(
+            world.props.len() + SPARE < MAX_PROPS,
+            "{} props",
+            world.props.len()
+        );
+        assert!(world.props.iter().any(|p| p.shape == Shape::BridgeArch));
+        assert!(world.props.iter().any(|p| p.shape == Shape::Shell));
+        assert!(
+            !world
+                .props
+                .iter()
+                .any(|p| p.color == SNOW.color && p.size.x >= world.bounds.max.x * 2.0)
+        );
+    }
+
+    #[test]
+    fn a_different_map_with_the_same_name_keeps_its_own_ground() {
+        let mut map = square();
+        map.name = Landmark::Sydney.name().into();
+        assert_eq!(map.setting(), Setting::Outdoors);
+    }
+
+    #[test]
     fn every_baked_map_decodes_and_builds_a_playable_world() {
         for l in Landmark::ALL {
             let s = Streets::decode(baked(l)).expect("the baked map decodes");
@@ -1346,7 +1460,11 @@ mod tests {
                 w.solids.len(),
                 w.props.len()
             );
-            assert_eq!(w.setting, Setting::Outdoors);
+            let expected = match l {
+                Landmark::Sydney => Setting::Harbour,
+                _ => Setting::Outdoors,
+            };
+            assert_eq!(w.setting, expected);
             let (santa_top, _) = crate::rules::Knob::SleighTop.ends(1);
             let roofs = w
                 .solids

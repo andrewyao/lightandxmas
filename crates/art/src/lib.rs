@@ -4,7 +4,7 @@
 //! shows before they arrive, and `install`s them before it makes a `Gpu`.
 //!
 //! `assets/props.bin` is grown by `examples/bake_props`: the Christmas
-//! tree, and its far twin (see `assets/README.md`).
+//! tree and its far twin, Sydney foreshore and Opera House shell (see `assets/README.md`).
 
 use glam::Vec3;
 use lightrender::assets::{self, Assets, Installed};
@@ -76,6 +76,8 @@ pub const FACADE: u8 = 0;
 /// bulbs under its roof, wreaths in some windows, and a garland over its
 /// shops.
 pub const FESTIVE: u8 = 1;
+/// Waterfront blocks and glass towers, including their flat roofs.
+pub const WATERFRONT: u8 = 2;
 
 /// Parses the assets into lightrender, once.
 pub fn install(files: Files<&[u8]>) -> Result<Installed, BadAsset> {
@@ -109,16 +111,22 @@ pub enum Model {
     Fir,
     /// The fir's twin for the distance and the wider shadow maps.
     FirFar,
+    /// The harbour foreshore, with cutouts for the water below.
+    Sydney,
+    /// A single curved, glazed Opera House roof.
+    Shell,
 }
 
 impl Model {
-    pub const ALL: [Model; 2] = [Model::Fir, Model::FirFar];
+    pub const ALL: [Model; 4] = [Model::Fir, Model::FirFar, Model::Sydney, Model::Shell];
 
     /// Its name in `assets/props.bin`.
     pub const fn name(self) -> &'static str {
         match self {
             Model::Fir => "fir-0",
             Model::FirFar => "fir-0-far",
+            Model::Sydney => "sydney",
+            Model::Shell => "shell",
         }
     }
 
@@ -126,7 +134,7 @@ impl Model {
         ModelInfo {
             far: match self {
                 Model::Fir => Some(Model::FirFar.into()),
-                Model::FirFar => None,
+                Model::FirFar | Model::Sydney | Model::Shell => None,
             },
             ..ModelInfo::plain(self.name())
         }
@@ -164,9 +172,12 @@ mod tests {
         installed();
         for m in Model::ALL {
             assert_eq!(ModelId::named(m.name()), Some(m.into()));
-            assert!(m.height() > 9.0, "{m:?} stands {}", m.height());
+            assert!(ModelId::from(m).triangles() > 0);
             assert!(m.reach() >= m.height());
         }
+        assert!(Model::Fir.height() > 9.0);
+        assert_eq!(Model::Shell.height(), 1.0);
+        assert_eq!(Model::Sydney.height(), 0.0);
         // Its needles start well above its foot, and its far twin stands
         // as tall.
         assert!(Model::Fir.crown().0.y > 0.45);

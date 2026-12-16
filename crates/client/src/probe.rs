@@ -101,7 +101,7 @@ pub struct World {
     /// Each house's door point, `[x, y]`: a Gingerbread House in the
     /// room, a building's lit door in the streets.
     pub houses: Vec<[f32; 2]>,
-    /// `Indoors` or `Outdoors`.
+    /// The lighting and ground, one of `Indoors`, `Outdoors` or `Harbour`.
     pub setting: String,
     /// The lobby's map, by name.
     pub map: String,

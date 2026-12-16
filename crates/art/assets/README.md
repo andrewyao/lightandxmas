@@ -72,10 +72,20 @@ The Christmas tree and its far twin, grown by the baker itself
 no downloads: a tapered trunk, 110 boughs turned round it by the golden
 angle, and a spray of needle cards along each. The fir is about 2,300
 triangles and its far twin about 480. The bark and needle textures are
-painted by the bake too. To grow it again, from the repository root:
+painted by the bake too.
+
+The same file contains a curved Opera House shell and Sydney's ground.
+The ground is drawn from `crates/game/maps/sydney.bin` (map data
+[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
+ODbL). Roads, parks and paths share nine texture tiles with transparent
+water so the harbour can ripple underneath. The buildings, bridge,
+trees and players are drawn separately in 3D.
+
+`just bake sydney` refreshes both the map and the art. To rebuild the
+art alone with the current map from the repository root, run
 
 ```sh
-cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far crates/art/assets/props.bin
+cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far @sydney @shell crates/art/assets/props.bin
 ```
 
 lightrender's `src/model.rs` describes the byte layout.

@@ -30,6 +30,7 @@ use lightrender::Material;
 
 mod grow;
 mod paint;
+mod sydney;
 mod tree;
 
 /// Every layer's side. The models' textures are 1024 square or near it,

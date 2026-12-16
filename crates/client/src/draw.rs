@@ -38,12 +38,26 @@ pub fn feet(body: Body) -> Vec3 {
     Vec3::new(body.pos.x, body.y, body.pos.y)
 }
 
-/// How `setting` is lit: the living room's lamplight, or a snowy night
-/// in the streets.
+/// How `setting` is lit: lamplight indoors, snow in the city or dusk on the harbour.
 pub fn environment(setting: Setting) -> Environment {
     match setting {
         Setting::Indoors => room(),
         Setting::Outdoors => night(),
+        Setting::Harbour => Environment {
+            sky: [0.22, 0.4, 0.62],
+            ground: [0.11, 0.6, 0.65],
+            ground_material: Material::Water,
+            sun: Vec3::new(0.68, 0.87, -0.32),
+            sun_color: [1.0, 0.79, 0.62],
+            haze: [0.94, 0.72, 0.59, 0.21],
+            fog: [86.0, 342.0],
+            grade: Grade {
+                saturation: 1.08,
+                contrast: 1.04,
+                ..Grade::NONE
+            },
+            ..night()
+        },
     }
 }
 
@@ -113,7 +127,7 @@ pub(crate) fn material(m: game::Material) -> Material {
         game::Material::Bark => Material::Bark,
         game::Material::Stone => Material::Stone,
         game::Material::Glow => Material::Glow,
-        game::Material::Festive => Material::Plaster,
+        game::Material::Festive | game::Material::Waterfront => Material::Plaster,
     }
 }
 
@@ -162,6 +176,14 @@ pub fn scene(
 ) -> Scene {
     let mut instances: Vec<Instance> = Vec::with_capacity(world.props.len() * 8);
     let mut models = Vec::new();
+    if world.setting == Setting::Harbour {
+        models.push(Placed::new(
+            art::Model::Sydney,
+            Vec3::Y * 0.04,
+            0.0,
+            Vec3::splat(game::streets::STREETS_SCALE),
+        ));
+    }
     for p in &world.props {
         scenery::prop(p, &mut instances, &mut models);
     }
@@ -218,7 +240,7 @@ fn pad_rings(at: Vec3, radius: f32, now_ms: f64) -> impl Iterator<Item = Wedge> 
 fn framing(setting: Setting) -> [(f32, f32); 2] {
     match setting {
         Setting::Indoors => [(0.35, 4.5), (0.6, 9.0)],
-        Setting::Outdoors => [(0.45, 6.0), (0.7, 11.0)],
+        Setting::Outdoors | Setting::Harbour => [(0.45, 6.0), (0.7, 11.0)],
     }
 }
 

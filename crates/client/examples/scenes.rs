@@ -4,7 +4,7 @@
 //! one frozen, up close and from behind one of them; and frozen hiders
 //! hanging on the tree over its ring of pads; and a Gingerbread House.
 //!
-//! cargo run -p client --example scenes -- [out-dir] [union-square|rockefeller]
+//! cargo run -p client --example scenes -- [out-dir] [union-square|rockefeller|sydney]
 //!
 //! With a landmark, the streets round it stand in for the living room.
 
@@ -84,6 +84,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("top".to_string(), top.view(off.aspect()), aloft),
         ("wide".to_string(), wide.view(off.aspect()), scene.clone()),
     ];
+    if world.setting == game::Setting::Harbour {
+        // Look across the harbour to Circular Quay, with both landmarks in frame.
+        let view = View::look(
+            Vec3::new(116.0, 33.0, -119.0),
+            Vec3::new(4.0, 4.0, -68.0),
+            aspect,
+        );
+        shots.push(("harbour".to_string(), view, scene.clone()));
+        let view = View::look(
+            Vec3::new(24.0, 20.0, -103.0),
+            Vec3::new(26.0, 6.0, -39.0),
+            aspect,
+        );
+        shots.push(("quay".to_string(), view, scene.clone()));
+    }
     for (i, icon) in sights.iter().enumerate() {
         let (a, b) = (
             icon.a * game::streets::STREETS_SCALE,
@@ -110,11 +125,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // A house in the streets is a whole building: look at its door.
         let look = match world.setting {
             game::Setting::Indoors => h.center,
-            game::Setting::Outdoors => h.door,
+            game::Setting::Outdoors | game::Setting::Harbour => h.door,
         };
         let (lift, back) = match world.setting {
             game::Setting::Indoors => (2.5, 11.0),
-            game::Setting::Outdoors => (1.0, 5.0),
+            game::Setting::Outdoors | game::Setting::Harbour => (1.0, 5.0),
         };
         let mut cam = OrbitCamera::new(Vec3::new(look.x, lift, look.y));
         cam.yaw = h.facing + std::f32::consts::PI + 0.5;

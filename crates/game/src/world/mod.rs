@@ -66,6 +66,10 @@ pub enum Shape {
     /// A wedge: flat across the bottom of its size, rising to a ridge
     /// along Z at the top. A roof.
     Prism,
+    /// One glazed vault, rising toward its +Z end.
+    Shell,
+    /// Two steel ribs and hangers above a bridge deck along Z.
+    BridgeArch,
 }
 
 /// What a surface is made of. The renderer draws each as a pattern over
@@ -90,6 +94,8 @@ pub enum Material {
     /// A building's wall: rows of windows a storey high, lit shops on the
     /// ground floor, bulbs under the roof, and wreaths and garlands.
     Festive,
+    /// A waterfront facade, with continuous windows across the building.
+    Waterfront,
 }
 
 /// One drawable. `center` and `size` are world space with Y up. A cylinder's
@@ -116,6 +122,8 @@ pub enum Setting {
     Indoors,
     /// The streets on a snowy night.
     Outdoors,
+    /// Sydney at dusk, with the foreshore laid over open water.
+    Harbour,
 }
 
 /// The highest `World::sky` may be.
@@ -361,7 +369,8 @@ impl World {
             .max(1.0)
             .powi(2);
         let stations = (stations as f32 * rooms).ceil() as usize;
-        streets::build(&mut b, s, stations.min(MAX_HOUSES));
+        let setting = s.setting();
+        streets::build(&mut b, s, stations.min(MAX_HOUSES), setting);
         let mut world = World {
             bounds: b.bounds,
             solids: b.solids,
@@ -371,7 +380,7 @@ impl World {
             houses: b.houses,
             gift_spots: Vec::new(),
             gifts: (f32::from(streets::STREETS_GIFTS) * rooms).ceil() as u16,
-            setting: Setting::Outdoors,
+            setting,
             sky: streets::STREETS_SKY,
             near: Nearby::default(),
         };
@@ -417,6 +426,8 @@ impl World {
             && near2(self.bounds.max)
             && self.solids.len() <= MAX_SOLIDS
             && self.props.len() <= MAX_PROPS
+            // A bridge expands to several hundred beams on the client.
+            && self.props.iter().filter(|p| p.shape == Shape::BridgeArch).count() <= streets::MAX_ICONS
             && self.spawns.len() <= MAX_SPAWNS
             && self.pads.len() <= MAX_PADS
             && self.houses.len() <= MAX_HOUSES
@@ -571,7 +582,9 @@ impl<'a> Builder<'a> {
     fn platform(&mut self, shape: Shape, b: Aabb2, y0: f32, y1: f32, paint: Paint) {
         let c = b.center();
         let footprint = match shape {
-            Shape::Box | Shape::Rounded | Shape::Prism => Footprint::Aabb(b),
+            Shape::Box | Shape::Rounded | Shape::Prism | Shape::Shell | Shape::BridgeArch => {
+                Footprint::Aabb(b)
+            }
             Shape::Cylinder | Shape::Cone | Shape::Sphere | Shape::Blob | Shape::Fir => {
                 Footprint::Circle {
                     center: c,

@@ -13,9 +13,14 @@ wasm:
 web:
     cd crates/client && trunk build
 
-# Fetch a landmark's streets from OpenStreetMap into crates/game/maps (union-square, rockefeller, or all).
+# Fetch a landmark's streets from OpenStreetMap into crates/game/maps (union-square, rockefeller, sydney, or all).
 bake landmark="all":
     cargo run -p osmbake -- {{landmark}}
+    if [ "{{landmark}}" = "sydney" ] || [ "{{landmark}}" = "all" ]; then just props; fi
+
+# Redraw the ground from the local Sydney map, and rebuild the scenery.
+props:
+    cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far @sydney @shell crates/art/assets/props.bin
 
 serve:
     cd crates/client && trunk build --release && cd ../.. && cargo run -p server
