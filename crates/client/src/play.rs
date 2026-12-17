@@ -64,7 +64,8 @@ pub struct Ui {
     pub hud: RwSignal<Option<Hud>>,
     /// The final standings, while the results show.
     pub standings: RwSignal<Vec<ui::Row>>,
-    pub toasts: RwSignal<Vec<Toast>>,
+    /// The latest message, which replaces any before it.
+    pub toast: RwSignal<Option<Toast>>,
     /// You left the running round and wait in the lobby for the next one.
     pub benched: RwSignal<bool>,
     pub sound: RwSignal<bool>,
@@ -87,7 +88,7 @@ impl Ui {
             refused: RwSignal::new(None),
             hud: RwSignal::new(None),
             standings: RwSignal::new(Vec::new()),
-            toasts: RwSignal::new(Vec::new()),
+            toast: RwSignal::new(None),
             goals: RwSignal::new(true),
             benched: RwSignal::new(false),
             sound: RwSignal::new(true),
@@ -129,7 +130,7 @@ pub struct Play {
     pub gpu_status: String,
     pub canvas: Option<HtmlCanvasElement>,
     size: [u32; 2],
-    toasts: Vec<Toast>,
+    toast: Option<Toast>,
     pub audio: Audio,
     ears: Ears,
     /// Left the running round: shown the lobby until the next round starts.
@@ -173,7 +174,7 @@ impl Play {
             gpu_status: "starting".into(),
             canvas: None,
             size: [0, 0],
-            toasts: Vec::new(),
+            toast: None,
             audio: Audio::new(),
             ears: Ears::default(),
             benched: false,
@@ -225,7 +226,7 @@ impl Play {
             Some(Event::Caught { hider, .. }) => {
                 let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
                 let roster = roster.unwrap_or_default();
-                self.toasts.push(Toast {
+                self.toast = Some(Toast {
                     text: ui::caught(&ui::name_of(&roster, hider)),
                     until_ms: now + TOAST_MS,
                 });
@@ -233,7 +234,7 @@ impl Play {
             Some(Event::Thawed { hider, by }) => {
                 let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
                 let roster = roster.unwrap_or_default();
-                self.toasts.push(Toast {
+                self.toast = Some(Toast {
                     text: if hider == by {
                         ui::thawed_out(&ui::name_of(&roster, hider))
                     } else {
@@ -246,7 +247,7 @@ impl Play {
                 let map = self.map(now);
                 let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
                 let roster = roster.unwrap_or_default();
-                self.toasts.push(Toast {
+                self.toast = Some(Toast {
                     text: ui::delivered(&ui::name_of(&roster, by), map),
                     until_ms: now + TOAST_MS,
                 });
@@ -255,7 +256,7 @@ impl Play {
                 let map = self.map(now);
                 let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
                 let roster = roster.unwrap_or_default();
-                self.toasts.push(Toast {
+                self.toast = Some(Toast {
                     text: ui::freed(&ui::name_of(&roster, hider), map),
                     until_ms: now + TOAST_MS,
                 });
@@ -497,9 +498,9 @@ pub fn sync(sh: &Shared) {
         p.perf.shown_at = now;
         perf_line(p.perf.frames.len(), p.perf.triangles)
     });
-    p.toasts.retain(|t| t.until_ms > now);
+    p.toast = p.toast.take().filter(|t| t.until_ms > now);
     let ui = p.ui;
-    let toasts = p.toasts.clone();
+    let toast = p.toast.clone();
     let gpu = p.gpu_status.clone();
     let camera = p.camera;
     let (sound, music) = (p.audio.sound_on(), p.audio.music_on());
@@ -558,7 +559,7 @@ pub fn sync(sh: &Shared) {
     set(ui.standings, standings);
     set(ui.minimap, map);
     set(ui.cover, cover);
-    set(ui.toasts, toasts);
+    set(ui.toast, toast);
     set(ui.gpu, gpu);
     set(ui.sound, sound);
     set(ui.music, music);

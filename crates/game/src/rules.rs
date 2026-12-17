@@ -177,7 +177,7 @@ pub struct Tuning {
     pub seeker_speed: f32,
     #[serde(deserialize_with = "finite")]
     pub hider_speed: f32,
-    /// Each build's jump height, and an angel's climb, times this.
+    /// Each walking build's jump height, times this.
     #[serde(deserialize_with = "finite")]
     pub jump: f32,
     /// A carrier's speed, times this.
@@ -257,17 +257,25 @@ pub const SPEEDY_JUMP: f32 = 1.1;
 pub const BOUNCY_SPEED: f32 = 0.8;
 pub const BOUNCY_JUMP: f32 = 3.8;
 pub const PLAIN_JUMP: f32 = 2.0 * JUMP_APEX;
-/// An angel rises, glides, and dives at this share of Santa's speeds.
-pub const WINGED_LIFT: f32 = 0.6;
+/// An angel runs and flies at this share of Santa's speed, whatever the
+/// difficulty, so Santa barely gains on one in the air.
+pub const WINGED_SPEED: f32 = 0.95;
+/// And rises, glides, and dives at this share of Santa's, whatever the
+/// jump knob.
+pub const WINGED_LIFT: f32 = 0.95;
 
-/// How a hider in `costume` moves when hiders run at `speed` and jump
-/// `jump` times their build's height.
-pub fn stride(costume: Costume, speed: f32, jump: f32) -> Stride {
+/// How a hider in `costume` moves under `t`, slowed if `carrying` a gift.
+pub fn stride(costume: Costume, t: Tuning, carrying: bool) -> Stride {
+    let speed = t.speed(Role::Hider, carrying);
+    let jump = t.jump;
     match costume.build() {
         Build::Plain => Stride::hop(speed, PLAIN_JUMP * jump),
         Build::Speedy => Stride::hop(speed * SPEEDY_SPEED, SPEEDY_JUMP * jump),
         Build::Bouncy => Stride::hop(speed * BOUNCY_SPEED, BOUNCY_JUMP * jump),
-        Build::Winged => Stride::wings(speed, Flight::SLEIGH.scaled(WINGED_LIFT * jump)),
+        Build::Winged => Stride::wings(
+            t.speed(Role::Seeker, carrying) * WINGED_SPEED,
+            Flight::SLEIGH.scaled(WINGED_LIFT),
+        ),
     }
 }
 
@@ -280,10 +288,9 @@ pub fn mobility(phase: Phase, a: &AvatarState, tuning: Tuning, carrying: bool) -
             (phase, a.role),
             (Phase::Hiding { .. }, Role::Hider) | (Phase::Seeking { .. }, _)
         );
-    let speed = tuning.speed(a.role, carrying);
     moving.then(|| match a.role {
-        Role::Seeker => Stride::sleigh(speed, tuning.sleigh()),
-        Role::Hider => stride(a.costume, speed, tuning.jump),
+        Role::Seeker => Stride::sleigh(tuning.speed(Role::Seeker, carrying), tuning.sleigh()),
+        Role::Hider => stride(a.costume, tuning, carrying),
     })
 }
 
@@ -475,9 +482,9 @@ mod tests {
     }
 
     #[test]
-    fn an_angel_runs_at_the_plain_speed_and_flies_slower_up_than_santa() {
+    fn an_angel_runs_nearly_at_santas_speed_and_flies_a_little_slower_up() {
         let (ran, _) = run_and_jump(Costume::Angel, 20);
-        assert!((ran - Tuning::default().hider_speed).abs() < 1e-3, "{ran}");
+        assert!((ran - SEEKER_SPEED * WINGED_SPEED).abs() < 1e-3, "{ran}");
         let world = World::open();
         let seek = Phase::Seeking { until: Tick(999) };
         let t = Tuning::default();
@@ -501,6 +508,33 @@ mod tests {
             angel.body = advance(seek, &angel, t, false, &Input::default(), &world);
         }
         assert!(angel.body.y > 0.0, "glides down slowly, not falls");
+    }
+
+    #[test]
+    fn an_angel_in_the_air_keeps_nearly_santas_pace_at_every_difficulty() {
+        let world = World::open();
+        let seek = Phase::Seeking { until: Tick(999) };
+        let fly = Input {
+            mv: Vec2::new(1.0, 0.0),
+            jump: true,
+            ..Input::default()
+        };
+        for d in Difficulty::ALL {
+            for ease in [0, 50, MAX_EASE] {
+                let t = Tuning::at([ease; KNOBS], 1, d);
+                let mut angel = avatar(Role::Hider, Status::Active, Costume::Angel);
+                let mut santa = plain(Role::Seeker, Status::Active);
+                // Short of the lowest sleigh ceiling, so neither stops.
+                for _ in 0..5 {
+                    angel.body = advance(seek, &angel, t, false, &fly, &world);
+                    santa.body = advance(seek, &santa, t, false, &fly, &world);
+                }
+                let across = angel.body.pos.length() / santa.body.pos.length();
+                let up = angel.body.y / santa.body.y;
+                assert!((0.9..1.0).contains(&across), "{d:?} {ease}: across {across}");
+                assert!((0.9..1.0).contains(&up), "{d:?} {ease}: up {up}");
+            }
+        }
     }
 
     #[test]
@@ -587,7 +621,7 @@ mod tests {
     #[test]
     fn the_jump_knob_scales_every_builds_jump_twice_the_old_heights() {
         let t = Tuning::at([MAX_EASE; KNOBS], 1, Difficulty::Medium);
-        let jump = |c| stride(c, 1.0, t.jump).jump_apex;
+        let jump = |c| stride(c, t, false).jump_apex;
         assert_eq!(jump(Costume::Gingerbread), PLAIN_JUMP * t.jump);
         assert_eq!(
             (PLAIN_JUMP, SPEEDY_JUMP, BOUNCY_JUMP),
@@ -613,7 +647,7 @@ mod tests {
                 let t = Tuning::at([ease; KNOBS], 1, d);
                 for c in Costume::WARDROBE {
                     for carrying in [false, true] {
-                        let s = stride(c, t.speed(Role::Hider, carrying), t.jump).speed;
+                        let s = stride(c, t, carrying).speed;
                         assert!(s < SEEKER_SPEED, "{d:?} {ease} {c:?}: {s}");
                     }
                 }

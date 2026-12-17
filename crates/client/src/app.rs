@@ -16,7 +16,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Element, KeyboardEvent, MouseEvent, PointerEvent};
+use web_sys::{Element, KeyboardEvent, MouseEvent, PointerEvent, TouchEvent};
 
 use crate::collab::{self, Session};
 use crate::debug;
@@ -561,11 +561,7 @@ fn RoomView(entry: Entry) -> impl IntoView {
             }}
             <ul class="toasts" data-testid="toasts">
                 {move || {
-                    ui.toasts
-                        .get()
-                        .into_iter()
-                        .map(|t| view! { <li>{t.text}</li> })
-                        .collect_view()
+                    ui.toast.get().map(|t| view! { <li>{t.text}</li> })
                 }}
             </ul>
             <PauseCover sv ui/>
@@ -1259,6 +1255,10 @@ fn TouchControls(sv: Sv, steers: Signal<Steers>) -> impl IntoView {
                 on:pointerup=move |e: PointerEvent| on_pad(sv, kind, held, &e, Finger::Up)
                 on:pointercancel=move |e: PointerEvent| on_pad(sv, kind, held, &e, Finger::Up)
                 on:contextmenu=move |e: MouseEvent| e.prevent_default()
+                // A phone may take an up or down drag as a page scroll and
+                // cancel the stick, so the pad's own touches never scroll.
+                on:touchstart=move |e: TouchEvent| e.prevent_default()
+                on:touchmove=move |e: TouchEvent| e.prevent_default()
             >
                 <i class="slot"></i>
                 <b class="end">{ends[0]}</b>
