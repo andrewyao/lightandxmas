@@ -1221,7 +1221,7 @@ enum Steers {
     Santa,
     /// The walk stick on the left and a Jump button on the right.
     Walker,
-    /// The walk stick on the left and a climb stick on the right.
+    /// A climb stick on the left, as Santa's, and the walk stick on the right.
     Angel,
 }
 
@@ -1299,8 +1299,8 @@ fn TouchControls(sv: Sv, steers: Signal<Steers>) -> impl IntoView {
             }
             .into_any(),
             Steers::Angel => view! {
-                {pad("left", left, Pad::Walk)}
-                {pad("right", right, Pad::Rocker(Rocker::Vertical))}
+                {pad("left", left, Pad::Rocker(Rocker::Vertical))}
+                {pad("right", right, Pad::Walk)}
             }
             .into_any(),
         }

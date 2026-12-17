@@ -11,8 +11,9 @@
 //! On a touch screen (`touch`), Santa climbs or dives on one stick and turns
 //! on another. A hider walks on a round stick: it runs the way the stick
 //! points, turning toward that side, or backs up when pulled straight back.
-//! An angel climbs or dives on a second stick, as Santa does. Every stick
-//! pushes by how far the thumb is from its middle.
+//! An angel climbs or dives on a stick on the left, as Santa does, and
+//! walks on the round stick on the right. Every stick pushes by how far
+//! the thumb is from its middle.
 //!
 //! `mv.x` is forward and `mv.y` strafe-right, as `game::Input` reads them.
 
@@ -30,6 +31,9 @@ const MAX_CATCH_UP: u32 = 4;
 const TURN_PER_PX: f32 = 0.004;
 /// Radians per second A/D or Left/Right turn.
 const KEY_TURN_RATE: f32 = 2.6;
+/// Radians per second Santa's turn stick turns at full push: gentler
+/// than the keys, so a thumb nudges the sleigh rather than swinging it.
+const PAD_TURN_RATE: f32 = 1.7;
 /// The walk stick pulled within this many radians of straight back backs
 /// up rather than turning round.
 const BACK_CONE: f32 = PI / 6.0;
@@ -208,7 +212,7 @@ impl Controls {
         }
         let right = match (self.walking(), self.steer) {
             (Some((_, turn)), _) => turn,
-            (None, Some(steer)) => steer,
+            (None, Some(steer)) => steer * (PAD_TURN_RATE / KEY_TURN_RATE),
             (None, None) => self.axis(Dir::Right, Dir::Left),
         };
         if right != 0.0 {
@@ -435,15 +439,36 @@ mod tests {
             c.intent().1
         };
         assert!(
-            (turned(-1.0) - KEY_TURN_RATE * 0.5).abs() < 1e-4,
+            (turned(-1.0) - PAD_TURN_RATE * 0.5).abs() < 1e-4,
             "hard left"
         );
         assert!(
-            (turned(-0.3) - KEY_TURN_RATE * 0.15).abs() < 1e-4,
+            (turned(-0.3) - PAD_TURN_RATE * 0.15).abs() < 1e-4,
             "gentle left"
         );
-        assert!((turned(0.5) + KEY_TURN_RATE * 0.25).abs() < 1e-4, "right");
+        assert!((turned(0.5) + PAD_TURN_RATE * 0.25).abs() < 1e-4, "right");
         assert_eq!(turned(0.0), 0.0, "straight on");
+    }
+
+    #[test]
+    fn santas_turn_pad_at_full_push_turns_gentler_than_the_keys() {
+        let mut pad = Controls::default();
+        pad.set_santa(true);
+        pad.spin(0.0);
+        pad.stick(Rocker::Horizontal, Some(-1.0));
+        let mut keys = Controls::default();
+        keys.set_santa(true);
+        keys.spin(0.0);
+        keys.key(Dir::Left, true);
+        for i in 1..=10 {
+            pad.spin(f64::from(i) * 50.0);
+            keys.spin(f64::from(i) * 50.0);
+        }
+        let (by_pad, by_keys) = (pad.intent().1, keys.intent().1);
+        assert!(
+            0.0 < by_pad && by_pad < by_keys * 0.8,
+            "pad {by_pad} keys {by_keys}"
+        );
     }
 
     #[test]
