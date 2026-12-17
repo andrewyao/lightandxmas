@@ -6,7 +6,7 @@ use client::input::{Controls, Dir};
 use client::minimap;
 use client::rooms;
 use client::touch::{Rocker, Stick};
-use client::ui::{self, Brief, Camera, Cover, Screen};
+use client::ui::{self, Camera, Cover, Screen};
 use game::rooms::Listing;
 use game::rules::MAX_EASE;
 use game::{Difficulty, LobbyConfig, MapChoice};
@@ -755,23 +755,6 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 />
             </section>
             <details class="advanced"><summary>"Advanced"</summary>
-                <label class="row">
-                    <span class="label">"You play"</span>
-                    <select
-                        data-testid="host-plays"
-                        title="Your part in the next round only, to try it out"
-                        prop:value=move || ui::part_key(config.get().host_plays)
-                        on:change=move |e| {
-                            let host_plays = ui::part_of(&event_target_value(&e));
-                            send.run(LobbyConfig { host_plays, ..config.get() });
-                        }
-                    >
-                        {ui::part_choices()
-                            .into_iter()
-                            .map(|(key, label)| view! { <option value=key>{label}</option> })
-                            .collect_view()}
-                    </select>
-                </label>
                 <div class="fields">
                     <label class="row">
                         <span class="label">"Seed"</span>
@@ -862,7 +845,28 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                     {host_controls}
                 </Show>
             </fieldset>
+            <label class="row character">
+                <span class="label">"You play"</span>
+                <select
+                    data-testid="you-play"
+                    title="Your part every round: Santa while a sleigh is free, or who you hide as"
+                    prop:value=move || ui::part_key(ui.lobby.get().and_then(|l| l.plays))
+                    on:change=move |e| {
+                        let plays = ui::part_of(&event_target_value(&e));
+                        sv.with_value(|sh| sh.borrow().pick(plays));
+                    }
+                >
+                    {ui::part_choices()
+                        .into_iter()
+                        .map(|(key, label)| view! { <option value=key>{label}</option> })
+                        .collect_view()}
+                </select>
+            </label>
             <p class="countdown" data-testid="countdown">{countdown}</p>
+            {move || {
+                let lobby = ui.lobby.get()?;
+                lobby.countdown.is_some().then(|| view! { <GuideCards map=lobby.config.map/> })
+            }}
             {move || {
                 if ui.benched.get() {
                     benched().into_any()
@@ -996,19 +1000,6 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
             >
                 "♪"
             </button>
-            <Show when=move || ui.hud.with(|h| h.as_ref().is_some_and(|h| h.brief.is_some()))>
-                <button
-                    class="goals-toggle"
-                    class:off=move || !ui.goals.get()
-                    data-testid="goals-toggle"
-                    aria-pressed=move || ui.goals.get().to_string()
-                    title=move || if ui.goals.get() { "Hide the goals" } else { "Show the goals" }
-                    on:mousedown=|e: MouseEvent| e.prevent_default()
-                    on:click=move |_| ui.goals.update(|g| *g = !*g)
-                >
-                    "Goals"
-                </button>
-            </Show>
             <Show when=is_host>
                 <button
                     class="icon"
@@ -1091,22 +1082,12 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                     </div>
                                 }
                             })}
-                        {if h.blind {
-                            view! {
-                                <div class="blind" data-testid="blind">
-                                    <p>{format!("Eyes shut, Santa… {}", h.seconds)}</p>
-                                    <p class="note">"Everyone is hiding round the house. Not yet, Santa!"</p>
-                                    {h.brief.clone().map(|b| view! { <BriefCard brief=b/> })}
-                                </div>
-                            }
-                                .into_any()
-                        } else {
-                            h.brief
-                                .clone()
-                                .filter(|_| ui.goals.get())
-                                .map(|b| view! { <BriefCard brief=b/> })
-                                .into_any()
-                        }}
+                        {h.blind.then(|| view! {
+                            <div class="blind" data-testid="blind">
+                                <p>{format!("Eyes shut, Santa… {}", h.seconds)}</p>
+                                <p class="note">"Everyone is hiding round the house. Not yet, Santa!"</p>
+                            </div>
+                        })}
                         <Show when=move || h.hint>
                         <p class="hint mouse-only">
                             {if seeker {
@@ -1125,12 +1106,27 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
     }
 }
 
+/// How to play, under the countdown: both sides' goals and keys, since
+/// nobody knows yet who is Santa.
 #[component]
-fn BriefCard(brief: Brief) -> impl IntoView {
+fn GuideCards(map: game::MapChoice) -> impl IntoView {
     view! {
-        <div class="brief" data-testid="brief">
-            <h1>{brief.title}</h1>
-            <ul>{brief.lines.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul>
+        <div class="guide" data-testid="guide">
+            {ui::guide(map)
+                .into_iter()
+                .map(|g| {
+                    view! {
+                        <div class="side">
+                            <h2>{g.title}</h2>
+                            <ul>{g.goals.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul>
+                            <ul class="keys mouse-only">
+                                {g.keys.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}
+                            </ul>
+                        </div>
+                    }
+                })
+                .collect_view()}
+            <p class="note mouse-only">{ui::GUIDE_FOOTER}</p>
         </div>
     }
 }

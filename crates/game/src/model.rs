@@ -161,9 +161,6 @@ pub struct LobbyConfig {
     /// How clever every bot plays, and how many Santas `rules::santas`
     /// draws.
     pub difficulty: Difficulty,
-    /// The host's part in the next round, to try one out. `None` draws it
-    /// like everyone's. The room clears it once that round starts.
-    pub host_plays: Option<Part>,
     /// Where the round is played.
     pub map: MapChoice,
 }
@@ -269,7 +266,6 @@ impl Default for LobbyConfig {
             seek_secs: 180,
             ease: MAX_EASE / 2,
             difficulty: Difficulty::Medium,
-            host_plays: None,
             map: MapChoice::Room,
         }
     }
@@ -296,6 +292,9 @@ pub struct Member {
     pub control: Control,
     pub seat: Seat,
     pub link: Link,
+    /// The part a human asked to play, every round until it picks again.
+    /// `None` takes what the draw gives, as bots do.
+    pub plays: Option<Part>,
 }
 
 /// One avatar in a snapshot.

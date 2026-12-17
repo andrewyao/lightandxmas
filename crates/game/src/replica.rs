@@ -186,6 +186,12 @@ impl Replica {
         wire::frame(&ClientMsg::Rename(name.into()))
     }
 
+    /// The part to ask for from the next round on, or `None` for what
+    /// the draw gives.
+    pub fn pick(part: Option<crate::model::Part>) -> Frame {
+        wire::frame(&ClientMsg::Pick(part))
+    }
+
     pub fn configure(config: LobbyConfig) -> Frame {
         wire::frame(&ClientMsg::Configure(config))
     }

@@ -23,7 +23,7 @@ pub const MAX_CLIENT_FRAME: usize = 64 * 1024;
 /// refuses a WebSocket message over 1 MiB.
 pub const MAX_SERVER_FRAME: usize = 768 * 1024;
 
-pub(crate) const VERSION: u8 = 26;
+pub(crate) const VERSION: u8 = 27;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +75,9 @@ pub(crate) enum ClientMsg {
     Rename(String),
     /// The host stops the whole room's clock, or starts it again.
     Pause(bool),
+    /// The part the player asks for from the next round on; `None` takes
+    /// what the draw gives.
+    Pick(Option<crate::model::Part>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -414,23 +417,13 @@ mod tests {
     }
 
     #[test]
-    fn a_lobby_config_carries_its_players_each_difficulty_and_the_hosts_part_and_rejects_an_unknown_difficulty()
+    fn a_lobby_config_carries_its_players_each_difficulty_and_map_and_rejects_an_unknown_difficulty()
      {
         use crate::model::Difficulty;
         for (players, difficulty) in [10, 2, 33].into_iter().zip(Difficulty::ALL) {
             let config = LobbyConfig {
                 players,
                 difficulty,
-                ..LobbyConfig::default()
-            };
-            assert_eq!(decode::<LobbyConfig>(&encode(&config)), Ok(config));
-        }
-        for host_plays in [
-            Some(crate::model::Part::Santa),
-            Some(crate::model::Part::Hider(crate::Costume::Angel)),
-        ] {
-            let config = LobbyConfig {
-                host_plays,
                 ..LobbyConfig::default()
             };
             assert_eq!(decode::<LobbyConfig>(&encode(&config)), Ok(config));
@@ -442,10 +435,9 @@ mod tests {
             };
             assert_eq!(decode::<LobbyConfig>(&encode(&config)), Ok(config));
         }
-        // The difficulty comes just before the host's part, here none,
-        // and the map, here the room.
+        // The difficulty comes just before the map, here the room.
         let mut bytes = encode(&LobbyConfig::default());
-        let last = bytes.len() - 3;
+        let last = bytes.len() - 2;
         assert_eq!(bytes[last], Difficulty::Medium as u8);
         bytes[last] = Difficulty::ALL.len() as u8;
         assert_eq!(

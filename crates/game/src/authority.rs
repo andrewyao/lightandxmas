@@ -62,6 +62,8 @@ enum Presence {
 struct Human {
     name: String,
     presence: Presence,
+    /// The part it asked for, every round until it picks again.
+    plays: Option<Part>,
 }
 
 #[derive(Debug)]
@@ -261,6 +263,7 @@ impl Room {
                     Human {
                         name,
                         presence: Presence::Connected(conn),
+                        plays: None,
                     },
                 );
                 self.host.get_or_insert(id);
@@ -306,6 +309,10 @@ impl Room {
             ClientMsg::Rename(name) => {
                 self.humans.get_mut(&from).expect("connected").name =
                     clean_name(&name, from.0 - self.id_offset());
+                self.push_roster(&mut step);
+            }
+            ClientMsg::Pick(plays) => {
+                self.humans.get_mut(&from).expect("connected").plays = plays;
                 self.push_roster(&mut step);
             }
             ClientMsg::Input(input) => {
@@ -495,6 +502,7 @@ impl Room {
                         Seat::Spectating
                     },
                     link: if online { Link::Online } else { Link::Away },
+                    plays: h.plays,
                 }
             })
             .collect();
@@ -507,6 +515,7 @@ impl Room {
                         control: Control::Bot,
                         seat: Seat::Playing,
                         link: Link::Online,
+                        plays: None,
                     });
                 }
             }
@@ -594,16 +603,18 @@ impl Room {
         tuning.sleigh_top *= world.sky;
         let nav = NavGrid::new(&world);
 
-        // The host's pick holds for this round only.
-        let pick = self.config.host_plays.take().zip(self.host);
-        let fixed = pick.map(|(part, id)| {
-            let role = match part {
-                Part::Santa => Role::Seeker,
-                Part::Hider(_) => Role::Hider,
-            };
-            (id, role)
-        });
-        let places = seat(&seated, santas, fixed, &mut self.rng, &world);
+        let plays = |id: PlayerId| self.humans.get(&id).and_then(|h| h.plays);
+        let wants: BTreeMap<PlayerId, Role> = seated
+            .iter()
+            .filter_map(|&id| {
+                let role = match plays(id)? {
+                    Part::Santa => Role::Seeker,
+                    Part::Hider(_) => Role::Hider,
+                };
+                Some((id, role))
+            })
+            .collect();
+        let places = seat(&seated, santas, &wants, &mut self.rng, &world);
         let mut avatars = BTreeMap::new();
         for &Place { id, role, pos } in &places {
             let driver = if self.humans.contains_key(&id) {
@@ -630,8 +641,8 @@ impl Room {
                 body,
                 role,
                 status: Status::Active,
-                costume: match pick {
-                    Some((Part::Hider(c), host)) if host == id => c,
+                costume: match plays(id) {
+                    Some(Part::Hider(c)) => c,
                     _ => Costume::of(id),
                 },
                 score: Score::default(),
@@ -1075,12 +1086,13 @@ struct Place {
 /// and someone always does. Santas take the first spawns, so the first
 /// takes the spawn set apart for it; a player beyond the world's spawns
 /// starts beside one.
-/// Places `players` and draws `santas` of them as Santa, but for `fixed`,
-/// a player whose role is already set, if it plays.
+/// A player in `wants` is drawn first for the role it asked for: those
+/// asking to seek fill Santa's seats before anyone else, and those asking
+/// to hide seek only if nobody else is left to.
 fn seat(
     players: &[PlayerId],
     santas: u8,
-    fixed: Option<(PlayerId, Role)>,
+    wants: &BTreeMap<PlayerId, Role>,
     rng: &mut Rng,
     world: &World,
 ) -> Vec<Place> {
@@ -1097,27 +1109,23 @@ fn seat(
     let santas = usize::from(santas)
         .min(players.len().saturating_sub(1))
         .max(1);
-    let mut order = players.to_vec();
-    let last = order.len().saturating_sub(1);
-    // Santas are drawn into `order[..santas]` from `order[from..to]`.
-    let (from, to) =
-        match fixed.and_then(|(id, role)| Some((order.iter().position(|&p| p == id)?, role))) {
-            Some((i, Role::Seeker)) => {
-                order.swap(0, i);
-                (1, order.len())
-            }
-            Some((i, Role::Hider)) => {
-                order.swap(i, last);
-                (0, last)
-            }
-            None => (0, order.len()),
-        };
-    for i in from..santas.min(to) {
-        let j = i + rng.below(to - i);
-        order.swap(i, j);
+    let want = |p: &&PlayerId| wants.get(p).copied();
+    let groups = [Some(Role::Seeker), None, Some(Role::Hider)]
+        .map(|w| players.iter().filter(|p| want(p) == w).copied().collect::<Vec<_>>());
+    // Each group in turn fills what is left of Santa's seats, drawn at random.
+    let (mut seekers, mut hiders) = (Vec::new(), Vec::new());
+    for mut group in groups {
+        let take = santas.saturating_sub(seekers.len()).min(group.len());
+        for i in 0..take {
+            let j = i + rng.below(group.len() - i);
+            group.swap(i, j);
+        }
+        hiders.extend(group.split_off(take));
+        seekers.extend(group);
     }
-    order
+    seekers
         .into_iter()
+        .chain(hiders)
         .enumerate()
         .map(|(i, id)| Place {
             id,

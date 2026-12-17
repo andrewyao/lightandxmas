@@ -514,7 +514,7 @@ fn seat_draws_exactly_the_santas_and_always_leaves_a_hider() {
             let places = seat(
                 &ids(1, n),
                 santas,
-                None,
+                &BTreeMap::new(),
                 &mut Rng::new(u64::from(n)),
                 &world,
             );
@@ -533,7 +533,7 @@ fn seat_draws_humans_and_bots_alike_and_the_same_seed_draws_the_same() {
     let world = World::open();
     let (humans, bots) = (ids(1, 2), ids(10, 4));
     let players: Vec<PlayerId> = humans.iter().chain(&bots).copied().collect();
-    let draw = |seed| seekers(&seat(&players, 2, None, &mut Rng::new(seed), &world));
+    let draw = |seed| seekers(&seat(&players, 2, &BTreeMap::new(), &mut Rng::new(seed), &world));
     let mut ever = BTreeSet::new();
     for seed in 0..30 {
         assert_eq!(draw(seed), draw(seed), "seed {seed}");
@@ -545,35 +545,48 @@ fn seat_draws_humans_and_bots_alike_and_the_same_seed_draws_the_same() {
 }
 
 #[test]
-fn seat_keeps_a_fixed_role_and_still_draws_the_rest() {
+fn seat_keeps_a_wished_role_and_still_draws_the_rest() {
     let world = World::open();
     let players = ids(1, 6);
     let host = PlayerId(3);
     for seed in 0..30 {
         let role = |places: &[Place]| places.iter().find(|p| p.id == host).map(|p| p.role);
-        let as_santa = seat(
-            &players,
-            2,
-            Some((host, Role::Seeker)),
-            &mut Rng::new(seed),
-            &world,
-        );
+        let draw = |role| {
+            let wants = BTreeMap::from([(host, role)]);
+            seat(&players, 2, &wants, &mut Rng::new(seed), &world)
+        };
+        let as_santa = draw(Role::Seeker);
         assert_eq!(role(&as_santa), Some(Role::Seeker));
         assert_eq!(seekers(&as_santa).len(), 2);
-        let as_hider = seat(
-            &players,
-            2,
-            Some((host, Role::Hider)),
-            &mut Rng::new(seed),
-            &world,
-        );
+        let as_hider = draw(Role::Hider);
         assert_eq!(role(&as_hider), Some(Role::Hider));
         assert_eq!(seekers(&as_hider).len(), 2);
     }
 }
 
 #[test]
-fn the_host_plays_the_part_it_picked_for_one_round_only() {
+fn more_wishing_for_santa_than_sleighs_draws_among_them_and_a_hider_always_hides() {
+    let world = World::open();
+    let players = ids(1, 6);
+    let all = |role| players.iter().map(|&p| (p, role)).collect::<BTreeMap<_, _>>();
+    let keen = BTreeMap::from([(PlayerId(2), Role::Seeker), (PlayerId(5), Role::Seeker)]);
+    let mut ever = BTreeSet::new();
+    for seed in 0..30 {
+        let places = seat(&players, 1, &keen, &mut Rng::new(seed), &world);
+        let s = seekers(&places);
+        assert_eq!(s.len(), 1);
+        assert!(keen.contains_key(&s[0]), "seed {seed}: {s:?}");
+        ever.extend(s);
+        let places = seat(&players, 2, &all(Role::Seeker), &mut Rng::new(seed), &world);
+        assert_eq!(seekers(&places).len(), 2, "no more Santas than drawn");
+        let places = seat(&players, 2, &all(Role::Hider), &mut Rng::new(seed), &world);
+        assert_eq!(seekers(&places).len(), 2, "someone must seek");
+    }
+    assert_eq!(ever.len(), 2, "either keen player may get the sleigh");
+}
+
+#[test]
+fn a_player_plays_the_part_it_picked_every_round() {
     for (part, role, costume) in [
         (Part::Santa, Role::Seeker, None),
         (
@@ -589,30 +602,54 @@ fn the_host_plays_the_part_it_picked_for_one_round_only() {
     ] {
         for seed in 0..8 {
             let mut net = Net::new(seed);
-            let host = net.join(1, None);
+            net.join(1, None);
+            let guest = net.join(2, None);
+            net.send(2, &ClientMsg::Pick(Some(part)));
+            let (_, roster) = last_roster(&net.take(1));
+            let line = roster.iter().find(|m| m.id == guest).expect("on the roster");
+            assert_eq!(line.plays, Some(part), "the room sees it");
             net.configure(
                 1,
                 LobbyConfig {
                     seed: Some(seed),
-                    host_plays: Some(part),
                     ..config(6)
                 },
             );
-            net.start(1);
-            let me = round(&mut net).avatars[&host].state;
-            assert_eq!(me.role, role, "{part:?} seed {seed}");
-            if let Some(c) = costume {
-                assert_eq!(me.costume, c);
+            for _ in 0..2 {
+                net.start(1);
+                let me = round(&mut net).avatars[&guest].state;
+                assert_eq!(me.role, role, "{part:?} seed {seed}");
+                if let Some(c) = costume {
+                    assert_eq!(me.costume, c);
+                }
+                net.send(1, &ClientMsg::ToLobby);
             }
-            assert_eq!(net.room.config().host_plays, None, "used up");
         }
     }
 }
 
 #[test]
+fn a_resumed_player_keeps_its_pick_and_may_clear_it() {
+    let mut net = Net::new(3);
+    net.join(1, None);
+    let guest = net.join(2, None);
+    let angel = Part::Hider(Costume::Angel);
+    net.send(2, &ClientMsg::Pick(Some(angel)));
+    net.leave(2);
+    net.join(3, Some(guest));
+    let plays = |net: &Net| {
+        let r = net.room.roster();
+        r.iter().find(|m| m.id == guest).and_then(|m| m.plays)
+    };
+    assert_eq!(plays(&net), Some(angel));
+    net.send(3, &ClientMsg::Pick(None));
+    assert_eq!(plays(&net), None);
+}
+
+#[test]
 fn santas_take_the_first_spawns() {
     let world = World::generate(1);
-    let places = seat(&ids(1, 6), 2, None, &mut Rng::new(4), &world);
+    let places = seat(&ids(1, 6), 2, &BTreeMap::new(), &mut Rng::new(4), &world);
     for (i, p) in places.iter().enumerate() {
         assert_eq!(p.pos, world.spawns[i]);
         assert_eq!(p.role == Role::Seeker, i < 2);

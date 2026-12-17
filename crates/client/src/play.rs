@@ -43,6 +43,8 @@ pub struct Lobby {
     pub humans: u8,
     pub config: LobbyConfig,
     pub roster: Vec<String>,
+    /// The part you asked to play, if any.
+    pub plays: Option<game::Part>,
     /// "Starting in 3…" while the room counts down to the round.
     pub countdown: Option<String>,
 }
@@ -75,8 +77,6 @@ pub struct Ui {
     pub cover: RwSignal<Option<Cover>>,
     /// Frames a second and triangles a frame, for the corner readout.
     pub perf: RwSignal<String>,
-    /// The goals card shows; the Goals button flips it.
-    pub goals: RwSignal<bool>,
 }
 
 impl Ui {
@@ -89,7 +89,6 @@ impl Ui {
             hud: RwSignal::new(None),
             standings: RwSignal::new(Vec::new()),
             toast: RwSignal::new(None),
-            goals: RwSignal::new(true),
             benched: RwSignal::new(false),
             sound: RwSignal::new(true),
             music: RwSignal::new(true),
@@ -419,6 +418,10 @@ impl Play {
         self.session.send(&game::Replica::configure(config));
     }
 
+    pub fn pick(&self, plays: Option<game::Part>) {
+        self.session.send(&game::Replica::pick(plays));
+    }
+
     pub fn start(&self) {
         self.session.send(&game::Replica::start());
     }
@@ -534,6 +537,11 @@ pub fn sync(sh: &Shared) {
                     .iter()
                     .map(|m| ui::roster_line(m, view.you, view.host))
                     .collect(),
+                plays: view
+                    .roster
+                    .iter()
+                    .find(|m| m.id == view.you)
+                    .and_then(|m| m.plays),
                 countdown: ui::countdown(&view),
             };
             let standings = match view.phase {

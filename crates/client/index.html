@@ -236,23 +236,18 @@
       .status .perf { font-variant-numeric: tabular-nums; color: #f1c75b; }
       .status .credit { display: block; color: inherit; text-decoration: none; }
       .results h1 { font-size: 28px; }
-      .brief { position: absolute; top: 100px; right: 12px; z-index: 1; pointer-events: none; width: min(320px, calc(50% - 20px)); box-sizing: border-box;
-        background: rgba(14, 18, 24, 0.78); border: 1px solid #f1c75b88; border-radius: 10px; padding: 8px 12px; text-align: left; }
-      .brief h1 { font-size: 15px; margin: 0 0 4px; }
-      .brief ul { list-style: none; margin: 0; padding: 0; font-size: 13px; font-weight: 400; }
-      .brief li { margin: 2px 0; }
-      .blind .brief { position: static; width: min(420px, 90%); margin-top: 22px; text-align: center; padding: 14px 22px; }
-      .blind .brief h1 { font-size: 24px; } .blind .brief ul { font-size: 15px; }
-      .topbar .goals-toggle.off { opacity: 0.6; }
-      @media (any-pointer: coarse) {
-        .brief { top: 96px; right: 8px; width: min(260px, calc(100% - 132px)); padding: 6px 10px; }
-        .brief h1 { font-size: 13px; } .brief ul { font-size: 11.5px; }
-      }
-      /* A phone on its side: the map and goals ride up beside the clock, and
+      .guide { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0 4px; text-align: left; }
+      .guide .side { background: rgba(14, 18, 24, 0.55); border: 1px solid #f1c75b55; border-radius: 10px; padding: 8px 12px; }
+      .guide h2 { font-size: 16px; margin: 0 0 4px; }
+      .guide ul { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+      .guide li { margin: 2px 0; }
+      .guide .keys { margin-top: 6px; padding-top: 4px; border-top: 1px solid #ffe6b021; opacity: 0.85; font-size: 12px; }
+      .guide .note { grid-column: 1 / -1; margin: 0; text-align: center; }
+      @media (max-width: 520px) { .guide { grid-template-columns: 1fr; } }
+      /* A phone on its side: the map rides up beside the clock, and
          the sticks shrink into the bottom corners, so nothing overlaps. */
       @media (any-pointer: coarse) and (max-height: 520px) {
         .minimap { top: 50px; width: 84px; height: 84px; }
-        .brief { top: 50px; width: min(240px, calc(50% - 150px)); max-height: calc(100% - 200px); overflow: hidden; }
         .pad { bottom: 12px; transform: scale(0.78); }
         .pad.left { left: 10px; transform-origin: bottom left; }
         .pad.right { right: 10px; transform-origin: bottom right; }
