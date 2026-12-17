@@ -331,15 +331,30 @@ pub fn shot(
 /// The house the lobby shows behind its panel, the same every time.
 pub const BACKDROP_SEED: u64 = 25;
 
-/// Santa's sleigh circling the tree above the presents while the lobby
-/// waits, `now_ms` into the circuit.
-pub fn circling_santa(now_ms: f64) -> AvatarView {
-    let a = (now_ms / 1000.0 * 0.3 % std::f64::consts::TAU) as f32;
+/// The lobby's preview of `map`, the same every time it is shown.
+pub fn backdrop_world(map: game::MapChoice) -> World {
+    World::for_map(map, BACKDROP_SEED, game::DEFAULT_HOUSES)
+}
+
+/// Half the living room's width, the backdrop's yardstick.
+const ROOM_HALF: f32 = 60.0;
+
+/// How much farther off the lobby's camera sits in `world` than in the
+/// living room, so a street map is seen whole rather than one block of it.
+fn backdrop_reach(world: &World) -> f32 {
+    let span = world.bounds.max - world.bounds.min;
+    (span.x.max(span.y) / (2.0 * ROOM_HALF)).max(1.0).sqrt()
+}
+
+/// Santa's sleigh circling the tree `reach` times as far out as in the
+/// living room while the lobby waits, `now_ms` into the circuit.
+pub fn circling_santa(now_ms: f64, reach: f32) -> AvatarView {
+    let a = (now_ms / 1000.0 * 0.3 / f64::from(reach) % std::f64::consts::TAU) as f32;
     let (sin, cos) = a.sin_cos();
     AvatarView {
         id: PlayerId(0),
         body: Body {
-            pos: Vec2::new(cos, sin) * 15.0,
+            pos: Vec2::new(cos, sin) * 15.0 * reach,
             yaw: (-sin).atan2(cos),
             y: 13.0 + (a * 3.0).sin(),
             vy: 0.0,
@@ -358,14 +373,17 @@ pub fn backdrop(
     now_ms: f64,
     gaits: &mut Gaits,
 ) -> (lightrender::OrbitCamera, Scene) {
-    let santa = circling_santa(now_ms);
+    let reach = backdrop_reach(world);
+    let santa = circling_santa(now_ms, reach);
     gaits.update(&[santa], now_ms);
     let mut cam = lightrender::OrbitCamera::new(Vec3::new(0.0, 9.0, 0.0));
     cam.yaw = (now_ms / 20000.0 % std::f64::consts::TAU) as f32;
-    cam.pitch = 0.32;
-    cam.distance = 42.0;
+    cam.pitch = 0.32 + 0.1 * (reach - 1.0).min(1.0);
+    cam.distance = 42.0 * reach;
     let mut scene = scene(world, &[santa], None, gaits);
     scene.wedges.clear();
+    // Seen from farther off, the fog starts farther off too.
+    scene.env.fog = scene.env.fog.map(|f| f + cam.distance - 42.0);
     (cam, scene)
 }
 
@@ -375,6 +393,30 @@ mod tests {
     use lightrender::Shape;
 
     use super::*;
+
+    #[test]
+    fn the_lobby_previews_the_chosen_map_from_far_enough_to_see_it() {
+        art::installed();
+        let mut gaits = Gaits::default();
+        let room = backdrop_world(game::MapChoice::Room);
+        assert_eq!(room.setting, Setting::Indoors);
+        let (near, _) = backdrop(&room, 0.0, &mut gaits);
+        for l in game::Landmark::ALL {
+            assert_ne!(
+                backdrop_world(game::MapChoice::Streets(l)).setting,
+                Setting::Indoors,
+                "{l:?}"
+            );
+        }
+        let sydney = backdrop_world(game::MapChoice::Streets(game::Landmark::Sydney));
+        let (far, _) = backdrop(&sydney, 0.0, &mut gaits);
+        assert!(
+            far.distance > near.distance,
+            "{} vs {}",
+            far.distance,
+            near.distance
+        );
+    }
 
     fn avatar(id: u32, role: Role, status: Status, pos: Vec2) -> AvatarView {
         AvatarView {

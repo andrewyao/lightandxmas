@@ -2,7 +2,8 @@
 //! afar, and through Santa's follow camera on the ground and aloft; his
 //! sleigh up close, landed and flying; and every hider costume in a row,
 //! one frozen, up close and from behind one of them; and frozen hiders
-//! hanging on the tree over its ring of pads; and a Gingerbread House.
+//! hanging on the tree over its ring of pads; a Gingerbread House; and the
+//! lobby's backdrop.
 //!
 //! cargo run -p client --example scenes -- [out-dir] [union-square|rockefeller|sydney]
 //!
@@ -80,7 +81,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|l| game::streets::Streets::decode(game::streets::baked(l)).ok())
         .map(|s| s.icons)
         .unwrap_or_default();
+    // The lobby's preview of this map, a few seconds into its circuit.
+    let (backdrop_cam, backdrop_scene) = {
+        let preview =
+            draw::backdrop_world(map.map_or(game::MapChoice::Room, game::MapChoice::Streets));
+        draw::backdrop(&preview, 4000.0, &mut Gaits::default())
+    };
     let mut shots = vec![
+        (
+            "backdrop".to_string(),
+            backdrop_cam.view(off.aspect()),
+            backdrop_scene,
+        ),
         ("top".to_string(), top.view(off.aspect()), aloft),
         ("wide".to_string(), wide.view(off.aspect()), scene.clone()),
     ];

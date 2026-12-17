@@ -120,8 +120,9 @@ pub struct Play {
     /// Last frame's camera distance; None restarts it at its full reach.
     zoom: Option<draw::Zoom>,
     gaits: Gaits,
-    /// The house behind the lobby, built the first time it shows.
-    backdrop: Option<game::World>,
+    /// The map behind the lobby, built when it first shows and again when
+    /// the host picks another.
+    backdrop: Option<(game::MapChoice, game::World)>,
     /// Turn the controls to face the avatar's spawn once it appears.
     align: bool,
     pub gpu: Option<lightrender::Gpu>,
@@ -327,13 +328,21 @@ impl Play {
         self.pump(now);
         self.listen(now);
         self.fit_canvas();
+        let map = self.map(now);
         let Some(gpu) = &mut self.gpu else { return };
         let aspect = gpu.aspect();
         let view = self.session.replica().map(|r| r.view(now));
         let Some((view, world)) = view.and_then(|v| v.world.map(|w| (v, w))) else {
-            let world = self
+            if self
                 .backdrop
-                .get_or_insert_with(|| game::World::generate(draw::BACKDROP_SEED));
+                .as_ref()
+                .is_none_or(|(shown, _)| *shown != map)
+            {
+                self.backdrop = Some((map, draw::backdrop_world(map)));
+            }
+            let Some((_, world)) = &self.backdrop else {
+                return;
+            };
             let (cam, scene) = draw::backdrop(world, now, &mut self.gaits);
             gpu.draw(&cam.view(aspect), &scene.draw());
             self.perf.drew(gpu, now);

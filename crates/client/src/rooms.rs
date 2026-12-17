@@ -12,6 +12,18 @@ pub fn next_room(listing: &Listing) -> Option<String> {
         .find(|name| !listing.rooms.iter().any(|r| &r.name == name))
 }
 
+/// What the home page offers: a new room, while the server has one to spare,
+/// and the rooms a player can join now.
+pub fn choices(listing: &Listing) -> (Option<String>, Vec<&str>) {
+    let open = listing
+        .rooms
+        .iter()
+        .filter(|r| unavailable(&r.summary).is_none())
+        .map(|r| r.name.as_str())
+        .collect();
+    (next_room(listing), open)
+}
+
 pub fn title(room: &str) -> String {
     match room
         .strip_prefix("room-")
@@ -30,10 +42,6 @@ pub fn unavailable(s: &Summary) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-pub fn occupancy(s: &Summary) -> String {
-    format!("{} / {} humans", s.players, s.capacity)
 }
 
 #[cfg(test)]
@@ -57,5 +65,9 @@ mod tests {
         l.full = true;
         assert_eq!(next_room(&l), None);
         assert_eq!(next_room(&Listing::new([])).as_deref(), Some("room-1"));
+        assert_eq!(choices(&l), (None, vec!["room-1"]));
+        l.full = false;
+        assert_eq!(choices(&l), (Some("room-2".into()), vec!["room-1"]));
+        assert_eq!(choices(&Listing::new([])), (Some("room-1".into()), vec![]));
     }
 }

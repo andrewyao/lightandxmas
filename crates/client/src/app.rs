@@ -304,15 +304,14 @@ fn NameForm(name: RwSignal<String>, done: Callback<String>) -> impl IntoView {
     }
 }
 
-/// What the game is, for someone arriving: played online with others, and
-/// never short of players, since bots take the seats nobody fills.
+/// What the game is, for someone arriving.
 #[component]
 fn Pitch() -> impl IntoView {
     view! {
         <p class="pitch" data-testid="pitch">
-            "Christmas freeze tag, online. Santa flies around the living room "
-            "freezing hiders; hiders thaw each other and try to outlast the clock. "
-            "Share a room link to play with friends. Bots fill empty seats."
+            "A multiplayer game of hide and seek where Santa flies around catching "
+            "all kinds of characters. Characters unfreeze each other and deliver "
+            "gifts to gingerbread houses to make more of them."
         </p>
     }
 }
@@ -371,7 +370,6 @@ fn Home(
             "Cannot reach the server. Retrying…"
         }
     };
-    let next = move || listing.get().and_then(|l| rooms::next_room(&l));
     // Pushes the room's shareable URL without reloading, then enters it.
     let enter = move |room: String, create: bool| {
         if web_sys::window()
@@ -390,40 +388,52 @@ fn Home(
             notice.set(Some("Could not open the room. Please try again.".into()));
         }
     };
+    let actions = move || {
+        let Some(l) = listing.get() else {
+            return view! { <p class="availability" data-testid="room-count">{status()}</p> }
+                .into_any();
+        };
+        let (new, open) = rooms::choices(&l);
+        let note = (new.is_none() && open.is_empty())
+            .then_some("Every room is busy. Check back in a moment.");
+        let label = if open.is_empty() {
+            "Start Game"
+        } else {
+            "Start new Game"
+        };
+        let joins = open
+            .into_iter()
+            .map(|room| {
+                let room = room.to_owned();
+                let title = rooms::title(&room);
+                view! {
+                    <button class="join" data-testid=format!("room-{room}")
+                        on:click=move |_| enter(room.clone(), false)>
+                        {format!("Join {title}")}
+                    </button>
+                }
+            })
+            .collect_view();
+        view! {
+            <div class="actions" data-testid="rooms">
+                {new.map(|room| view! {
+                    <button class="start" data-testid="create" on:click=move |_| enter(room.clone(), true)>
+                        {label}
+                    </button>
+                })}
+                {joins}
+            </div>
+            {note.map(|n| view! { <p class="availability" data-testid="room-count">{n}</p> })}
+        }
+        .into_any()
+    };
     view! {
         <main class="app home">
             <section class="card lobby browser" data-testid="home">
-                <p class="eyebrow">"Light & Christmas · Multiplayer"</p>
-                <h1>"Choose a room"</h1>
+                <h1 class="title">"Light and Christmas"</h1>
                 <Pitch/>
-                <p class="availability" data-testid="room-count">{move || match listing.get() {
-                    None => status().to_owned(),
-                    Some(l) if l.full => "Room limit reached. Join an open game.".into(),
-                    Some(l) if l.rooms.is_empty() => "No rooms yet. Create the first one!".into(),
-                    Some(l) => format!("{} open · {} total", l.rooms.iter().filter(|r| rooms::unavailable(&r.summary).is_none()).count(),l.rooms.len())
-                }}</p>
                 <p class="refused" role="status" data-testid="home-refused">{move || notice.get()}</p>
-                <div class="rooms" data-testid="rooms">
-                    <button class="tile create" aria-label="Create room" data-testid="create" disabled=move || next().is_none()
-                        on:click=move |_| if let Some(room) = next() { enter(room, true) }>
-                        <span aria-hidden="true">"+"</span>"New room"
-                    </button>
-                    {move || listing.get().map(|l| l.rooms.into_iter().map(|r| {
-                        let state = rooms::unavailable(&r.summary);
-                        let title = rooms::title(&r.name);
-                        let slots = rooms::occupancy(&r.summary);
-                        let room = r.name.clone();
-                        view! {
-                            <button class="tile" data-testid=format!("room-{}", r.name) disabled=state.is_some()
-                                on:click=move |_| enter(room.clone(), false)>
-                                <small>{state.unwrap_or("Open")}</small>
-                                <strong>{title}</strong>
-                                <span>{slots}</span>
-                                <span class="host">{r.summary.host.map(|h| format!("Host · {h}"))}</span>
-                            </button>
-                        }
-                    }).collect_view())}
-                </div>
+                {actions}
                 <div class="room-footer">
                     <span class="note" data-testid="playing-as">{move || format!("Playing as {}", name.get())}</span>
                     <button class="quiet" data-testid="change-name" on:click=move |_| naming.set(true)>"Change name"</button>
@@ -602,7 +612,7 @@ fn PlayersStepper(config: Signal<LobbyConfig>, send: Callback<LobbyConfig>) -> i
     }
 }
 
-/// A slider from "Easy for Santa" (0) to "Easy for Hiders" (`MAX_EASE`).
+/// A slider from "Easy for Santa" (0) to "Easy for Characters" (`MAX_EASE`).
 #[component]
 fn EaseSlider(
     #[prop(into)] value: Signal<u8>,
@@ -739,12 +749,12 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
             <section class="block ease">
                 <div class="ends" aria-hidden="true">
                     <span class="santa">"Easy for Santa"</span>
-                    <span class="hiders">"Easy for Hiders"</span>
+                    <span class="hiders">"Easy for Characters"</span>
                 </div>
                 <EaseSlider
                     value=Signal::derive(move || config.get().ease)
                     testid="ease"
-                    label="Easy for Santa to easy for hiders"
+                    label="Easy for Santa to easy for characters"
                     on_input=Callback::new(move |v| send.run(ui::eased(config.get(), v)))
                 />
             </section>

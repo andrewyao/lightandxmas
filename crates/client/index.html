@@ -94,7 +94,7 @@
         box-shadow: inset 0 1px #ffedbc26, 0 22px 72px #0006;
         scrollbar-width: thin; scrollbar-color: #f1c75b66 transparent;
       }
-      .lobby .eyebrow, .tile small {
+      .lobby .eyebrow {
         margin: 0 0 4px; color: #f6cf79; text-transform: uppercase;
         font-size: 11px; font-weight: 750; letter-spacing: .16em;
       }
@@ -103,28 +103,19 @@
       .lobby h2 { font-size: 11px; letter-spacing: .1em; color: #b9d7ce; opacity: 1; }
       .availability { margin: 8px 0 18px; color: #c3dfd6; }
       .pitch { margin: 10px 0 0; max-width: 46ch; color: #d6eae2; font-size: 15px; line-height: 1.45; }
-      .browser { width: min(800px, 94%); }
-      .browser:has(.tile:nth-child(3):last-child) { width: min(614px, 94%); }
-      .browser:has(.tile:nth-child(2):last-child), .browser:has(.tile:only-child) { width: min(454px, 94%); }
-      .browser h1 { font-size: clamp(32px, 5vw, 44px); }
-      .rooms { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(156px, 100%), 1fr)); gap: 14px; }
+      .browser { width: min(560px, 94%); text-align: center; }
+      .browser .pitch { margin: 14px auto 22px; }
+      .lobby h1.title { font-size: clamp(40px, 9vw, 68px); line-height: 1.02; color: #f1c75b; text-shadow: 0 3px 18px #edb44c55; }
+      .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+      .actions .start, .actions .join { flex: 1 1 150px; }
+      .actions .start { flex-basis: 100%; }
+      .lobby .actions .start { margin-top: 0; }
+      .browser .actions .start:only-child { font-size: 26px; padding-block: 20px; }
+      .lobby .join { padding: 12px; border: 1px solid #ffdb90aa; background: #ffdb901a; color: #ffe7b0; font-size: 17px; font-weight: 650; }
+      .lobby .join:hover { background: #ffdb9033; }
+      .browser .room-footer { justify-content: center; margin-top: 22px; }
       .lobby button, .lobby input, .lobby select { border-radius: 10px; min-height: 38px; box-sizing: border-box; }
       .lobby :focus-visible { outline: 3px solid #ffcf6c; outline-offset: 3px; }
-      .lobby .tile {
-        aspect-ratio: 1; width: 100%; min-width: 0; display: flex; flex-direction: column;
-        justify-content: center; align-items: center; gap: 6px; padding: 10px;
-        background: linear-gradient(150deg, #ffffff10, #ffffff04); border: 1px solid #afd2bf44;
-        border-radius: 18px; transition: background .15s, border-color .15s;
-      }
-      .tile strong { font-size: 21px; }
-      .tile strong, .tile .host { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-      .tile .host { font-size: 12px; color: #bdd5cd; }
-      .tile small { padding: 4px 9px; border-radius: 99px; color: #9cf2c2; background: #16644677; font-size: 10px; }
-      .tile:disabled { opacity: .68; }
-      .tile:disabled small { background: #ffffff12; color: #ddd; }
-      .lobby .create { color: #ffda85; border: 2px dashed #ffd67999; background: #ffda8508; font-weight: 650; }
-      .create span { font-size: 56px; font-weight: 300; line-height: 1; }
-      .lobby .tile:hover:enabled { border-color: #ffda85; background: #ffda851a; }
       .lobby .label { opacity: 1; font-weight: 550; }
       .lobby input, .lobby select { background: #071b1899; font-size: 16px; border-color: #bde7d03d; }
       .lobby select { width: auto; flex: 1; min-width: 0; color-scheme: dark; }
@@ -138,6 +129,7 @@
       .stepper output { font-size: 17px; min-width: 34px; }
       .difficulty .label { flex-basis: 100%; margin-bottom: 4px; }
       .difficulty button { flex: 1; padding-inline: 5px; }
+      .row.map { display: grid; grid-template-columns: 1fr 1fr; }
       .lobby .note { opacity: 1; color: #bcd5ca; line-height: 1.4; }
       .lobby details { margin-top: 8px; }
       .lobby summary { cursor: pointer; padding: 12px 0; color: #f6d899; font-weight: 600; }
@@ -161,9 +153,6 @@
       .lobby .quiet { background: transparent; flex-shrink: 0; border-color: transparent; color: #d3e4db; }
       .join-panel .quiet { display: block; margin: 10px auto 0; }
       @media (max-width: 440px) {
-        .rooms { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-        .tile strong { font-size: 18px; }
-        .lobby .tile { font-size: 13px; gap: 4px; }
         .difficulty { gap: 4px; font-size: 13px; }
       }
       @media (max-height: 810px) {

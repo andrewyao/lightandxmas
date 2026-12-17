@@ -181,9 +181,9 @@ impl MapChoice {
     /// Every map the lobby offers, in its order.
     pub const ALL: [MapChoice; 4] = [
         MapChoice::Room,
+        MapChoice::Streets(Landmark::Sydney),
         MapChoice::Streets(Landmark::UnionSquare),
         MapChoice::Streets(Landmark::Rockefeller),
-        MapChoice::Streets(Landmark::Sydney),
     ];
 
     pub fn name(self) -> &'static str {

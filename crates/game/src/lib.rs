@@ -48,4 +48,6 @@ pub use replica::{AvatarView, Event, Replica, ViewState};
 pub use score::{CATCH_POINTS, GIFT_POINTS, RESCUE_POINTS, Score, Standing, standings};
 pub use wire::{Frame, WireError};
 pub use world::streets;
-pub use world::{House, Material, Pad, Prop, Setting, Shape, Solid, World, tree_slot};
+pub use world::{
+    DEFAULT_HOUSES, House, Material, Pad, Prop, Setting, Shape, Solid, World, tree_slot,
+};
