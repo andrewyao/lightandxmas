@@ -311,6 +311,9 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
 }
 
 /// What lies under everything else: the disc and its clip.
+/// The minimap's house blip as a standalone icon, for text such as the goals.
+pub const HOUSE_ICON: &str = r##"<svg class="house-icon" viewBox="-2.8 -3.2 5.6 5.6" aria-label="house"><polygon points="0,-2.6 2.2,-0.6 2.2,2 -2.2,2 -2.2,-0.6" fill="#b5652c" stroke="#fff4dc" stroke-width="0.5"/></svg>"##;
+
 pub const BACKDROP: &str = r#"<defs><clipPath id="minimap-clip"><circle r="35"/></clipPath></defs><circle r="35" fill="rgba(14,18,24,0.78)"/>"#;
 
 /// The disc's units per local metre.

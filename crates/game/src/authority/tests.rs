@@ -123,6 +123,7 @@ fn config(players: u8) -> LobbyConfig {
         seed: Some(7),
         hide_secs: 3,
         seek_secs: 30,
+        difficulty: Difficulty::Medium,
         ..LobbyConfig::default()
     }
 }
@@ -533,7 +534,15 @@ fn seat_draws_humans_and_bots_alike_and_the_same_seed_draws_the_same() {
     let world = World::open();
     let (humans, bots) = (ids(1, 2), ids(10, 4));
     let players: Vec<PlayerId> = humans.iter().chain(&bots).copied().collect();
-    let draw = |seed| seekers(&seat(&players, 2, &BTreeMap::new(), &mut Rng::new(seed), &world));
+    let draw = |seed| {
+        seekers(&seat(
+            &players,
+            2,
+            &BTreeMap::new(),
+            &mut Rng::new(seed),
+            &world,
+        ))
+    };
     let mut ever = BTreeSet::new();
     for seed in 0..30 {
         assert_eq!(draw(seed), draw(seed), "seed {seed}");
@@ -568,7 +577,12 @@ fn seat_keeps_a_wished_role_and_still_draws_the_rest() {
 fn more_wishing_for_santa_than_sleighs_draws_among_them_and_a_hider_always_hides() {
     let world = World::open();
     let players = ids(1, 6);
-    let all = |role| players.iter().map(|&p| (p, role)).collect::<BTreeMap<_, _>>();
+    let all = |role| {
+        players
+            .iter()
+            .map(|&p| (p, role))
+            .collect::<BTreeMap<_, _>>()
+    };
     let keen = BTreeMap::from([(PlayerId(2), Role::Seeker), (PlayerId(5), Role::Seeker)]);
     let mut ever = BTreeSet::new();
     for seed in 0..30 {
@@ -606,7 +620,10 @@ fn a_player_plays_the_part_it_picked_every_round() {
             let guest = net.join(2, None);
             net.send(2, &ClientMsg::Pick(Some(part)));
             let (_, roster) = last_roster(&net.take(1));
-            let line = roster.iter().find(|m| m.id == guest).expect("on the roster");
+            let line = roster
+                .iter()
+                .find(|m| m.id == guest)
+                .expect("on the roster");
             assert_eq!(line.plays, Some(part), "the room sees it");
             net.configure(
                 1,
@@ -2204,7 +2221,7 @@ fn a_round_in_the_streets_of(landmark: crate::model::Landmark) {
         map: MapChoice::Streets(landmark),
         // A round, not a sweep: over the low roofs Santa sees far, and
         // in some rounds catches everyone before a gift gets home.
-        seed: Some(5),
+        seed: Some(4),
         ..config(8)
     };
     net.configure(1, streets);

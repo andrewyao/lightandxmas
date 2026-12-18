@@ -531,7 +531,10 @@ mod tests {
                 }
                 let across = angel.body.pos.length() / santa.body.pos.length();
                 let up = angel.body.y / santa.body.y;
-                assert!((0.9..1.0).contains(&across), "{d:?} {ease}: across {across}");
+                assert!(
+                    (0.9..1.0).contains(&across),
+                    "{d:?} {ease}: across {across}"
+                );
                 assert!((0.9..1.0).contains(&up), "{d:?} {ease}: up {up}");
             }
         }

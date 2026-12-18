@@ -438,7 +438,7 @@ mod tests {
         // The difficulty comes just before the map, here the room.
         let mut bytes = encode(&LobbyConfig::default());
         let last = bytes.len() - 2;
-        assert_eq!(bytes[last], Difficulty::Medium as u8);
+        assert_eq!(bytes[last], Difficulty::Easy as u8);
         bytes[last] = Difficulty::ALL.len() as u8;
         assert_eq!(
             decode::<LobbyConfig>(&bytes).err(),

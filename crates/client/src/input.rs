@@ -189,7 +189,11 @@ impl Controls {
         if self.script.is_some() {
             None
         } else if self.wings && !self.santa {
-            if self.dive_held { Some(-1.0) } else { self.lift }
+            if self.dive_held {
+                Some(-1.0)
+            } else {
+                self.lift
+            }
         } else if !self.santa {
             None
         } else if self.held[Dir::Back as usize] {
@@ -409,10 +413,16 @@ mod tests {
             "turns right at full rate: {yaw}"
         );
         let (_, half) = walked(Vec2::new(FRAC_1_SQRT_2, -FRAC_1_SQRT_2));
-        assert!((half - KEY_TURN_RATE * 0.25).abs() < 1e-3, "half left: {half}");
+        assert!(
+            (half - KEY_TURN_RATE * 0.25).abs() < 1e-3,
+            "half left: {half}"
+        );
         assert_eq!(walked(Vec2::new(-1.0, 0.0)), (-1.0, 0.0), "backs up");
         let (back, yaw) = walked(Vec2::new(-0.9, 0.3));
-        assert!(back < 0.0 && yaw == 0.0, "near straight back still backs up");
+        assert!(
+            back < 0.0 && yaw == 0.0,
+            "near straight back still backs up"
+        );
         assert_eq!(walked(Vec2::ZERO), (0.0, 0.0), "the middle stands");
     }
 

@@ -191,7 +191,7 @@ const FIR: Shape = Shape {
     trunk_sides: 7,
     orders: &[Order {
         count: [110, 110],
-        along: [0.15, 0.97],
+        along: [0.3, 0.97],
         angle: 1.4,
         length: [0.23, 0.03],
         droop: 0.06,
@@ -629,7 +629,8 @@ mod tests {
     }
 
     /// A Christmas tree stands as a cone: its boughs reach out farther the
-    /// lower they spring, its lowest clear of the floor to set things under.
+    /// lower they spring, its lowest a fifth of the way up, clear of the
+    /// presents and the pads under it.
     #[test]
     fn a_fir_is_a_full_cone_with_room_under_its_lowest_boughs() {
         let t = tree(Species::Fir, 0, false, &mut Layers::default()).unwrap();
@@ -641,7 +642,7 @@ mod tests {
                 .map(|p| p.x.hypot(p.z))
                 .fold(0.0, f32::max)
         };
-        let (low, middle, high) = (reach(0.0, 3.0), reach(4.0, 6.0), reach(7.5, 9.0));
+        let (low, middle, high) = (reach(0.0, 4.0), reach(5.0, 7.0), reach(8.0, 9.5));
         assert!(low > middle && middle > high, "{low} {middle} {high}");
         assert!((2.5..4.0).contains(&low) && high < 1.6, "{low} {high}");
         let leaves = t
@@ -649,6 +650,6 @@ mod tests {
             .iter()
             .filter(|v| v.material == Material::Foliage);
         let lowest = leaves.map(|v| v.position[1]).fold(f32::MAX, f32::min);
-        assert!(lowest > 0.45, "its lowest needles hang {lowest} m up");
+        assert!(lowest > 1.8, "its lowest needles hang {lowest} m up");
     }
 }

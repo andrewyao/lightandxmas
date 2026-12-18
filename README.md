@@ -1,5 +1,6 @@
 # lightandxmas
-A Christmas freeze-tag game in a toy-sized living room on Christmas Eve.
+A multiplayer game of hide and seek. Santa flies around catching characters. Characters unfreeze each other and deliver gifts to spawn more.
+
 You play Santa. You fly a reindeer sleigh around the house and hunt the
 hiders: gingerbread men, candy canes, marching ornaments, teddy bears,
 stockings, and elves. Each hider you tag is set down frozen under the

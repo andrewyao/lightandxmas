@@ -1,7 +1,7 @@
 {
   "title": "Light & Christmas",
   "built": "December 2026",
-  "description": "Christmas freeze-tag in a toy-sized living room. Fly Santa's sleigh and tag the gingerbread men, candy canes and elves, while the hiders sneak back to the tree to thaw their friends.",
+  "description": "A multiplayer game of hide and seek. Santa flies around catching characters. Characters unfreeze each other and deliver gifts to spawn more.",
   "github": "https://github.com/andrewyao/lightandxmas",
   "open": {
     "href": "/xmas/",

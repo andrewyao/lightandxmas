@@ -9,15 +9,17 @@ use client::touch::{Rocker, Stick};
 use client::ui::{self, Camera, Cover, Screen};
 use game::rooms::Listing;
 use game::rules::MAX_EASE;
-use game::{Difficulty, LobbyConfig, MapChoice};
+use game::{Difficulty, LobbyConfig};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use lightaudio::web::Mixer;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Element, KeyboardEvent, MouseEvent, PointerEvent, TouchEvent};
 
+use crate::audio;
 use crate::collab::{self, Session};
 use crate::debug;
 use crate::play::{self, Play, Shared, Ui};
@@ -57,7 +59,7 @@ fn pointer_locked() -> bool {
         .is_some()
 }
 
-fn on_key(sv: Sv, e: &KeyboardEvent, down: bool) {
+fn on_key(sv: Sv, ui: Ui, e: &KeyboardEvent, down: bool) {
     if down {
         sv.with_value(|sh| sh.borrow_mut().audio.wake());
     }
@@ -71,6 +73,22 @@ fn on_key(sv: Sv, e: &KeyboardEvent, down: bool) {
                 let on = !audio.music_on();
                 audio.set_music(on);
             });
+        }
+        return;
+    }
+    if e.key() == "?" {
+        // The "?" button's key: show or hide your goals.
+        if down
+            && !e.repeat()
+            && ui
+                .hud
+                .with_untracked(|h| h.as_ref().is_some_and(|h| h.guide.is_some()))
+        {
+            let up = ui
+                .hud
+                .with_untracked(|h| h.as_ref().is_some_and(|h| h.goals_up));
+            let shown = ui.goals.get_untracked().unwrap_or(up);
+            ui.goals.set(Some(!shown));
         }
         return;
     }
@@ -284,6 +302,7 @@ fn NameForm(name: RwSignal<String>, done: Callback<String>) -> impl IntoView {
     let blank = move || draft.get().trim().is_empty();
     view! {
         <main class="app home">
+            <StringLights/>
             <form class="card lobby join-panel" data-testid="name-panel" on:submit=move |e| {
                 e.prevent_default();
                 if !blank() {
@@ -299,9 +318,75 @@ fn NameForm(name: RwSignal<String>, done: Callback<String>) -> impl IntoView {
                         on:input=move |e| draft.set(event_target_value(&e))/>
                 </label>
                 <button class="start" data-testid="continue" disabled=blank>"Continue"</button>
+                <div class="room-footer">
+                    <HomeAudio/>
+                </div>
             </form>
         </main>
     }
+}
+
+/// The sound and music switches, as words for the pages before a round.
+#[component]
+fn AudioSwitches(
+    sound: Signal<bool>,
+    music: Signal<bool>,
+    flip_sound: Callback<()>,
+    flip_music: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <div class="audio-switches">
+            <button class="quiet" data-testid="sound" aria-pressed=move || sound.get().to_string()
+                on:click=move |_| flip_sound.run(())>
+                {move || if sound.get() { "🔊 Sound on" } else { "🔇 Sound off" }}
+            </button>
+            <button class="quiet" data-testid="music" aria-pressed=move || music.get().to_string()
+                on:click=move |_| flip_music.run(())>
+                <span class="note-icon" class:struck=move || !music.get()>"♪"</span>
+                {move || if music.get() { " Music on" } else { " Music off" }}
+            </button>
+        </div>
+    }
+}
+
+/// The switches before any room: nothing plays yet, so they only keep the
+/// choice in `localStorage`, where the room's speakers read it.
+#[component]
+fn HomeAudio() -> impl IntoView {
+    let mixer = StoredValue::new_local(Mixer::new(audio::APP));
+    let sound = RwSignal::new(mixer.with_value(Mixer::sound_on));
+    let music = RwSignal::new(mixer.with_value(Mixer::music_on));
+    let flip_sound = Callback::new(move |()| {
+        let on = !sound.get_untracked();
+        mixer.update_value(|m| m.set_sound(on));
+        sound.set(on);
+    });
+    let flip_music = Callback::new(move |()| {
+        let on = !music.get_untracked();
+        mixer.update_value(|m| m.set_music(on));
+        music.set(on);
+    });
+    view! { <AudioSwitches sound=sound.into() music=music.into() flip_sound flip_music/> }
+}
+
+/// The switches in a room, on its own speakers.
+#[component]
+fn RoomAudio(sv: Sv, ui: Ui) -> impl IntoView {
+    let flip_sound = Callback::new(move |()| {
+        sv.with_value(|sh| {
+            let audio = &mut sh.borrow_mut().audio;
+            let on = !audio.sound_on();
+            audio.set_sound(on);
+        })
+    });
+    let flip_music = Callback::new(move |()| {
+        sv.with_value(|sh| {
+            let audio = &mut sh.borrow_mut().audio;
+            let on = !audio.music_on();
+            audio.set_music(on);
+        })
+    });
+    view! { <AudioSwitches sound=ui.sound.into() music=ui.music.into() flip_sound flip_music/> }
 }
 
 /// What the game is, for someone arriving.
@@ -309,10 +394,60 @@ fn NameForm(name: RwSignal<String>, done: Callback<String>) -> impl IntoView {
 fn Pitch() -> impl IntoView {
     view! {
         <p class="pitch" data-testid="pitch">
-            "A multiplayer game of hide and seek where Santa flies around catching "
-            "all kinds of characters. Characters unfreeze each other and deliver "
-            "gifts to gingerbread houses to make more of them."
+            "A multiplayer game of hide and seek. Santa flies around catching "
+            "characters. Characters unfreeze each other and deliver gifts to "
+            "spawn more."
         </p>
+    }
+}
+
+/// The string lights' colours, as the tree's bulbs are painted: red,
+/// gold, green, blue, and pink.
+const BULB_COLORS: [&str; 5] = ["#ff463c", "#ffc446", "#5adc6e", "#5a96ff", "#ff78dc"];
+
+/// Fairy lights strung in swags along the top of the title page, each
+/// bulb twinkling on its own beat.
+#[component]
+fn StringLights() -> impl IntoView {
+    const SWAGS: usize = 4;
+    const PER_SWAG: usize = 6;
+    /// Where the wire is pinned, and how far each swag sags, in pixels.
+    const PIN: f32 = 4.0;
+    const SAG: f32 = 40.0;
+    let width = 100.0 / SWAGS as f32;
+    let wire: String = (0..SWAGS)
+        .map(|s| {
+            let x0 = s as f32 * width;
+            format!(
+                "M{x0} {PIN} Q{} {} {} {PIN} ",
+                x0 + width / 2.0,
+                PIN + 2.0 * SAG,
+                x0 + width
+            )
+        })
+        .collect();
+    // Along each swag's curve, so every bulb hangs off the wire.
+    let bulbs = (0..SWAGS * PER_SWAG)
+        .map(|k| {
+            let t = ((k % PER_SWAG) as f32 + 0.5) / PER_SWAG as f32;
+            let x = ((k / PER_SWAG) as f32 + t) * width;
+            let y = PIN + 4.0 * SAG * t * (1.0 - t);
+            let beat = 1.4 + (k * 7 % 5) as f32 * 0.35;
+            let style = format!(
+                "left:{x:.2}%;top:{y:.1}px;--c:{};--beat:{beat:.2}s;--delay:-{:.2}s",
+                BULB_COLORS[k % BULB_COLORS.len()],
+                (k as f32 * 0.61) % beat
+            );
+            view! { <span class="bulb" style=style></span> }
+        })
+        .collect_view();
+    view! {
+        <div class="string-lights" aria-hidden="true">
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+                <path d=wire></path>
+            </svg>
+            {bulbs}
+        </div>
     }
 }
 
@@ -429,14 +564,19 @@ fn Home(
     };
     view! {
         <main class="app home">
+            <StringLights/>
             <section class="card lobby browser" data-testid="home">
                 <h1 class="title">"Light and Christmas"</h1>
                 <Pitch/>
                 <p class="refused" role="status" data-testid="home-refused">{move || notice.get()}</p>
                 {actions}
                 <div class="room-footer">
-                    <span class="note" data-testid="playing-as">{move || format!("Playing as {}", name.get())}</span>
-                    <button class="quiet" data-testid="change-name" on:click=move |_| naming.set(true)>"Change name"</button>
+                    <button class="quiet name-chip" data-testid="change-name" title="Change name" on:click=move |_| naming.set(true)>
+                        {move || format!("Playing as {}", name.get())}
+                    </button>
+                </div>
+                <div class="room-footer">
+                    <HomeAudio/>
                 </div>
             </section>
         </main>
@@ -489,8 +629,8 @@ fn RoomView(entry: Entry) -> impl IntoView {
         play::animate(sh);
     });
 
-    let keys = window_event_listener(ev::keydown, move |e| on_key(sv, &e, true));
-    let keys_up = window_event_listener(ev::keyup, move |e| on_key(sv, &e, false));
+    let keys = window_event_listener(ev::keydown, move |e| on_key(sv, ui, &e, true));
+    let keys_up = window_event_listener(ev::keyup, move |e| on_key(sv, ui, &e, false));
     // A mouse's press counts as a gesture that may start sound, but a touch
     // counts only as the finger lifts.
     let wake = window_event_listener(ev::pointerdown, move |_| {
@@ -608,6 +748,33 @@ fn PlayersStepper(config: Signal<LobbyConfig>, send: Callback<LobbyConfig>) -> i
     }
 }
 
+/// The chosen map between arrows that step to the one before or after.
+#[component]
+fn MapPicker(config: Signal<LobbyConfig>, send: Callback<LobbyConfig>) -> impl IntoView {
+    let step = move |forward: bool| {
+        let c = config.get();
+        send.run(LobbyConfig {
+            map: ui::map_stepped(c.map, forward),
+            ..c
+        });
+    };
+    let map = move || config.get().map;
+    view! {
+        <div class="map-picker" data-testid="maps">
+            <button class="arrow" aria-label="Previous map" data-testid="map-prev" on:click=move |_| step(false)>
+                "‹"
+            </button>
+            <div class="map-card" data-testid=move || format!("map-{}", ui::map_key(map()))>
+                <svg viewBox="0 0 32 32" aria-hidden="true" inner_html=move || ui::map_icon(map())></svg>
+                <span>{move || map().name()}</span>
+            </div>
+            <button class="arrow" aria-label="Next map" data-testid="map-next" on:click=move |_| step(true)>
+                "›"
+            </button>
+        </div>
+    }
+}
+
 /// A slider from "Easy for Santa" (0) to "Easy for Characters" (`MAX_EASE`).
 #[component]
 fn EaseSlider(
@@ -654,7 +821,6 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
         sv.with_value(|sh| sh.borrow().configure(c));
     });
     let countdown = move || ui.lobby.get().and_then(|l| l.countdown);
-    let number = |e: &ev::Event| event_target_value(e).trim().parse::<u64>().ok();
     let share = web_sys::window()
         .and_then(|w| w.location().href().ok())
         .unwrap_or_default();
@@ -663,34 +829,16 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     let players = move || {
         view! {
             <div class="players-head" data-testid="roster-heading">
-                <span class="label">
-                    "Players"
-                    <Show when=move || {
-                        ui.lobby.get().is_some_and(|l| l.humans < config.get().players)
-                    }>
-                        <small class="hint-text">" (Bots fill the rest)"</small>
-                    </Show>
+                <span class="label" data-testid="players-joined">
+                    {move || {
+                        let joined = ui.lobby.get().map_or(0, |l| l.humans);
+                        ui::players_label(joined, config.get().players)
+                    }}
                 </span>
-                {move || {
-                    if is_host() && !ui.benched.get() {
-                        view! { <PlayersStepper config send/> }.into_any()
-                    } else {
-                        view! { <output class="count">{move || config.get().players}</output> }
-                            .into_any()
-                    }
-                }}
+                <Show when=move || is_host() && !ui.benched.get()>
+                    <PlayersStepper config send/>
+                </Show>
             </div>
-            <ul class="roster" data-testid="roster">
-                {move || {
-                    ui.lobby
-                        .get()
-                        .map(|l| l.roster)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|line| view! { <li>{line}</li> })
-                        .collect_view()
-                }}
-            </ul>
         }
     };
     let host_controls = move || {
@@ -716,31 +864,13 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         })
                         .collect_view()}
                 </div>
-                <p class="note" data-testid="skill-note">
-                    {move || ui::skill_note(config.get())}
-                </p>
             </section>
             <section class="block">
                 <span class="label">"Map"</span>
-                <div class="row map">
-                    {MapChoice::ALL
-                        .into_iter()
-                        .map(|m| {
-                            view! {
-                                <button
-                                    aria-pressed=move || (config.get().map == m).to_string() class:on=move || config.get().map == m
-                                    data-testid=format!("map-{}", ui::map_key(m))
-                                    on:click=move |_| send.run(LobbyConfig { map: m, ..config.get() })
-                                >
-                                    {m.name()}
-                                </button>
-                            }
-                        })
-                        .collect_view()}
-                </div>
-                <p class="note" data-testid="map-note">
-                    {move || ui::map_note(config.get().map)}
-                </p>
+                <MapPicker config send/>
+                {move || ui::map_credit(config.get().map).map(|c| view! {
+                    <p class="credit-line" data-testid="map-credit">{c}</p>
+                })}
             </section>
             <section class="block ease">
                 <div class="ends" aria-hidden="true">
@@ -754,51 +884,6 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                     on_input=Callback::new(move |v| send.run(ui::eased(config.get(), v)))
                 />
             </section>
-            <details class="advanced"><summary>"Advanced"</summary>
-                <div class="fields">
-                    <label class="row">
-                        <span class="label">"Seed"</span>
-                        <input
-                            data-testid="seed"
-                            placeholder="random"
-                            prop:value=move || config.get().seed.map(|s| s.to_string()).unwrap_or_default()
-                            on:change=move |e| send.run(LobbyConfig { seed: number(&e), ..config.get() })
-                        />
-                    </label>
-                    <label class="row">
-                        <span class="label">"Hide (s)"</span>
-                        <input
-                            type="number"
-                            min="1"
-                            max="255"
-                            data-testid="hide-secs"
-                            prop:value=move || config.get().hide_secs.to_string()
-                            on:change=move |e| {
-                                if let Some(v) = number(&e) {
-                                    let hide_secs = v.clamp(1, 255) as u8;
-                                    send.run(LobbyConfig { hide_secs, ..config.get() });
-                                }
-                            }
-                        />
-                    </label>
-                    <label class="row">
-                        <span class="label">"Seek (s)"</span>
-                        <input
-                            type="number"
-                            min="1"
-                            max="3600"
-                            data-testid="seek-secs"
-                            prop:value=move || config.get().seek_secs.to_string()
-                            on:change=move |e| {
-                                if let Some(v) = number(&e) {
-                                    let seek_secs = v.clamp(1, 3600) as u16;
-                                    send.run(LobbyConfig { seek_secs, ..config.get() });
-                                }
-                            }
-                        />
-                    </label>
-                </div>
-            </details>
             </div>
         }
     };
@@ -836,9 +921,15 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     };
 
     view! {
-        <section class="card lobby room" data-testid="lobby">
-            <p class="eyebrow">{move || if is_host() { "Host a game" } else { "Game lobby" }}</p>
-            <h1>{rooms::title(&room)}</h1>
+        <section
+            class="card lobby room"
+            class:starting=move || countdown().is_some()
+            data-testid="lobby"
+        >
+            <h1>
+                {move || if is_host() { "Host a game in " } else { "Playing in " }}
+                {rooms::title(&room)}
+            </h1>
             <fieldset class="controls" disabled=move || countdown().is_some()>
                 <section class="block">{players}</section>
                 <Show when=move || is_host() && !ui.benched.get()>
@@ -862,11 +953,6 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         .collect_view()}
                 </select>
             </label>
-            <p class="countdown" data-testid="countdown">{countdown}</p>
-            {move || {
-                let lobby = ui.lobby.get()?;
-                lobby.countdown.is_some().then(|| view! { <GuideCards map=lobby.config.map/> })
-            }}
             {move || {
                 if ui.benched.get() {
                     benched().into_any()
@@ -880,6 +966,14 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                     }
                     .into_any()
                 }
+            }}
+            <p class="countdown" data-testid="countdown">{countdown}</p>
+            {move || {
+                let lobby = ui.lobby.get()?;
+                lobby
+                    .countdown
+                    .is_some()
+                    .then(|| view! { <GuideCards plays=lobby.plays/> })
             }}
             <p class="refused" data-testid="refused">{move || ui.refused.get()}</p>
             <div class="invite" data-testid="invite">
@@ -898,6 +992,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 <span class="share">{share}</span>
             </div>
             <div class="room-footer">
+                <RoomAudio sv ui/>
                 <button class="quiet"
                     data-testid="leave-room"
                     title="Leave this room for the room list"
@@ -963,43 +1058,26 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
     let hud = move || ui.hud.get();
     let is_host = move || ui.lobby.get().is_some_and(|l| l.is_host);
     let paused = move || ui.cover.with(Option::is_some);
+    let goals_up = move || ui.hud.with(|h| h.as_ref().is_some_and(|h| h.goals_up));
+    let goals_shown = move || ui.goals.get().unwrap_or_else(goals_up);
+    let menu = RwSignal::new(false);
     view! {
         <header class="topbar">
             <span class="brand">"Light and Christmas"</span>
-            <button
-                class="icon"
-                class:off=move || !ui.sound.get()
-                data-testid="sound"
-                title=move || if ui.sound.get() { "Sound on" } else { "Sound off" }
-                aria-label=move || if ui.sound.get() { "Sound on" } else { "Sound off" }
-                on:mousedown=|e: MouseEvent| e.prevent_default()
-                on:click=move |_| {
-                    sv.with_value(|sh| {
-                        let audio = &mut sh.borrow_mut().audio;
-                        let on = !audio.sound_on();
-                        audio.set_sound(on);
-                    })
-                }
-            >
-                {move || if ui.sound.get() { "🔊" } else { "🔇" }}
-            </button>
-            <button
-                class="icon"
-                class:off=move || !ui.music.get()
-                data-testid="music"
-                title=move || if ui.music.get() { "Music on (M)" } else { "Music off (M)" }
-                aria-label=move || if ui.music.get() { "Music on" } else { "Music off" }
-                on:mousedown=|e: MouseEvent| e.prevent_default()
-                on:click=move |_| {
-                    sv.with_value(|sh| {
-                        let audio = &mut sh.borrow_mut().audio;
-                        let on = !audio.music_on();
-                        audio.set_music(on);
-                    })
-                }
-            >
-                "♪"
-            </button>
+            <Show when=move || ui.hud.with(|h| h.as_ref().is_some_and(|h| h.guide.is_some()))>
+                <button
+                    class="icon goals-toggle"
+                    aria-label="Goals"
+                    class:open=goals_shown
+                    data-testid="goals-toggle"
+                    aria-pressed=move || goals_shown().to_string()
+                    title=move || if goals_shown() { "Hide your goals (?)" } else { "Show your goals (?)" }
+                    on:mousedown=|e: MouseEvent| e.prevent_default()
+                    on:click=move |_| ui.goals.set(Some(!goals_shown()))
+                >
+                    "?"
+                </button>
+            </Show>
             <Show when=is_host>
                 <button
                     class="icon"
@@ -1012,23 +1090,75 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                     {move || if paused() { "▶" } else { "⏸" }}
                 </button>
             </Show>
-            <button
-                data-testid="leave-round"
-                title=move || {
-                    if is_host() {
-                        "End the round for everyone and change settings"
-                    } else {
-                        "Leave this round and wait in the room's lobby"
-                    }
-                }
-                on:click=move |_| {
-                    sv.with_value(|sh| {
-                        if is_host() { sh.borrow().to_lobby() } else { sh.borrow_mut().sit_out() }
-                    })
-                }
-            >
-                "Leave"
-            </button>
+            <div class="menu">
+                <button
+                    class="icon"
+                    class:open=menu
+                    data-testid="menu"
+                    title="Menu"
+                    aria-label="Menu"
+                    aria-expanded=move || menu.get().to_string()
+                    on:mousedown=|e: MouseEvent| e.prevent_default()
+                    on:click=move |_| menu.update(|m| *m = !*m)
+                >
+                    "☰"
+                </button>
+                <Show when=move || menu.get()>
+                    <div class="menu-list" data-testid="menu-list">
+                        <button
+                        class:off=move || !ui.sound.get()
+                            data-testid="sound"
+                            title=move || if ui.sound.get() { "Sound on" } else { "Sound off" }
+                            aria-label=move || if ui.sound.get() { "Sound on" } else { "Sound off" }
+                            on:mousedown=|e: MouseEvent| e.prevent_default()
+                            on:click=move |_| {
+                                sv.with_value(|sh| {
+                                    let audio = &mut sh.borrow_mut().audio;
+                                    let on = !audio.sound_on();
+                                    audio.set_sound(on);
+                                })
+                            }
+                        >
+                            {move || if ui.sound.get() { "🔊 Sound on" } else { "🔇 Sound off" }}
+                        </button>
+                        <button
+                        class:off=move || !ui.music.get()
+                            data-testid="music"
+                            title=move || if ui.music.get() { "Music on (M)" } else { "Music off (M)" }
+                            aria-label=move || if ui.music.get() { "Music on" } else { "Music off" }
+                            on:mousedown=|e: MouseEvent| e.prevent_default()
+                            on:click=move |_| {
+                                sv.with_value(|sh| {
+                                    let audio = &mut sh.borrow_mut().audio;
+                                    let on = !audio.music_on();
+                                    audio.set_music(on);
+                                })
+                            }
+                        >
+                            <span class="note-icon" class:struck=move || !ui.music.get()>"♪"</span>
+                            {move || if ui.music.get() { " Music on" } else { " Music off" }}
+                        </button>
+                        <button
+                            data-testid="leave-round"
+                            title=move || {
+                                if is_host() {
+                                    "End the round for everyone and change settings"
+                                } else {
+                                    "Leave this round and wait in the room's lobby"
+                                }
+                            }
+                            on:click=move |_| {
+                                menu.set(false);
+                                sv.with_value(|sh| {
+                                    if is_host() { sh.borrow().to_lobby() } else { sh.borrow_mut().sit_out() }
+                                })
+                            }
+                        >
+                            "Leave"
+                        </button>
+                    </div>
+                </Show>
+            </div>
         </header>
         <MinimapPanel ui/>
         // Santa waits out the hide with his eyes shut, and nothing to steer.
@@ -1047,10 +1177,17 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                     let seeker = h.seeker;
                     view! {
                         <div class="hud" data-testid="hud">
-                            <span class="role" class:seeker=seeker data-testid="role">
-                                {h.role.clone()}
-                            </span>
-                            <span data-testid="phase">{h.phase}</span>
+                            {h
+                                .role
+                                .clone()
+                                .map(|r| {
+                                    view! {
+                                        <span class="role" class:seeker=seeker data-testid="role">
+                                            {r}
+                                        </span>
+                                    }
+                                })}
+                            {h.phase.map(|p| view! { <span data-testid="phase">{p}</span> })}
                             <span class="clock" data-testid="clock">{clock(h.seconds)}</span>
                             {h
                                 .hiders_left
@@ -1077,9 +1214,17 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                             .clone()
                             .map(|name| {
                                 view! {
-                                    <div class="watching" data-testid="watching">
-                                        {format!("Watching {name} · Tab to switch")}
-                                    </div>
+                                    <button
+                                        class="watching"
+                                        data-testid="watching"
+                                        title="Watch the next player (Tab)"
+                                        on:mousedown=|e: MouseEvent| e.prevent_default()
+                                        on:click=move |_| sv.with_value(|sh| sh.borrow_mut().cycle_camera())
+                                    >
+                                        {format!("Watching {name}")}
+                                        <span class="mouse-only">" · Tab to switch"</span>
+                                        <span class="touch-only">" ›"</span>
+                                    </button>
                                 }
                             })}
                         {h.blind.then(|| view! {
@@ -1087,6 +1232,13 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 <p>{format!("Eyes shut, Santa… {}", h.seconds)}</p>
                                 <p class="note">"Everyone is hiding round the house. Not yet, Santa!"</p>
                             </div>
+                        })}
+                        {h.guide.clone().map(|g| view! {
+                            <Show when=goals_shown>
+                                <div class="brief" class:blinded=h.blind data-testid="brief">
+                                    <GuideCard g=g.clone()/>
+                                </div>
+                            </Show>
                         })}
                         <Show when=move || h.hint>
                         <p class="hint mouse-only">
@@ -1106,27 +1258,47 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
     }
 }
 
-/// How to play, under the countdown: both sides' goals and keys, since
-/// nobody knows yet who is Santa.
+/// How to play, under the countdown: the goals and keys for the part you
+/// asked for, or a note that they come with the draw.
 #[component]
-fn GuideCards(map: game::MapChoice) -> impl IntoView {
+fn GuideCards(plays: Option<game::Part>) -> impl IntoView {
     view! {
         <div class="guide" data-testid="guide">
-            {ui::guide(map)
-                .into_iter()
-                .map(|g| {
-                    view! {
-                        <div class="side">
-                            <h2>{g.title}</h2>
-                            <ul>{g.goals.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul>
-                            <ul class="keys mouse-only">
-                                {g.keys.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}
-                            </ul>
-                        </div>
-                    }
-                })
-                .collect_view()}
+            {match ui::guide(plays) {
+                Some(g) => view! { <GuideCard g/> }.into_any(),
+                None => view! { <p class="note">{ui::DRAWN_NOTE}</p> }.into_any(),
+            }}
             <p class="note mouse-only">{ui::GUIDE_FOOTER}</p>
+        </div>
+    }
+}
+
+/// One side's goals, then its keys for those with a keyboard.
+#[component]
+fn GuideCard(g: ui::Guide) -> impl IntoView {
+    view! {
+        <div class="side">
+            <h2>{g.title}</h2>
+            <ul>
+                {g
+                    .goals
+                    .into_iter()
+                    .map(|l| match l.split_once(ui::HOUSE_MARK) {
+                        Some((before, after)) => view! {
+                            <li>
+                                {before.to_owned()}
+                                <span inner_html=minimap::HOUSE_ICON></span>
+                                {after.to_owned()}
+                            </li>
+                        }
+                        .into_any(),
+                        None => view! { <li>{l}</li> }.into_any(),
+                    })
+                    .collect_view()}
+            </ul>
+            <ul class="keys mouse-only">
+                {g.keys.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}
+            </ul>
         </div>
     }
 }

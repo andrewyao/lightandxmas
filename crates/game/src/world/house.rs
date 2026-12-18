@@ -126,12 +126,12 @@ const WINDOW_SEAT: f32 = 5.0;
 /// are drawn wider and start at `BOUGHS`, so things fit under them.
 pub(crate) const TREE_CORE: f32 = 2.2;
 pub(crate) const TREE_TOP: f32 = 28.0;
-pub(crate) const BOUGHS: f32 = 2.6;
+pub(crate) const BOUGHS: f32 = 5.5;
 const BOUGH_SPREAD: f32 = 9.0;
 /// The fir's tip, where the star sits.
 const FIR_TOP: f32 = 29.0;
 /// The spiral of lights runs between these heights.
-const HANG_LOW: f32 = 4.5;
+const HANG_LOW: f32 = 6.5;
 const HANG_HIGH: f32 = 25.5;
 /// The skirt's radius, and the presents' ring outside it.
 pub(super) const SKIRT_R: f32 = 9.5;

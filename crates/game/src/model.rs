@@ -265,7 +265,7 @@ impl Default for LobbyConfig {
             hide_secs: 3,
             seek_secs: 180,
             ease: MAX_EASE / 2,
-            difficulty: Difficulty::Medium,
+            difficulty: Difficulty::Easy,
             map: MapChoice::Room,
         }
     }

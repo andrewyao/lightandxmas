@@ -42,7 +42,6 @@ pub struct Lobby {
     pub is_host: bool,
     pub humans: u8,
     pub config: LobbyConfig,
-    pub roster: Vec<String>,
     /// The part you asked to play, if any.
     pub plays: Option<game::Part>,
     /// "Starting in 3…" while the room counts down to the round.
@@ -77,6 +76,9 @@ pub struct Ui {
     pub cover: RwSignal<Option<Cover>>,
     /// Frames a second and triangles a frame, for the corner readout.
     pub perf: RwSignal<String>,
+    /// The goals card as the Goals button last left it this round; `None`
+    /// follows `Hud::goals_up`.
+    pub goals: RwSignal<Option<bool>>,
 }
 
 impl Ui {
@@ -95,6 +97,7 @@ impl Ui {
             minimap: RwSignal::new(None),
             cover: RwSignal::new(None),
             perf: RwSignal::new(String::new()),
+            goals: RwSignal::new(None),
         }
     }
 }
@@ -243,11 +246,10 @@ impl Play {
                 });
             }
             Some(Event::Delivered { by, .. }) => {
-                let map = self.map(now);
                 let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
                 let roster = roster.unwrap_or_default();
                 self.toast = Some(Toast {
-                    text: ui::delivered(&ui::name_of(&roster, by), map),
+                    text: ui::delivered(&ui::name_of(&roster, by)),
                     until_ms: now + TOAST_MS,
                 });
             }
@@ -508,10 +510,11 @@ pub fn sync(sh: &Shared) {
     let camera = p.camera;
     let (sound, music) = (p.audio.sound_on(), p.audio.music_on());
     let yaw = p.controls.intent().1;
-    if p.session
+    let between_rounds = p
+        .session
         .replica()
-        .is_some_and(|r| matches!(r.view(now).phase, Phase::Lobby | Phase::Starting { .. }))
-    {
+        .is_some_and(|r| matches!(r.view(now).phase, Phase::Lobby | Phase::Starting { .. }));
+    if between_rounds {
         p.benched = false;
     }
     let benched = p.benched;
@@ -532,11 +535,6 @@ pub fn sync(sh: &Shared) {
                 humans: ui::humans_here(view.roster),
                 is_host: view.host == Some(view.you),
                 config: view.config,
-                roster: view
-                    .roster
-                    .iter()
-                    .map(|m| ui::roster_line(m, view.you, view.host))
-                    .collect(),
                 plays: view
                     .roster
                     .iter()
@@ -572,6 +570,9 @@ pub fn sync(sh: &Shared) {
     set(ui.sound, sound);
     set(ui.music, music);
     set(ui.benched, benched);
+    if between_rounds {
+        set(ui.goals, None);
+    }
     if let Some(perf) = perf {
         set(ui.perf, perf);
     }

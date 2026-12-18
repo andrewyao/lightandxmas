@@ -19,6 +19,9 @@ const CAN_PLAY: u16 = 3;
 
 const HEARD: usize = 32;
 
+/// Names the sound and music switches' keys in `localStorage`.
+pub const APP: &str = "lightxmas";
+
 #[derive(Debug)]
 pub struct Audio {
     mixer: Mixer,
@@ -58,7 +61,7 @@ impl Audio {
             })
             .collect();
         Audio {
-            mixer: Mixer::new("lightxmas"),
+            mixer: Mixer::new(APP),
             mood: None,
             from: None,
             heard: VecDeque::with_capacity(HEARD),

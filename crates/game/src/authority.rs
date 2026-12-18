@@ -1110,8 +1110,13 @@ fn seat(
         .min(players.len().saturating_sub(1))
         .max(1);
     let want = |p: &&PlayerId| wants.get(p).copied();
-    let groups = [Some(Role::Seeker), None, Some(Role::Hider)]
-        .map(|w| players.iter().filter(|p| want(p) == w).copied().collect::<Vec<_>>());
+    let groups = [Some(Role::Seeker), None, Some(Role::Hider)].map(|w| {
+        players
+            .iter()
+            .filter(|p| want(p) == w)
+            .copied()
+            .collect::<Vec<_>>()
+    });
     // Each group in turn fills what is left of Santa's seats, drawn at random.
     let (mut seekers, mut hiders) = (Vec::new(), Vec::new());
     for mut group in groups {

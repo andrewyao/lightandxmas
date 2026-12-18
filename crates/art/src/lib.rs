@@ -107,7 +107,7 @@ pub fn installed() -> Installed {
 /// A scenery model, in `assets/props.bin` order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Model {
-    /// The Christmas tree, 10 m tall, its boughs a cone from near its foot.
+    /// The Christmas tree, 10 m tall, its boughs a cone from a fifth of the way up.
     Fir,
     /// The fir's twin for the distance and the wider shadow maps.
     FirFar,
@@ -180,7 +180,7 @@ mod tests {
         assert!(Model::Sydney.height() >= 263.0);
         // Its needles start well above its foot, and its far twin stands
         // as tall.
-        assert!(Model::Fir.crown().0.y > 0.45);
+        assert!(Model::Fir.crown().0.y > 1.8);
         assert!((Model::Fir.height() - Model::FirFar.height()).abs() < 0.5);
     }
 }

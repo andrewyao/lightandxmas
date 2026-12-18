@@ -144,9 +144,18 @@ mod tests {
         let near = |a: game::Vec2, b: game::Vec2| (a - b).length() < 1e-5;
         assert_eq!(Stick::tilt(90.0, 670.0, PAD), game::Vec2::ZERO, "rest");
         assert_eq!(Stick::tilt(95.0, 665.0, PAD), game::Vec2::ZERO, "dead");
-        assert!(near(Stick::tilt(90.0, 605.0, PAD), game::Vec2::new(1.0, 0.0)), "up");
-        assert!(near(Stick::tilt(155.0, 670.0, PAD), game::Vec2::new(0.0, 1.0)), "right");
-        assert!(near(Stick::tilt(90.0, 900.0, PAD), game::Vec2::new(-1.0, 0.0)), "off below");
+        assert!(
+            near(Stick::tilt(90.0, 605.0, PAD), game::Vec2::new(1.0, 0.0)),
+            "up"
+        );
+        assert!(
+            near(Stick::tilt(155.0, 670.0, PAD), game::Vec2::new(0.0, 1.0)),
+            "right"
+        );
+        assert!(
+            near(Stick::tilt(90.0, 900.0, PAD), game::Vec2::new(-1.0, 0.0)),
+            "off below"
+        );
         let diag = Stick::tilt(140.0, 620.0, PAD);
         assert!((diag.x - diag.y).abs() < 1e-5 && diag.x > 0.5, "{diag:?}");
         assert!(diag.length() <= 1.0 + 1e-5, "never past full: {diag:?}");

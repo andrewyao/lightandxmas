@@ -1,7 +1,7 @@
 //! What the chrome shows, as plain values derived from a `ViewState`: the
 //! screen, the camera mode, the HUD, and the lobby rules.
 
-use game::rules::{MAX_EASE, MAX_PLAYERS, MIN_PLAYERS, fastest_share, players_per_santa, santas};
+use game::rules::{MAX_EASE, MAX_PLAYERS, MIN_PLAYERS};
 use game::{
     CATCH_POINTS, Control, Difficulty, GIFT_POINTS, Link, LobbyConfig, MapChoice, Member, Phase,
     PlayerId, RESCUE_POINTS, Refusal, Role, Status, ViewState,
@@ -86,10 +86,13 @@ pub fn name_of(roster: &[Member], id: PlayerId) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hud {
-    pub role: String,
+    /// What the HUD says you are; `None` for a character still free, whose
+    /// costume goes without saying.
+    pub role: Option<String>,
     /// You are Santa.
     pub seeker: bool,
-    pub phase: &'static str,
+    /// The phase's name; `None` while Santa seeks, which goes without saying.
+    pub phase: Option<&'static str>,
     /// Whole seconds left in the phase, rounded up.
     pub seconds: u32,
     /// `None` while blind: the seeker's snapshots carry no hiders then.
@@ -104,7 +107,15 @@ pub struct Hud {
     pub gift: Option<String>,
     /// The keyboard hint shows, early in the round.
     pub hint: bool,
+    /// Your side's goals and keys; `None` while you only watch.
+    pub guide: Option<Guide>,
+    /// The goals card shows by itself: see `goals_up`.
+    pub goals_up: bool,
 }
+
+/// How long your goals card stays up by itself once you can play, before
+/// it folds into the Goals button.
+pub const GOALS_SECS: f32 = 4.0;
 
 /// How long into the round the keyboard hint stays up.
 pub const HINT_SECS: f32 = 10.0;
@@ -118,41 +129,71 @@ pub struct Guide {
     pub keys: Vec<&'static str>,
 }
 
-/// How to play, while the round counts down and nobody knows their part
-/// yet: Santa's card, then the runners'.
-pub fn guide(map: MapChoice) -> [Guide; 2] {
+/// How to play, while the round counts down: the card for the part you
+/// asked for. Left to the draw, nobody knows their side yet, so none.
+pub fn guide(plays: Option<game::Part>) -> Option<Guide> {
+    let role = match plays? {
+        game::Part::Santa => Role::Seeker,
+        game::Part::Hider(_) => Role::Hider,
+    };
+    Some(side(role))
+}
+
+/// Where a goal line shows the house icon: the minimap's own
+/// (`minimap::HOUSE_ICON`), in place of this mark.
+pub const HOUSE_MARK: char = '🏠';
+
+/// Under the countdown when your part is left to the draw.
+pub const DRAWN_NOTE: &str = "Your part is drawn as the round starts";
+
+fn guides() -> [Guide; 2] {
     [
         Guide {
             title: "Santa 🎅",
-            goals: vec![format!(
-                "Freeze every runner: fly into them · +{CATCH_POINTS} a catch"
-            )],
+            goals: vec![format!("{CATCH_POINTS}pt: Freeze a character")],
             keys: vec![
-                "The sleigh flies by itself",
-                "A/D or ←/→ to steer",
-                "Space, W, or ↑ to fly up",
-                "S or ↓ to swoop down",
+                "A/D or ←/→ to steer.",
+                "Space, W, or ↑ to fly, S or ↓ to swoop down.",
             ],
         },
         Guide {
-            title: "Runners 🏃",
+            title: "Characters 🏃",
             goals: vec![
-                format!(
-                    "🎁 Carry glowing gifts to {} · +{GIFT_POINTS} each",
-                    house(map)
-                ),
-                format!(
-                    "❄ Bounce on a pad by the tree to rescue a frozen friend · +{RESCUE_POINTS} each"
-                ),
-                "🏃 Keep away from Santa!".into(),
+                "Keep away from Santa!".into(),
+                format!("{GIFT_POINTS}pt: Carry glowing gifts to 🏠."),
+                format!("{RESCUE_POINTS}pt: Rescue a frozen character."),
             ],
-            keys: vec![
-                "W/S or ↑/↓ to move · A/D or ←/→ to turn",
-                "Space to jump · click to look with the mouse",
-                "Angels: hold Space to fly up · C or Shift to swoop down",
-            ],
+            keys: vec!["WASD or arrow keys to move. Space to jump or fly."],
         },
     ]
+}
+
+/// The card for your side in the round: Santa's, or the characters'.
+pub fn side(role: Role) -> Guide {
+    let [santa, characters] = guides();
+    match role {
+        Role::Seeker => santa,
+        Role::Hider => characters,
+    }
+}
+
+/// Whether your goals card shows by itself: while Santa's eyes are shut,
+/// then the first `GOALS_SECS` you can move (Santa from the seek, runners
+/// from the hide).
+pub fn goals_up(view: &ViewState<'_>) -> bool {
+    let Some(me) = view.me else {
+        return false;
+    };
+    let hide = f32::from(view.config.hide_secs);
+    let seek = f32::from(view.config.seek_secs);
+    let elapsed = match (view.phase, me.role) {
+        (Phase::Hiding { .. }, Role::Seeker) => return true,
+        (Phase::Hiding { .. }, Role::Hider) => hide - view.seconds_left,
+        (Phase::Seeking { .. }, Role::Seeker) => seek - view.seconds_left,
+        (Phase::Seeking { .. }, Role::Hider) => hide + seek - view.seconds_left,
+        (Phase::Lobby | Phase::Starting { .. } | Phase::Results { .. }, _) => return false,
+    };
+    elapsed < GOALS_SECS
 }
 
 /// Keys for everyone, under the cards.
@@ -170,10 +211,10 @@ pub fn hint(view: &ViewState<'_>) -> bool {
     elapsed < HINT_SECS
 }
 
-/// A hider costume's name and what it is good at, for the HUD.
-pub fn character(c: game::Costume) -> (&'static str, &'static str) {
+/// A hider costume's name.
+pub fn character(c: game::Costume) -> &'static str {
     use game::Costume as C;
-    let name = match c {
+    match c {
         C::Gingerbread => "Gingerbread man",
         C::CandyCane => "Candy cane",
         C::Ornament => "Ornament",
@@ -184,33 +225,24 @@ pub fn character(c: game::Costume) -> (&'static str, &'static str) {
         C::Snowman => "Snowman",
         C::PolarBear => "Polar bear",
         C::Angel => "Angel",
-    };
-    let talent = match c.build() {
-        game::Build::Plain => "steady on your feet",
-        game::Build::Speedy => "runs fast, jumps low",
-        game::Build::Bouncy => "walks slowly, jumps high",
-        game::Build::Winged => "flies",
-    };
-    (name, talent)
+    }
 }
 
 pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
     let role = match view.me {
-        Some(m) if m.status == Status::Frozen => {
-            "Frozen under the tree · a friend can thaw you".to_owned()
-        }
-        Some(m) if m.role == Role::Seeker => "Santa".to_owned(),
-        Some(m) => character(m.costume).0.to_owned(),
-        None => "Spectating".to_owned(),
+        Some(m) if m.status == Status::Frozen => Some("Frozen under the tree".to_owned()),
+        Some(m) if m.role == Role::Seeker => Some("Santa".to_owned()),
+        Some(_) => None,
+        None => Some("Spectating".to_owned()),
     };
     let wings = view
         .me
         .is_some_and(|m| m.role == Role::Hider && m.costume.build() == game::Build::Winged);
     let phase = match view.phase {
-        Phase::Lobby | Phase::Starting { .. } => "Lobby",
-        Phase::Hiding { .. } => "Hide!",
-        Phase::Seeking { .. } => "Santa's coming",
-        Phase::Results { .. } => "Results",
+        Phase::Lobby | Phase::Starting { .. } => Some("Lobby"),
+        Phase::Hiding { .. } => Some("Hide!"),
+        Phase::Seeking { .. } => None,
+        Phase::Results { .. } => Some("Results"),
     };
     let watching = match camera {
         Camera::Spectate(id) => Some(name_of(view.roster, id)),
@@ -242,6 +274,8 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
         role,
         seeker: view.me.is_some_and(|m| m.role == Role::Seeker),
         hint: hint(view),
+        guide: view.me.map(|m| side(m.role)),
+        goals_up: goals_up(view),
         phase,
         seconds: view.seconds_left.ceil() as u32,
         hiders_left: (!view.blind()).then_some(view.hiders_left),
@@ -280,7 +314,7 @@ pub fn standings(view: &ViewState<'_>) -> Vec<Row> {
                 you,
                 part: match a.role {
                     Role::Seeker => "Santa",
-                    Role::Hider => character(a.costume).0,
+                    Role::Hider => character(a.costume),
                 },
                 catches: a.score.catches,
                 gifts: a.score.gifts,
@@ -297,18 +331,6 @@ pub fn skill_name(skill: Difficulty) -> &'static str {
         Difficulty::Medium => "Medium",
         Difficulty::Hard => "Hard",
     }
-}
-
-/// What `config.difficulty` means, in one line: the Santas it draws from
-/// `config.players`, and how fast runners go.
-pub fn skill_note(config: LobbyConfig) -> String {
-    let n = santas(config.players, config.difficulty);
-    let s = if n == 1 { "" } else { "s" };
-    let share = (fastest_share(config.difficulty) * 100.0).round();
-    format!(
-        "{n} Santa{s}, 1 per {} players · runners up to {share}% of Santa's speed",
-        players_per_santa(config.difficulty)
-    )
 }
 
 /// "Starting in 3…" while the room counts down to the round, or "Off to
@@ -335,14 +357,41 @@ pub fn map_key(map: MapChoice) -> &'static str {
     }
 }
 
-/// What a map is, in one line, with the credit street maps owe.
-pub fn map_note(map: MapChoice) -> String {
+/// The credit a street map owes OpenStreetMap; the living room owes none.
+pub fn map_credit(map: MapChoice) -> Option<&'static str> {
     match map {
-        MapChoice::Room => "A toy-sized living room on Christmas Eve".to_owned(),
-        MapChoice::Streets(l) => format!(
-            "The real streets round {}, the tree in the middle · map data © OpenStreetMap contributors",
-            l.name()
-        ),
+        MapChoice::Room => None,
+        MapChoice::Streets(_) => Some("© OpenStreetMap contributors"),
+    }
+}
+
+/// The map after `map`, or before it, wrapping round the ends.
+pub fn map_stepped(map: MapChoice, forward: bool) -> MapChoice {
+    let all = MapChoice::ALL;
+    let i = all.iter().position(|&m| m == map).unwrap_or(0);
+    let j = if forward { i + 1 } else { i + all.len() - 1 };
+    all.get(j % all.len()).copied().unwrap_or(map)
+}
+
+/// A map's button icon: SVG strokes in a 32-unit box.
+pub fn map_icon(map: MapChoice) -> &'static str {
+    match map {
+        // An armchair by the fire.
+        MapChoice::Room => {
+            r#"<path d="M8 15v-5a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v5"/><path d="M4 15a2 2 0 0 1 4 0v3h16v-3a2 2 0 0 1 4 0v7H4z"/><path d="M7 22v3M25 22v3"/>"#
+        }
+        // The Opera House's sails over the harbour.
+        MapChoice::Streets(game::Landmark::Sydney) => {
+            r#"<path d="M3 22h26"/><path d="M5 22c0-6 3-10 8-12-1 4-1 8 0 12"/><path d="M12 22c0-5 3-9 8-11-1 4-1 7 0 11"/><path d="M19 22c1-4 3-7 8-8-1 3-1 5 0 8"/><path d="M3 26.5c2-1.5 4-1.5 6 0s4 1.5 6 0 4-1.5 6 0 4 1.5 6 0"/>"#
+        }
+        // A San Francisco cable car.
+        MapChoice::Streets(game::Landmark::UnionSquare) => {
+            r#"<path d="M16 3v5M10 11V8h12v3"/><rect x="5" y="11" width="22" height="11" rx="2"/><path d="M8.5 14h4v4h-4zM14 14h4v4h-4zM19.5 14h4v4h-4z"/><path d="M3 27h26"/><circle cx="11" cy="24.5" r="2"/><circle cx="21" cy="24.5" r="2"/>"#
+        }
+        // A setback skyscraper.
+        MapChoice::Streets(game::Landmark::Rockefeller) => {
+            r#"<path d="M4 28h24"/><path d="M12 28V5h8v23"/><path d="M12 13H8v15M20 13h4v15"/><path d="M15 9h2M15 13h2M15 17h2M15 21h2"/>"#
+        }
     }
 }
 
@@ -389,12 +438,9 @@ pub fn house(map: MapChoice) -> &'static str {
     }
 }
 
-/// The toast when `by` brings a gift to a house on `map`.
-pub fn delivered(by: &str, map: MapChoice) -> String {
-    format!(
-        "{by} brought a gift to {}! A friend comes out soon…",
-        house(map)
-    )
+/// The toast when `by` brings a gift to a house.
+pub fn delivered(by: &str) -> String {
+    format!("{by} delivered a gift")
 }
 
 /// The toast when a new friend comes out of a house on `map`.
@@ -476,10 +522,9 @@ pub fn part_choices() -> Vec<(String, String)> {
         (part_key(Some(game::Part::Santa)), "Santa".to_string()),
     ];
     all.extend(game::Costume::WARDROBE.map(|c| {
-        let (name, talent) = character(c);
         (
             part_key(Some(game::Part::Hider(c))),
-            format!("{name} ({talent})"),
+            character(c).to_owned(),
         )
     }));
     all
@@ -494,34 +539,9 @@ pub fn humans_here(roster: &[Member]) -> u8 {
     n.min(u8::MAX as usize) as u8
 }
 
-/// A roster line: the name and what is special about the member.
-pub fn roster_line(m: &Member, you: PlayerId, host: Option<PlayerId>) -> String {
-    let mut tags = Vec::new();
-    if m.id == you {
-        tags.push("you");
-    }
-    if Some(m.id) == host {
-        tags.push("host");
-    }
-    if m.control == Control::Bot {
-        tags.push("bot");
-    }
-    if m.link == Link::Away {
-        tags.push("away");
-    }
-    if m.seat == game::Seat::Spectating {
-        tags.push("spectating");
-    }
-    match m.plays {
-        Some(game::Part::Santa) => tags.push("Santa"),
-        Some(game::Part::Hider(c)) => tags.push(character(c).0),
-        None => {}
-    }
-    if tags.is_empty() {
-        m.name.clone()
-    } else {
-        format!("{} ({})", m.name, tags.join(", "))
-    }
+/// The lobby's player count: humans joined out of the seats the round has.
+pub fn players_label(joined: u8, seats: u8) -> String {
+    format!("Players ({joined}/{seats})")
 }
 
 #[cfg(test)]
@@ -626,33 +646,16 @@ mod tests {
         let v = view(&roster, SEEKING, Some(me), Vec::new());
         assert_eq!(Camera::Spectate(PlayerId(2)).resolve(&v), Camera::Follow);
         assert_eq!(
-            hud(&v, Camera::Follow).role,
-            "Frozen under the tree · a friend can thaw you"
+            hud(&v, Camera::Follow).role.as_deref(),
+            Some("Frozen under the tree")
         );
     }
 
     #[test]
-    fn each_bot_skill_has_its_own_name_and_a_one_line_note_with_its_santas() {
+    fn each_bot_skill_has_its_own_name() {
         let names: std::collections::BTreeSet<_> =
             Difficulty::ALL.into_iter().map(skill_name).collect();
         assert_eq!(names.len(), Difficulty::ALL.len());
-        let c = |players, difficulty| LobbyConfig {
-            players,
-            difficulty,
-            ..LobbyConfig::default()
-        };
-        assert_eq!(
-            skill_note(c(10, Difficulty::Easy)),
-            "3 Santas, 1 per 3 players · runners up to 95% of Santa's speed"
-        );
-        assert_eq!(
-            skill_note(c(4, Difficulty::Medium)),
-            "1 Santa, 1 per 4 players · runners up to 85% of Santa's speed"
-        );
-        assert_eq!(
-            skill_note(c(10, Difficulty::Hard)),
-            "2 Santas, 1 per 5 players · runners up to 75% of Santa's speed"
-        );
     }
 
     #[test]
@@ -665,7 +668,8 @@ mod tests {
         for ((k, _), p) in choices.iter().zip(&parts) {
             assert_eq!(&part_key(*p), k);
         }
-        assert_eq!(choices[2].1, "Gingerbread man (steady on your feet)");
+        assert_eq!(choices[2].1, "Gingerbread man");
+        assert!(choices.iter().any(|(_, l)| l == "Angel"));
         assert_eq!(part_of("hider-99"), None);
         assert_eq!(part_of("junk"), None);
     }
@@ -812,20 +816,21 @@ mod tests {
         );
         assert_eq!(
             (
-                h.role.as_str(),
+                h.role.as_deref(),
                 h.seeker,
                 h.phase,
                 h.seconds,
                 h.hiders_left,
                 h.blind
             ),
-            ("Santa", true, "Hide!", 3, None, true)
+            (Some("Santa"), true, Some("Hide!"), 3, None, true)
         );
         let h = hud(
             &view(&roster, SEEKING, None, Vec::new()),
             Camera::Spectate(PlayerId(2)),
         );
-        assert_eq!(h.role, "Spectating");
+        assert_eq!(h.role.as_deref(), Some("Spectating"));
+        assert_eq!(h.phase, None, "Santa's seeking goes unsaid");
         assert!(!h.seeker);
         assert_eq!(h.watching.as_deref(), Some("p2"));
         assert!(!h.blind);
@@ -880,13 +885,17 @@ mod tests {
             &view(&roster, SEEKING, Some(me), Vec::new()),
             Camera::Follow,
         );
-        assert_eq!((h.role.as_str(), h.wings, h.seeker), ("Angel", true, false));
+        assert_eq!(
+            (h.role, h.wings, h.seeker),
+            (None, true, false),
+            "the costume goes unsaid"
+        );
         me.costume = game::Costume::Snowman;
         let h = hud(
             &view(&roster, SEEKING, Some(me), Vec::new()),
             Camera::Follow,
         );
-        assert_eq!((h.role.as_str(), h.wings), ("Snowman", false));
+        assert_eq!((h.role, h.wings), (None, false));
         me.role = Role::Seeker;
         me.costume = game::Costume::Angel;
         let h = hud(
@@ -897,24 +906,79 @@ mod tests {
     }
 
     #[test]
-    fn the_guide_gives_both_sides_goals_and_keys_with_gifts_going_where_the_map_has_houses() {
-        let [santa, runners] = guide(MapChoice::Room);
+    fn the_guide_gives_each_side_its_goals_with_their_points_and_its_keys() {
+        let [santa, characters] = guides();
+        assert_eq!(santa.goals, ["3pt: Freeze a character"]);
         assert_eq!(
-            santa.goals,
-            ["Freeze every runner: fly into them · +3 a catch"]
+            characters.goals,
+            [
+                "Keep away from Santa!",
+                "3pt: Carry glowing gifts to 🏠.",
+                "2pt: Rescue a frozen character.",
+            ]
         );
-        assert!(!santa.keys.is_empty() && !runners.keys.is_empty());
+        assert!(!santa.keys.is_empty() && !characters.keys.is_empty());
+    }
+
+    #[test]
+    fn the_guide_shows_only_the_card_for_the_part_you_asked_for() {
+        let title = |plays| guide(plays).map(|g| g.title);
+        assert_eq!(title(Some(game::Part::Santa)), Some("Santa 🎅"));
         assert_eq!(
-            runners.goals[0],
-            "🎁 Carry glowing gifts to a Gingerbread House · +3 each"
+            title(Some(game::Part::Hider(game::Costume::Elf))),
+            Some("Characters 🏃")
         );
+        assert_eq!(title(None), None, "never both sides' cards at once");
+    }
+
+    #[test]
+    fn in_the_round_you_see_only_your_own_sides_card() {
+        let roster = [];
+        let card = |role| {
+            let me = avatar(1, role, Status::Active);
+            hud(
+                &view(&roster, SEEKING, Some(me), Vec::new()),
+                Camera::Follow,
+            )
+            .guide
+            .map(|g| g.title)
+        };
+        assert_eq!(card(Role::Seeker), Some("Santa 🎅"));
+        assert_eq!(card(Role::Hider), Some("Characters 🏃"));
+        let watching = hud(&view(&roster, SEEKING, None, Vec::new()), Camera::Follow);
+        assert_eq!(watching.guide, None);
+        assert!(!watching.goals_up);
+    }
+
+    #[test]
+    fn the_goals_stay_up_for_your_first_seconds_of_play() {
+        let roster = [];
+        let config = LobbyConfig {
+            hide_secs: 30,
+            ..LobbyConfig::default()
+        };
+        let (hide, seek) = (f32::from(config.hide_secs), f32::from(config.seek_secs));
+        let at = |role, phase, seconds_left| {
+            let me = avatar(1, role, Status::Active);
+            goals_up(&ViewState {
+                seconds_left,
+                config,
+                ..view(&roster, phase, Some(me), Vec::new())
+            })
+        };
+        let hiding = Phase::Hiding { until: Tick(9) };
+        assert!(at(Role::Hider, hiding, hide), "the hide begins");
+        assert!(at(Role::Hider, hiding, hide - GOALS_SECS + 0.1));
+        assert!(!at(Role::Hider, hiding, hide - GOALS_SECS), "folded away");
+        assert!(!at(Role::Hider, SEEKING, seek));
         assert!(
-            runners.goals[1].ends_with("+2 each"),
-            "{}",
-            runners.goals[1]
+            at(Role::Seeker, hiding, 1.0),
+            "up all the while eyes are shut"
         );
-        let [_, streets] = guide(MapChoice::Streets(game::Landmark::UnionSquare));
-        assert!(streets.goals[0].contains("a house with a glowing door"));
+        assert!(at(Role::Seeker, SEEKING, seek), "the seek begins");
+        assert!(at(Role::Seeker, SEEKING, seek - GOALS_SECS + 0.1));
+        assert!(!at(Role::Seeker, SEEKING, seek - GOALS_SECS), "folded away");
+        assert!(!at(Role::Seeker, Phase::Lobby, 0.0));
     }
 
     #[test]
@@ -980,26 +1044,22 @@ mod tests {
     }
 
     #[test]
-    fn roster_lines_tag_you_the_host_and_bots() {
-        let m = member(1, Control::Human, Link::Online);
-        assert_eq!(
-            roster_line(&m, PlayerId(1), Some(PlayerId(1))),
-            "p1 (you, host)"
-        );
-        let b = member(3, Control::Bot, Link::Online);
-        assert_eq!(roster_line(&b, PlayerId(1), Some(PlayerId(1))), "p3 (bot)");
-        let plain = member(2, Control::Human, Link::Online);
-        assert_eq!(roster_line(&plain, PlayerId(1), None), "p2");
-        let dressed = Member {
-            plays: Some(game::Part::Hider(game::Costume::Snowman)),
-            ..member(2, Control::Human, Link::Online)
-        };
-        assert_eq!(roster_line(&dressed, PlayerId(1), None), "p2 (Snowman)");
-        let sleigh = Member {
-            plays: Some(game::Part::Santa),
-            ..member(2, Control::Human, Link::Online)
-        };
-        assert_eq!(roster_line(&sleigh, PlayerId(1), None), "p2 (Santa)");
+    fn map_arrows_visit_every_map_and_wrap() {
+        let mut m = MapChoice::ALL[0];
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in MapChoice::ALL {
+            seen.insert(map_key(m));
+            let next = map_stepped(m, true);
+            assert_eq!(map_stepped(next, false), m);
+            m = next;
+        }
+        assert_eq!(seen.len(), MapChoice::ALL.len());
+        assert_eq!(m, MapChoice::ALL[0]);
+    }
+
+    #[test]
+    fn the_player_count_reads_joined_out_of_seats() {
+        assert_eq!(players_label(2, 4), "Players (2/4)");
     }
 
     #[test]
@@ -1007,12 +1067,11 @@ mod tests {
         let keys: std::collections::BTreeSet<_> = MapChoice::ALL.into_iter().map(map_key).collect();
         assert_eq!(keys.len(), MapChoice::ALL.len());
         for map in MapChoice::ALL {
-            let credited = map_note(map).contains("© OpenStreetMap contributors");
+            let credited = map_credit(map).is_some_and(|c| c.contains("OpenStreetMap"));
             assert_eq!(credited, map != MapChoice::Room, "{map:?}");
         }
         let street = MapChoice::Streets(game::Landmark::UnionSquare);
-        assert!(delivered("Ann", MapChoice::Room).contains("Gingerbread House"));
-        assert!(!delivered("Ann", street).contains("Gingerbread"));
+        assert_eq!(delivered("Ann"), "Ann delivered a gift");
         assert!(!freed("Ann", street).contains("Gingerbread"));
     }
 }
