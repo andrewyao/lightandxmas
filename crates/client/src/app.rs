@@ -1494,9 +1494,9 @@ fn ResultsPanel(sv: Sv, ui: Ui) -> impl IntoView {
                         <th>"#"</th>
                         <th class="who">"Player"</th>
                         <th class="who">"As"</th>
-                        <th title="Catches, 3 points each">"Catches"</th>
-                        <th title="Gifts delivered, 3 points each">"Gifts"</th>
-                        <th title="Rescues, 2 points each">"Rescues"</th>
+                        <th title=format!("Catches, {} points each", game::CATCH_POINTS)>"Catches"</th>
+                        <th title=format!("Gifts delivered, {} points each", game::GIFT_POINTS)>"Gifts"</th>
+                        <th title=format!("Rescues, {} points each", game::RESCUE_POINTS)>"Rescues"</th>
                         <th>"Points"</th>
                     </tr>
                 </thead>

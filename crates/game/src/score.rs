@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::AvatarState;
 
-pub const CATCH_POINTS: u32 = 3;
+pub const CATCH_POINTS: u32 = 2;
 pub const GIFT_POINTS: u32 = 3;
 pub const RESCUE_POINTS: u32 = 2;
 
@@ -78,17 +78,17 @@ mod tests {
     }
 
     #[test]
-    fn a_catch_and_a_gift_are_worth_three_and_a_rescue_two() {
-        assert_eq!(scored(1, 1, 0, 0).score.points(), 3);
+    fn a_gift_is_worth_three_and_a_catch_or_rescue_two() {
+        assert_eq!(scored(1, 1, 0, 0).score.points(), 2);
         assert_eq!(scored(1, 0, 1, 0).score.points(), 3);
         assert_eq!(scored(1, 0, 0, 1).score.points(), 2);
-        assert_eq!(scored(1, 2, 3, 4).score.points(), 6 + 9 + 8);
+        assert_eq!(scored(1, 2, 3, 4).score.points(), 4 + 9 + 8);
         assert_eq!(Score::default().points(), 0);
     }
 
     #[test]
     fn most_points_ranks_first() {
-        let all = [scored(1, 0, 0, 1), scored(2, 0, 2, 0), scored(3, 1, 0, 0)];
+        let all = [scored(1, 0, 0, 1), scored(2, 0, 2, 0), scored(3, 2, 0, 0)];
         assert_eq!(ranks(&all), [(2, 1), (3, 2), (1, 3)]);
     }
 
@@ -96,9 +96,9 @@ mod tests {
     fn a_tie_shares_a_rank_and_the_next_rank_skips() {
         let all = [
             scored(4, 0, 0, 0),
-            scored(3, 0, 1, 0),
-            scored(2, 1, 0, 0),
-            scored(1, 0, 0, 3),
+            scored(3, 3, 0, 0),
+            scored(2, 0, 2, 0),
+            scored(1, 0, 0, 5),
         ];
         assert_eq!(ranks(&all), [(1, 1), (2, 2), (3, 2), (4, 4)]);
     }

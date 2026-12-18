@@ -731,7 +731,7 @@ mod tests {
         };
         let all = [
             scored(1, Role::Hider, game::Costume::Snowman, tally(0, 1, 0)),
-            scored(2, Role::Seeker, game::Costume::Elf, tally(2, 0, 0)),
+            scored(2, Role::Seeker, game::Costume::Elf, tally(3, 0, 0)),
             scored(3, Role::Hider, game::Costume::Angel, tally(0, 0, 3)),
         ];
         let v = ViewState {
@@ -908,7 +908,7 @@ mod tests {
     #[test]
     fn the_guide_gives_each_side_its_goals_with_their_points_and_its_keys() {
         let [santa, characters] = guides();
-        assert_eq!(santa.goals, ["3pt: Freeze a character"]);
+        assert_eq!(santa.goals, ["2pt: Freeze a character"]);
         assert_eq!(
             characters.goals,
             [
