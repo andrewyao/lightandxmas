@@ -369,7 +369,7 @@ impl World {
             .max(1.0)
             .powi(2);
         let stations = (stations as f32 * rooms).ceil() as usize;
-        let setting = s.setting();
+        let setting = streets::setting(s);
         streets::build(&mut b, s, stations.min(MAX_HOUSES), setting);
         let mut world = World {
             bounds: b.bounds,

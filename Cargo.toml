@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/game", "crates/server", "crates/art", "crates/client", "crates/cloudflare", "crates/osmbake"]
+members = ["crates/game", "crates/server", "crates/art", "crates/client", "crates/cloudflare"]
 
 [workspace.package]
 edition = "2024"
@@ -15,6 +15,8 @@ lightrender = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13c
 lightrooms = { path = "crates/lightrooms" }
 lightmath = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13ce7e9e8059d5c64305084294bd317ca244" }
 lightaudio = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13ce7e9e8059d5c64305084294bd317ca244" }
+# The real cities, shared by every game.
+lightcity = { git = "https://github.com/andrewyao/lightglts", rev = "2d684d4ca3ab1404b7db29f1353571e592d9567a" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

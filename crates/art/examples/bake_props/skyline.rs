@@ -2,7 +2,7 @@
 //! face, even where the game approximates it with many collision strips.
 
 use game::Vec2;
-use game::streets::{Building, Streets};
+use game::streets::{Building, Streets, in_sydney_model};
 use glam::Vec3;
 use lightrender::Material;
 
@@ -272,7 +272,7 @@ pub(super) fn build(out: &mut Model, layers: &mut Layers, streets: &Streets) -> 
     ] {
         layers.images.push(paint(finish));
     }
-    for b in streets.buildings.iter().filter(|b| b.in_sydney_model()) {
+    for b in streets.buildings.iter().filter(|b| in_sydney_model(b)) {
         tower(out, first, b)?;
     }
     Ok(())

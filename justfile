@@ -13,23 +13,18 @@ wasm:
 web:
     cd crates/client && trunk build
 
-# Fetch a landmark's streets from OpenStreetMap into crates/game/maps (union-square, rockefeller, sydney, or all).
-bake landmark="all":
-    cargo run -p osmbake -- {{landmark}}
-    if [ "{{landmark}}" = "sydney" ] || [ "{{landmark}}" = "all" ]; then just props; fi
-
-# Redraw the ground from the local Sydney map, and rebuild the scenery.
+# Redraw the ground from lightcity's Sydney map, after a new one is fetched in lightglts, and rebuild the scenery.
 props:
     cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far @sydney @shell crates/art/assets/props.bin
 
 serve:
     cd crates/client && trunk build --release && cd ../.. && cargo run -p server
 
-# Build against ../lightrender instead of the pinned rev (not committed).
+# Build against ../lightrender and ../lightglts instead of the pinned revs (not committed).
 link:
     mkdir -p .cargo
-    printf '[patch."https://github.com/andrewyao/lightrender"]\nlightrender = { path = "../lightrender/crates/lightrender" }\nlightmath = { path = "../lightrender/crates/lightmath" }\nlightaudio = { path = "../lightrender/crates/lightaudio" }\n' > .cargo/config.toml
+    printf '[patch."https://github.com/andrewyao/lightrender"]\nlightrender = { path = "../lightrender/crates/lightrender" }\nlightmath = { path = "../lightrender/crates/lightmath" }\nlightaudio = { path = "../lightrender/crates/lightaudio" }\n[patch."https://github.com/andrewyao/lightglts"]\nlightcity = { path = "../lightglts/crates/lightcity" }\n' > .cargo/config.toml
 
-# Back to the pinned rev.
+# Back to the pinned revs.
 unlink:
     rm -f .cargo/config.toml

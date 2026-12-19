@@ -2,8 +2,8 @@
 //! the big tree standing at the landmark in the middle.
 //!
 //! `Streets` is the map as data: outlines and lines in local metres, the
-//! landmark at the origin, the main street grid along the axes. A bake
-//! tool (`crates/osmbake`) builds it from OpenStreetMap ahead of time, and
+//! landmark at the origin, the main street grid along the axes. It comes
+//! from lightcity, in the lightglts repo, which any game can use, and
 //! `build` turns it into the world at `STREETS_SCALE`, an eighth of a
 //! unit to the metre. Buildings stand flatter still (`RISE_SCALE`, a
 //! twentieth) except in Sydney, whose baked skyline keeps its true height.
@@ -18,7 +18,11 @@
 //!
 //! Map data © OpenStreetMap contributors, under the ODbL.
 
-use serde::{Deserialize, Serialize};
+pub use lightcity::{
+    Area, Building, Class, Ground, Icon, MAX_AREAS, MAX_BUILDINGS, MAX_ICONS, MAX_POINTS,
+    MAX_ROADS, MAX_STOREY_HEIGHT, MAX_STREETS_BYTES, MAX_STREETS_REACH, MAX_TREES, MapError,
+    PLAY_RANGE, Road, STREETS_VERSION, Sight, Streets, Use, baked,
+};
 
 use super::house::{BULBS, STAR, presents, tree};
 use super::nav::NavGrid;
@@ -28,7 +32,6 @@ use super::{
 use crate::geom::{Aabb2, Vec2, Vec3, yaw_toward};
 use crate::model::Landmark;
 use crate::physics::blocks;
-use crate::wire::WireError;
 
 /// World units to the map's metre: the streets are a model an eighth
 /// size, so a kilometre of city plays in a square as big as the living
@@ -150,15 +153,6 @@ fn street(class: Class) -> (f32, Paint, f32) {
     }
 }
 
-/// The map the game embeds for `landmark`.
-pub fn baked(landmark: Landmark) -> &'static [u8] {
-    match landmark {
-        Landmark::UnionSquare => include_bytes!("../../maps/union-square.bin"),
-        Landmark::Rockefeller => include_bytes!("../../maps/rockefeller.bin"),
-        Landmark::Sydney => include_bytes!("../../maps/sydney.bin"),
-    }
-}
-
 /// Lays out `s` in `b`: ground, streets, buildings, street trees, the
 /// tree in the middle, then `stations` houses about the streets that
 /// gifts are delivered to, then sidewalks, snow, and lit windows as the
@@ -190,7 +184,7 @@ pub(super) fn build(b: &mut Builder, s: &Streets, stations: usize, setting: Sett
     let mut blocks: Vec<(Aabb2, f32)> = Vec::new();
     let mut roofs: Vec<Roof> = Vec::new();
     for (raw, bld) in original.buildings.iter().zip(&s.buildings) {
-        if harbour && raw.bridge_pylon() {
+        if harbour && bridge_pylon(raw) {
             continue;
         }
         let tone = b.pick(facades(bld.kind));
@@ -205,7 +199,7 @@ pub(super) fn build(b: &mut Builder, s: &Streets, stations: usize, setting: Sett
         let parts = building_boxes(&bld.outline);
         // The harbour mesh follows the complete outline. Keep the same
         // narrow collision strips for movement, doors and the camera.
-        let modelled = harbour && raw.in_skyline();
+        let modelled = harbour && in_skyline(raw);
         for r in parts {
             let inside = b.bounds.overlaps(&r);
             // Across open water even low buildings on the far shore show.
@@ -1085,73 +1079,6 @@ fn scaled(s: &Streets, k: f32, up: f32) -> Streets {
     }
 }
 
-/// The first byte of an encoded `Streets`.
-pub const STREETS_VERSION: u8 = 2;
-/// The largest encoded map `decode` reads.
-pub const MAX_STREETS_BYTES: usize = 4 << 20;
-pub const MAX_BUILDINGS: usize = 4096;
-pub const MAX_ROADS: usize = 16384;
-pub const MAX_AREAS: usize = 4096;
-pub const MAX_TREES: usize = 2048;
-/// Points in one outline or line.
-pub const MAX_POINTS: usize = 512;
-/// No point lies farther out than this, along either axis.
-pub const MAX_STREETS_REACH: f32 = 1600.0;
-/// The smallest and largest play square, by its half side.
-pub const PLAY_RANGE: std::ops::RangeInclusive<f32> = 100.0..=1200.0;
-pub const MAX_ICONS: usize = 16;
-/// The tallest a building may stand.
-pub const MAX_STOREY_HEIGHT: f32 = 300.0;
-const MAX_NAME: usize = 64;
-
-/// What a building is, which picks its look.
-/// WIRE STABILITY: append-only.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Use {
-    Plain,
-    Shop,
-    Hotel,
-    Office,
-    Home,
-    Church,
-    Civic,
-    /// An upper section of a mapped building. Bottom in whole metres.
-    TowerPart {
-        base: u16,
-    },
-}
-
-/// How big a street is, which sets its width and look.
-/// WIRE STABILITY: append-only.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Class {
-    /// A main road with lanes.
-    Major,
-    /// A side street.
-    Minor,
-    /// An alley or service road.
-    Lane,
-    /// A footpath across a park or plaza.
-    Path,
-}
-
-/// WIRE STABILITY: append-only.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Ground {
-    Park,
-    Plaza,
-    Water,
-    Parking,
-}
-
-/// A building's footprint, as a simple polygon, and how tall it stands.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Building {
-    pub outline: Vec<Vec2>,
-    pub height: f32,
-    pub kind: Use,
-}
-
 fn building_boxes(outline: &[Vec2]) -> Vec<Aabb2> {
     let parts = boxes(outline, 0.5, 0.0625);
     if parts
@@ -1163,160 +1090,37 @@ fn building_boxes(outline: &[Vec2]) -> Vec<Aabb2> {
     parts
 }
 
-impl Building {
-    pub fn base(&self) -> f32 {
-        match self.kind {
-            Use::TowerPart { base } => f32::from(base),
-            _ => 0.0,
-        }
-    }
+// Both abutments are also tagged as buildings. The bridge already
+// supplies their granite towers and collision shapes.
+fn bridge_pylon(b: &Building) -> bool {
+    b.height == 89.0 && b.outline.iter().any(|p| p.y < -600.0 && p.x.abs() < 300.0)
+}
 
-    // Both abutments are also tagged as buildings. The bridge already
-    // supplies their granite towers and collision shapes.
-    fn bridge_pylon(&self) -> bool {
-        self.height == 89.0
-            && self
-                .outline
+fn in_skyline(b: &Building) -> bool {
+    b.height >= 24.0
+}
+
+/// Whether `b` is in the baked Sydney model, in original map metres.
+/// Applies exactly the same plaza clearance as the collision geometry.
+pub fn in_sydney_model(b: &Building) -> bool {
+    !bridge_pylon(b)
+        && in_skyline(b)
+        && !building_boxes(
+            &b.outline
                 .iter()
-                .any(|p| p.y < -600.0 && p.x.abs() < 300.0)
-    }
-
-    fn in_skyline(&self) -> bool {
-        self.height >= 24.0
-    }
-
-    /// Buildings in the baked Sydney model, in original map metres.
-    /// Apply exactly the same plaza clearance as the collision geometry.
-    pub fn in_sydney_model(&self) -> bool {
-        !self.bridge_pylon()
-            && self.in_skyline()
-            && !building_boxes(
-                &self
-                    .outline
-                    .iter()
-                    .map(|&p| p * STREETS_SCALE)
-                    .collect::<Vec<_>>(),
-            )
-            .is_empty()
-    }
+                .map(|&p| p * STREETS_SCALE)
+                .collect::<Vec<_>>(),
+        )
+        .is_empty()
 }
 
-/// A street's centreline.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Road {
-    pub line: Vec<Vec2>,
-    pub class: Class,
-}
-
-/// A patch of ground, as a simple polygon.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Area {
-    pub outline: Vec<Vec2>,
-    pub kind: Ground,
-}
-
-/// A famous structure drawn as itself rather than as a block.
-/// WIRE STABILITY: append-only.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Sight {
-    /// Shells like sails on a podium, along its axis from `a` to `b`.
-    OperaHouse,
-    /// A steel arch springing from pylons at `a` and `b`, a deck hung
-    /// from it.
-    ArchBridge,
-}
-
-/// Where a `Sight` stands: its axis, end to end.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Icon {
-    pub sight: Sight,
-    pub a: Vec2,
-    pub b: Vec2,
-}
-
-/// A neighbourhood in local metres: X east and Y south along the street
-/// grid, the landmark at the origin.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Streets {
-    /// The landmark, as people call it.
-    pub name: String,
-    /// Half the side of the square played in; what lies beyond it is
-    /// skyline.
-    pub play: f32,
-    pub buildings: Vec<Building>,
-    pub roads: Vec<Road>,
-    pub areas: Vec<Area>,
-    /// Street trees.
-    pub trees: Vec<Vec2>,
-    pub icons: Vec<Icon>,
-}
-
-impl Streets {
-    // Only this exact snapshot has a matching ground texture. A custom
-    // map with the same name still needs its own geometry.
-    pub(super) fn setting(&self) -> Setting {
-        if self.name == Landmark::Sydney.name() && self.encode() == baked(Landmark::Sydney) {
-            Setting::Harbour
-        } else {
-            Setting::Outdoors
-        }
-    }
-
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = vec![STREETS_VERSION];
-        out.extend(postcard::to_allocvec(self).expect("in-memory encode cannot fail"));
-        out
-    }
-
-    /// Reads a map, which may come from the network, and holds it to the
-    /// caps above so building a world from it stays bounded.
-    pub fn decode(bytes: &[u8]) -> Result<Streets, WireError> {
-        if bytes.len() > MAX_STREETS_BYTES {
-            return Err(WireError::Malformed);
-        }
-        let (&version, body) = bytes.split_first().ok_or(WireError::Malformed)?;
-        if version != STREETS_VERSION {
-            return Err(WireError::Version { got: version });
-        }
-        let streets: Streets = match postcard::take_from_bytes(body) {
-            Ok((s, [])) => s,
-            _ => return Err(WireError::Malformed),
-        };
-        if streets.within_limits() {
-            Ok(streets)
-        } else {
-            Err(WireError::Malformed)
-        }
-    }
-
-    fn within_limits(&self) -> bool {
-        let near = |p: &Vec2| {
-            p.x.is_finite()
-                && p.y.is_finite()
-                && p.x.abs() <= MAX_STREETS_REACH
-                && p.y.abs() <= MAX_STREETS_REACH
-        };
-        let line = |ps: &[Vec2], least: usize| {
-            (least..=MAX_POINTS).contains(&ps.len()) && ps.iter().all(near)
-        };
-        self.name.len() <= MAX_NAME
-            && PLAY_RANGE.contains(&self.play)
-            && self.icons.len() <= MAX_ICONS
-            && self
-                .icons
-                .iter()
-                .all(|i| near(&i.a) && near(&i.b) && i.a.distance(i.b) > 1.0)
-            && self.buildings.len() <= MAX_BUILDINGS
-            && self.roads.len() <= MAX_ROADS
-            && self.areas.len() <= MAX_AREAS
-            && self.trees.len() <= MAX_TREES
-            && self
-                .buildings
-                .iter()
-                .all(|b| line(&b.outline, 3) && (b.base()..=MAX_STOREY_HEIGHT).contains(&b.height))
-            && self.roads.iter().all(|r| line(&r.line, 2))
-            && self.areas.iter().all(|a| line(&a.outline, 3))
-            && self.trees.iter().all(near)
+// Only this exact snapshot has a matching ground texture. A custom
+// map with the same name still needs its own geometry.
+pub(super) fn setting(s: &Streets) -> Setting {
+    if s.name == Landmark::Sydney.name() && s.encode() == baked(Landmark::Sydney) {
+        Setting::Harbour
+    } else {
+        Setting::Outdoors
     }
 }
 
@@ -1410,37 +1214,6 @@ mod tests {
     }
 
     #[test]
-    fn a_map_round_trips_and_a_bad_one_is_refused() {
-        let s = square();
-        assert_eq!(Streets::decode(&s.encode()), Ok(s.clone()));
-
-        let mut far = s.clone();
-        far.trees.push(Vec2::new(1e6, 0.0));
-        let mut tall = s.clone();
-        tall.buildings[0].height = 1e4;
-        let mut point = s.clone();
-        point.roads[0].line.truncate(1);
-        let mut many = s.clone();
-        many.trees = vec![Vec2::ZERO; MAX_TREES + 1];
-        let mut cramped = s.clone();
-        cramped.play = 10.0;
-        let mut dot = s.clone();
-        dot.icons[0].b = dot.icons[0].a;
-        for bad in [far, tall, point, many, cramped, dot] {
-            assert_eq!(Streets::decode(&bad.encode()), Err(WireError::Malformed));
-        }
-        let mut wrong = s.encode();
-        wrong[0] = 99;
-        assert_eq!(Streets::decode(&wrong), Err(WireError::Version { got: 99 }));
-        assert_eq!(Streets::decode(&[]), Err(WireError::Malformed));
-        let mut trailing = s.encode();
-        trailing.push(0);
-        assert_eq!(Streets::decode(&trailing), Err(WireError::Malformed));
-        let huge = vec![STREETS_VERSION; MAX_STREETS_BYTES + 1];
-        assert_eq!(Streets::decode(&huge), Err(WireError::Malformed));
-    }
-
-    #[test]
     fn a_rectangle_along_the_axes_is_one_box() {
         let b = boxes(&square().buildings[0].outline, 1.0, 0.25);
         assert_eq!(
@@ -1509,7 +1282,7 @@ mod tests {
                 "missing Quay Quarter section {levels:?}"
             );
         }
-        assert_eq!(map.buildings.iter().filter(|b| b.bridge_pylon()).count(), 2);
+        assert_eq!(map.buildings.iter().filter(|b| bridge_pylon(b)).count(), 2);
         assert!(world.props.iter().any(|p| p.shape == Shape::Shell));
         assert!(
             !world
@@ -1523,7 +1296,7 @@ mod tests {
     fn a_different_map_with_the_same_name_keeps_its_own_ground() {
         let mut map = square();
         map.name = Landmark::Sydney.name().into();
-        assert_eq!(map.setting(), Setting::Outdoors);
+        assert_eq!(setting(&map), Setting::Outdoors);
     }
 
     #[test]
@@ -1651,7 +1424,7 @@ mod tests {
         };
         for l in Landmark::ALL {
             let map = Streets::decode(baked(l)).expect("baked maps decode");
-            let s = scaled(&map, STREETS_SCALE, rise_scale(map.setting()));
+            let s = scaled(&map, STREETS_SCALE, rise_scale(setting(&map)));
             // Each building in play by how much ground it covers: what an
             // avatar walking the streets has round it.
             let mut ground: Vec<(f32, f32)> = s

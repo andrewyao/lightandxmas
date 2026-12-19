@@ -75,7 +75,7 @@ triangles and its far twin about 480. The bark and needle textures are
 painted by the bake too.
 
 The same file contains a curved Opera House shell and Sydney's ground and
-skyline. Both are drawn from `crates/game/maps/sydney.bin` (map data
+skyline. Both are drawn from `cities/sydney.bin` in the lightglts repo (map data
 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
 ODbL). Roads, parks and paths share nine texture tiles with transparent
 water so the harbour can ripple underneath. The skyline uses mapped
@@ -84,8 +84,9 @@ tagged heights or storey counts. The baker draws window patterns, trim
 and roof details procedurally. The game supplies the low buildings,
 bridge, trees and players separately.
 
-`just bake sydney` refreshes both the map and the art. To rebuild the
-art alone with the current map from the repository root, run
+To refresh the map, run `just bake sydney` in lightglts, then `just props`
+here. To rebuild the art alone with the current map from the repository
+root, run
 
 ```sh
 cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far @sydney @shell crates/art/assets/props.bin
