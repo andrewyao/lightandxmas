@@ -27,7 +27,7 @@ use crate::collab::{Got, Session, Socket};
 pub type Shared = Rc<RefCell<Play>>;
 
 const TOAST_MS: f64 = 3000.0;
-const MAX_DPR: f64 = 2.0;
+pub const MAX_DPR: f64 = 1.5;
 /// How often the corner readout refreshes.
 const PERF_EVERY_MS: f64 = 250.0;
 

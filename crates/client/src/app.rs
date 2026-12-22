@@ -537,7 +537,7 @@ fn RoomView(entry: Entry) -> impl IntoView {
         }
         started.set_value(true);
         let sh = sv.get_value();
-        let dpr = web_sys::window().map_or(1.0, |w| w.device_pixel_ratio().min(2.0));
+        let dpr = web_sys::window().map_or(1.0, |w| w.device_pixel_ratio().min(play::MAX_DPR));
         el.set_width((f64::from(el.client_width()) * dpr).max(1.0) as u32);
         el.set_height((f64::from(el.client_height()) * dpr).max(1.0) as u32);
         sh.borrow_mut().canvas = Some(el.clone());
