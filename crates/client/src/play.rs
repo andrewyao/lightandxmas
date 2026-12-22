@@ -79,6 +79,8 @@ pub struct Ui {
     /// The goals card as the Goals button last left it this round; `None`
     /// follows `Hud::goals_up`.
     pub goals: RwSignal<Option<bool>>,
+    /// The finger steering, on a touch screen.
+    pub ring: RwSignal<Option<client::touch::Ring>>,
 }
 
 impl Ui {
@@ -98,6 +100,7 @@ impl Ui {
             cover: RwSignal::new(None),
             perf: RwSignal::new(String::new()),
             goals: RwSignal::new(None),
+            ring: RwSignal::new(None),
         }
     }
 }
@@ -354,7 +357,7 @@ impl Play {
             return;
         }
         let avatars = draw::avatars(&view);
-        self.gaits.update(&avatars, now);
+        self.gaits.update_world(&avatars, now, world);
         let mode = self.camera.resolve(&view);
         let cam = match mode {
             Camera::Follow => view.me.map(|me| lightrender::FollowCamera {

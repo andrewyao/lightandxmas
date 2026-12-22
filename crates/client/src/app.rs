@@ -5,7 +5,7 @@ use std::time::Duration;
 use client::input::{Controls, Dir};
 use client::minimap;
 use client::rooms;
-use client::touch::{Rocker, Stick};
+use client::touch::{Finger, REACH, Touch};
 use client::ui::{self, Camera, Cover, Screen};
 use game::rooms::Listing;
 use game::rules::MAX_EASE;
@@ -147,98 +147,32 @@ fn look(p: &mut Play, dx: f64, dy: f64) {
     }
 }
 
-#[derive(Copy, Clone)]
-enum Finger {
-    Down,
-    Move,
-    Up,
-}
-
-/// A finger on the canvas only says this is a touch screen, so a tap does
-/// not lock the mouse; the pads steer.
-fn on_touch(sv: Sv, e: &PointerEvent) {
-    if e.pointer_type() == "touch" {
-        e.prevent_default();
-        sv.with_value(|sh| sh.borrow_mut().touched = true);
+/// A finger on the canvas went down, slid, or lifted: the whole screen
+/// steers (`client::touch`), and a tap does not lock the mouse.
+fn on_touch(sv: Sv, ui: Ui, e: &PointerEvent, finger: Finger) {
+    if e.pointer_type() != "touch" {
+        return;
     }
-}
-
-/// A touch pad: a one-axis `Rocker`, or the round walk `Stick`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Pad {
-    Rocker(Rocker),
-    Walk,
-}
-
-/// A finger on a pad: which finger, how hard it pushes, from 0 to 1, and
-/// where the knob sits, `(right, up)` from -1 to 1.
-#[derive(Copy, Clone, Debug, PartialEq)]
-struct Thumb {
-    finger: i32,
-    push: f32,
-    knob: (f32, f32),
-}
-
-type Held = RwSignal<Option<Thumb>>;
-
-/// A finger on a pad went down, slid, or lifted: pushes the pad by where it
-/// is, or lets go. A second finger on the same pad is ignored.
-fn on_pad(sv: Sv, kind: Pad, held: Held, e: &PointerEvent, finger: Finger) {
     e.prevent_default();
-    let id = e.pointer_id();
-    let before = held.get_untracked();
-    if before.is_some_and(|t| t.finger != id)
-        || (before.is_none() && !matches!(finger, Finger::Down))
-    {
-        return;
-    }
-    let Some(el) = e
-        .current_target()
-        .and_then(|t| t.dyn_into::<Element>().ok())
-    else {
-        return;
+    let height = web_sys::window()
+        .and_then(|w| w.inner_height().ok())
+        .and_then(|h| h.as_f64())
+        .unwrap_or_default();
+    let touch = Touch {
+        id: e.pointer_id(),
+        finger,
+        x: f64::from(e.client_x()),
+        y: f64::from(e.client_y()),
+        height,
+        now_ms: play::now_ms(),
     };
-    if matches!(finger, Finger::Down) {
-        let _ = el.set_pointer_capture(id);
-    }
-    let r = el.get_bounding_client_rect();
-    let (x, y) = (f64::from(e.client_x()), f64::from(e.client_y()));
-    let pad = [r.left(), r.top(), r.width(), r.height()];
-    let down = !matches!(finger, Finger::Up);
-    sv.with_value(|sh| {
+    let ring = sv.with_value(|sh| {
         let mut p = sh.borrow_mut();
         p.touched = true;
-        let after = match kind {
-            Pad::Rocker(rocker) => {
-                let tilt = down.then(|| rocker.tilt(x, y, pad));
-                p.controls.stick(rocker, tilt);
-                tilt.map(|t| {
-                    let k = rocker.knob(x, y, pad);
-                    let knob = match rocker {
-                        Rocker::Vertical => (0.0, k),
-                        Rocker::Horizontal => (k, 0.0),
-                    };
-                    (t.abs(), knob)
-                })
-            }
-            Pad::Walk => {
-                let tilt = down.then(|| Stick::tilt(x, y, pad));
-                p.controls.walk_stick(tilt);
-                tilt.map(|t| (t.length(), Stick::knob(x, y, pad)))
-            }
-        };
-        held.set(after.map(|(push, knob)| Thumb {
-            finger: id,
-            push,
-            knob,
-        }));
+        p.controls.touch(touch);
+        p.controls.ring()
     });
-}
-
-/// The on-screen Jump button, pressed or let go.
-fn jump_button(sv: Sv, e: &PointerEvent, down: bool) {
-    e.prevent_default();
-    sv.with_value(|sh| sh.borrow_mut().controls.jump(down));
+    ui.ring.set(ring);
 }
 
 #[derive(Clone)]
@@ -676,14 +610,21 @@ fn RoomView(entry: Entry) -> impl IntoView {
 
     let room_label = rooms::title(&room);
     view! {
-        <main class="app">
+        <main class="app" class:playing=move || ui.screen.get() == Screen::Game>
             <canvas
                 node_ref=canvas
                 class="stage"
                 data-testid="stage"
                 on:click=lock
                 on:mousemove=move |e: MouseEvent| on_mouse(sv, &e)
-                on:pointerdown=move |e: PointerEvent| on_touch(sv, &e)
+                on:pointerdown=move |e: PointerEvent| on_touch(sv, ui, &e, Finger::Down)
+                on:pointermove=move |e: PointerEvent| on_touch(sv, ui, &e, Finger::Move)
+                on:pointerup=move |e: PointerEvent| on_touch(sv, ui, &e, Finger::Up)
+                on:pointercancel=move |e: PointerEvent| on_touch(sv, ui, &e, Finger::Cancel)
+                // A phone may take an up or down slide as a page scroll and
+                // cancel the finger, so the canvas's own touches never scroll.
+                on:touchstart=move |e: TouchEvent| e.prevent_default()
+                on:touchmove=move |e: TouchEvent| e.prevent_default()
                 on:contextmenu=move |e: MouseEvent| e.prevent_default()
             ></canvas>
             {move || match ui.screen.get() {
@@ -1067,11 +1008,11 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
             <Show when=move || ui.hud.with(|h| h.as_ref().is_some_and(|h| h.guide.is_some()))>
                 <button
                     class="icon goals-toggle"
-                    aria-label="Goals"
+                    aria-label="Goals and controls"
                     class:open=goals_shown
                     data-testid="goals-toggle"
                     aria-pressed=move || goals_shown().to_string()
-                    title=move || if goals_shown() { "Hide your goals (?)" } else { "Show your goals (?)" }
+                    title=move || if goals_shown() { "Hide goals and controls (?)" } else { "Show goals and controls (?)" }
                     on:mousedown=|e: MouseEvent| e.prevent_default()
                     on:click=move |_| ui.goals.set(Some(!goals_shown()))
                 >
@@ -1163,7 +1104,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
         <MinimapPanel ui/>
         // Santa waits out the hide with his eyes shut, and nothing to steer.
         <Show when=move || ui.hud.with(|h| h.as_ref().is_some_and(|h| !h.blind))>
-            <TouchControls sv steers=Memo::new(move |_| {
+            <TouchRing sv ui steers=Memo::new(move |_| {
                 ui.hud.with(|h| match h.as_ref() {
                     Some(h) if h.seeker => Steers::Santa,
                     Some(h) if h.wings => Steers::Angel,
@@ -1228,28 +1169,24 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         {h.blind.then(|| view! {
-                            <div class="blind" data-testid="blind">
+                            <div class="blind" class:with-guide=goals_shown data-testid="blind">
                                 <p>{format!("Eyes shut, Santa… {}", h.seconds)}</p>
-                                <p class="note">"Everyone is hiding round the house. Not yet, Santa!"</p>
+                                <p class="note">"Wait for the countdown, then start steering."</p>
                             </div>
                         })}
                         {h.guide.clone().map(|g| view! {
                             <Show when=goals_shown>
                                 <div class="brief" class:blinded=h.blind data-testid="brief">
-                                    <GuideCard g=g.clone()/>
+                                    <GuideCard g=g.clone() host=is_host()/>
                                 </div>
                             </Show>
                         })}
-                        <Show when=move || h.hint>
+                        <Show when=move || h.hint && h.watching.is_none() && !h.blind && !goals_shown()>
                         <p class="hint mouse-only">
-                            {if seeker {
-                                "Your sleigh flies by itself! · A/D or ←/→ to steer · Space, W, or ↑ to fly up · S or ↓ to swoop down · tag them all! · M for music"
-                            } else if h.wings {
-                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · hold Space to fly up · C or Shift to swoop down · bounce on a pad by the tree to thaw a frozen friend · carry glowing gifts to a house's glowing door · M for music"
-                            } else {
-                                "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · bounce on a pad by the tree to thaw a frozen friend · stand by a glowing gift, then carry it to a house's glowing door · click to look with the mouse · M for music"
-                            }}
-                            {move || is_host().then_some(" · P to pause")}
+                            {if seeker { "A/D steer · Space climb · S dive" }
+                            else if h.wings { "W/S move · A/D turn · Space climb · C dive" }
+                            else { "W/S move · A/D turn · Space jump" }}
+                            " · " <kbd>"?"</kbd> " Controls"
                         </p>
                         </Show>
                     }
@@ -1275,7 +1212,7 @@ fn GuideCards(plays: Option<game::Part>) -> impl IntoView {
 
 /// One side's goals, then its keys for those with a keyboard.
 #[component]
-fn GuideCard(g: ui::Guide) -> impl IntoView {
+fn GuideCard(g: ui::Guide, #[prop(optional)] host: bool) -> impl IntoView {
     view! {
         <div class="side">
             <h2>{g.title}</h2>
@@ -1297,8 +1234,13 @@ fn GuideCard(g: ui::Guide) -> impl IntoView {
                     .collect_view()}
             </ul>
             <ul class="keys mouse-only">
-                {g.keys.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}
+                {g.keys.into_iter().map(|(action, keys)| view! { <li><span>{action}</span><kbd>{keys}</kbd></li> }).collect_view()}
+                <li><span>"Look around"</span><kbd>"Click & move mouse"</kbd></li>
             </ul>
+            <div class="shortcuts mouse-only"><kbd>"?"</kbd>" Help · "<kbd>"M"</kbd>" Music"
+                {host.then(|| view! { " · "<kbd>"P"</kbd>" Pause" })}
+            </div>
+            <div class="keys touch-only">{g.touch}</div>
         </div>
     }
 }
@@ -1377,101 +1319,38 @@ fn MinimapPanel(ui: Ui) -> impl IntoView {
     }
 }
 
-/// Who the touch controls steer, so each gets its own.
+/// The part a finger steers.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Steers {
-    /// A climb stick on the left and a turn stick on the right; the sleigh
-    /// flies on by itself.
     Santa,
-    /// The walk stick on the left and a Jump button on the right.
     Walker,
-    /// A climb stick on the left, as Santa's, and the walk stick on the right.
     Angel,
 }
 
-/// The touch screen's controls for whoever you play (`Steers`). Shown only
-/// on touch screens. Each stick pushes harder the farther its knob is from
-/// the middle, and the knob's glow shows how hard.
+/// A ring where the steering finger landed and a knob under it. The canvas
+/// takes the touches (`on_touch`); this only shows them.
 #[component]
-fn TouchControls(sv: Sv, steers: Signal<Steers>) -> impl IntoView {
-    let left: Held = RwSignal::new(None);
-    let right: Held = RwSignal::new(None);
-    // Pads gone mid-press, as a round ends, let go of their keys.
-    on_cleanup(move || {
+fn TouchRing(sv: Sv, ui: Ui, steers: Signal<Steers>) -> impl IntoView {
+    // Leaving play, or a new part, drops whatever the fingers held.
+    let let_go = move || {
         sv.try_with_value(|sh| sh.borrow_mut().controls.release_keys());
+        ui.ring.set(None);
+    };
+    on_cleanup(let_go);
+    Effect::new(move |_| {
+        steers.track();
+        let_go();
     });
-    let pad = move |side: &'static str, held: Held, kind: Pad| {
-        let (class, testid, ends) = match kind {
-            Pad::Rocker(Rocker::Vertical) => ("lift", "pad-lift", ["▲", "▼"]),
-            Pad::Rocker(Rocker::Horizontal) => ("turn", "pad-turn", ["◀", "▶"]),
-            Pad::Walk => ("walk", "pad-walk", ["", ""]),
-        };
-        // The knob rides under the thumb, glows as hard as it pushes, and
-        // springs back to the middle when let go.
-        let knob = move || {
-            let t = held.get();
-            let (push, (dx, dy)) = t.map_or((0.0, (0.0, 0.0)), |t| (t.push, t.knob));
-            format!("--dx: {dx:.3}; --dy: {:.3}; --push: {push:.2}", -dy)
-        };
-        view! {
-            <div
-                class=format!("pad {side} {class} touch-only")
-                class:held=move || held.with(Option::is_some)
-                data-testid=testid
-                on:pointerdown=move |e: PointerEvent| on_pad(sv, kind, held, &e, Finger::Down)
-                on:pointermove=move |e: PointerEvent| on_pad(sv, kind, held, &e, Finger::Move)
-                on:pointerup=move |e: PointerEvent| on_pad(sv, kind, held, &e, Finger::Up)
-                on:pointercancel=move |e: PointerEvent| on_pad(sv, kind, held, &e, Finger::Up)
-                on:contextmenu=move |e: MouseEvent| e.prevent_default()
-                // A phone may take an up or down drag as a page scroll and
-                // cancel the stick, so the pad's own touches never scroll.
-                on:touchstart=move |e: TouchEvent| e.prevent_default()
-                on:touchmove=move |e: TouchEvent| e.prevent_default()
-            >
-                <i class="slot"></i>
-                <b class="end">{ends[0]}</b>
-                <b class="end">{ends[1]}</b>
-                <i class="knob" style=knob></i>
-            </div>
-        }
-    };
-    let jump = move || {
-        view! {
-            <button
-                class="jump touch-only"
-                data-testid="jump"
-                on:pointerdown=move |e: PointerEvent| jump_button(sv, &e, true)
-                on:pointerup=move |e: PointerEvent| jump_button(sv, &e, false)
-                on:pointercancel=move |e: PointerEvent| jump_button(sv, &e, false)
-                on:pointerleave=move |e: PointerEvent| jump_button(sv, &e, false)
-                on:contextmenu=move |e: MouseEvent| e.prevent_default()
-            >
-                "Jump"
-            </button>
-        }
-    };
     move || {
-        // A new part drops whatever the old pads held.
-        left.set(None);
-        right.set(None);
-        sv.with_value(|sh| sh.borrow_mut().controls.release_keys());
-        match steers.get() {
-            Steers::Santa => view! {
-                {pad("left", left, Pad::Rocker(Rocker::Vertical))}
-                {pad("right", right, Pad::Rocker(Rocker::Horizontal))}
+        ui.ring.get().map(|r| {
+            let (x, y) = r.middle;
+            let (dx, dy) = (f64::from(r.slide.y) * REACH, f64::from(-r.slide.x) * REACH);
+            view! {
+                <div class="ring" data-testid="ring" style=format!("left: {x:.1}px; top: {y:.1}px")>
+                    <i class="knob" style=format!("transform: translate({dx:.1}px, {dy:.1}px)")></i>
+                </div>
             }
-            .into_any(),
-            Steers::Walker => view! {
-                {pad("left", left, Pad::Walk)}
-                {jump()}
-            }
-            .into_any(),
-            Steers::Angel => view! {
-                {pad("left", left, Pad::Rocker(Rocker::Vertical))}
-                {pad("right", right, Pad::Walk)}
-            }
-            .into_any(),
-        }
+        })
     }
 }
 

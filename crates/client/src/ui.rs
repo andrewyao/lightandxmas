@@ -126,17 +126,14 @@ pub const HINT_SECS: f32 = 10.0;
 pub struct Guide {
     pub title: &'static str,
     pub goals: Vec<String>,
-    pub keys: Vec<&'static str>,
+    pub keys: Vec<(&'static str, &'static str)>,
+    pub touch: &'static str,
 }
 
 /// How to play, while the round counts down: the card for the part you
 /// asked for. Left to the draw, nobody knows their side yet, so none.
 pub fn guide(plays: Option<game::Part>) -> Option<Guide> {
-    let role = match plays? {
-        game::Part::Santa => Role::Seeker,
-        game::Part::Hider(_) => Role::Hider,
-    };
-    Some(side(role))
+    Some(part_guide(plays?))
 }
 
 /// Where a goal line shows the house icon: the minimap's own
@@ -146,34 +143,46 @@ pub const HOUSE_MARK: char = '🏠';
 /// Under the countdown when your part is left to the draw.
 pub const DRAWN_NOTE: &str = "Your part is drawn as the round starts";
 
-fn guides() -> [Guide; 2] {
-    [
-        Guide {
+fn part_guide(part: game::Part) -> Guide {
+    let game::Part::Hider(costume) = part else {
+        return Guide {
             title: "Santa 🎅",
-            goals: vec![format!("{CATCH_POINTS}pt: Freeze a character")],
-            keys: vec![
-                "A/D or ←/→ to steer.",
-                "Space, W, or ↑ to fly, S or ↓ to swoop down.",
-            ],
-        },
-        Guide {
-            title: "Characters 🏃",
             goals: vec![
-                "Keep away from Santa!".into(),
-                format!("{GIFT_POINTS}pt: Carry glowing gifts to 🏠."),
-                format!("{RESCUE_POINTS}pt: Rescue a frozen character."),
+                "Your sleigh moves forward automatically.".into(),
+                format!(
+                    "+{CATCH_POINTS} pts · Face a player and get close at their height to freeze them automatically."
+                ),
             ],
-            keys: vec!["WASD or arrow keys to move. Space to jump or fly."],
+            keys: vec![
+                ("Steer", "A D  or  ← →"),
+                ("Climb", "Hold Space, W or ↑"),
+                ("Dive", "S or ↓"),
+            ],
+            touch: "Slide anywhere: ↑ to rise, ↓ to fall, ←→ to steer.",
+        };
+    };
+    let angel = costume.build() == game::Build::Winged;
+    let mut keys = vec![("Forward / back", "W S  or  ↑ ↓"), ("Turn", "A D  or  ← →")];
+    if angel {
+        keys.extend([("Climb", "Hold Space"), ("Dive", "C or Shift")]);
+    } else {
+        keys.push(("Jump", "Space"));
+    }
+    Guide {
+        title: character(costume),
+        goals: vec![
+            "Stay away from Santa.".into(),
+            format!(
+                "+{GIFT_POINTS} pts · Stand still by a glowing gift, then take it to a glowing door 🏠."
+            ),
+            format!("+{RESCUE_POINTS} pts · Reach a frozen friend on the tree to thaw them."),
+        ],
+        keys,
+        touch: if angel {
+            "Slide anywhere to move and turn. Tap the top half to rise, the bottom half to fall."
+        } else {
+            "Slide anywhere to move and turn. Tap anywhere to jump."
         },
-    ]
-}
-
-/// The card for your side in the round: Santa's, or the characters'.
-pub fn side(role: Role) -> Guide {
-    let [santa, characters] = guides();
-    match role {
-        Role::Seeker => santa,
-        Role::Hider => characters,
     }
 }
 
@@ -274,7 +283,12 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
         role,
         seeker: view.me.is_some_and(|m| m.role == Role::Seeker),
         hint: hint(view),
-        guide: view.me.map(|m| side(m.role)),
+        guide: view.me.map(|m| {
+            part_guide(match m.role {
+                Role::Seeker => game::Part::Santa,
+                Role::Hider => game::Part::Hider(m.costume),
+            })
+        }),
         goals_up: goals_up(view),
         phase,
         seconds: view.seconds_left.ceil() as u32,
@@ -907,17 +921,19 @@ mod tests {
 
     #[test]
     fn the_guide_gives_each_side_its_goals_with_their_points_and_its_keys() {
-        let [santa, characters] = guides();
-        assert_eq!(santa.goals, ["2pt: Freeze a character"]);
-        assert_eq!(
-            characters.goals,
-            [
-                "Keep away from Santa!",
-                "3pt: Carry glowing gifts to 🏠.",
-                "2pt: Rescue a frozen character.",
-            ]
-        );
-        assert!(!santa.keys.is_empty() && !characters.keys.is_empty());
+        let santa = part_guide(game::Part::Santa);
+        assert!(santa.goals[1].starts_with("+2 pts"));
+        assert!(santa.keys.contains(&("Dive", "S or ↓")));
+        for costume in game::Costume::WARDROBE {
+            let g = part_guide(game::Part::Hider(costume));
+            assert_eq!(g.title, character(costume));
+            assert!(g.goals[1].starts_with("+3 pts") && g.goals[2].starts_with("+2 pts"));
+            let angel = costume == game::Costume::Angel;
+            assert_eq!(g.keys.contains(&("Dive", "C or Shift")), angel);
+            assert_eq!(g.keys.contains(&("Jump", "Space")), !angel);
+            assert_eq!(g.touch.contains("top half to rise"), angel);
+            assert_eq!(g.touch.contains("Tap anywhere to jump"), !angel);
+        }
     }
 
     #[test]
@@ -926,7 +942,7 @@ mod tests {
         assert_eq!(title(Some(game::Part::Santa)), Some("Santa 🎅"));
         assert_eq!(
             title(Some(game::Part::Hider(game::Costume::Elf))),
-            Some("Characters 🏃")
+            Some(character(game::Costume::Elf))
         );
         assert_eq!(title(None), None, "never both sides' cards at once");
     }
@@ -944,7 +960,10 @@ mod tests {
             .map(|g| g.title)
         };
         assert_eq!(card(Role::Seeker), Some("Santa 🎅"));
-        assert_eq!(card(Role::Hider), Some("Characters 🏃"));
+        assert_eq!(
+            card(Role::Hider),
+            Some(character(avatar(1, Role::Hider, Status::Active).costume))
+        );
         let watching = hud(&view(&roster, SEEKING, None, Vec::new()), Camera::Follow);
         assert_eq!(watching.guide, None);
         assert!(!watching.goals_up);

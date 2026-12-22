@@ -22,6 +22,9 @@ const AIR_MS: f64 = 70.0;
 
 #[derive(Copy, Clone, Debug)]
 struct Gait {
+    yaw: f32,
+    turn: f32,
+    bank: f32,
     pos: Vec2,
     at_ms: f64,
     /// Metres per second, smoothed once.
@@ -39,6 +42,9 @@ struct Gait {
 impl Gait {
     fn at(pos: Vec2, at_ms: f64) -> Gait {
         Gait {
+            yaw: 0.,
+            turn: 0.,
+            bank: 0.,
             pos,
             at_ms,
             rough: 0.0,
@@ -97,18 +103,60 @@ impl Gaits {
     /// Folds in this frame's `avatars`. Players no longer active are
     /// forgotten, so a frozen hider stands still.
     pub fn update(&mut self, avatars: &[AvatarView], now_ms: f64) {
+        self.advance(avatars, now_ms, None);
+    }
+
+    pub fn update_world(&mut self, avatars: &[AvatarView], now_ms: f64, world: &game::World) {
+        self.advance(avatars, now_ms, Some(world));
+    }
+
+    pub fn bank(&self, id: PlayerId) -> f32 {
+        self.walks.get(&id).map_or(0., |g| g.bank)
+    }
+
+    fn advance(&mut self, avatars: &[AvatarView], now_ms: f64, world: Option<&game::World>) {
         let active = |a: &&AvatarView| a.status == Status::Active;
         let kept: BTreeSet<PlayerId> = avatars.iter().filter(active).map(|a| a.id).collect();
         self.at_ms = now_ms;
         self.walks.retain(|id, _| kept.contains(id));
         for a in avatars.iter().filter(active) {
-            self.walks
-                .entry(a.id)
-                .and_modify(|g| {
-                    let stride = Costume::of(a).stride(a.id);
-                    g.step(stride, a.body.pos, a.body.vy != 0.0, now_ms)
+            let b = a.body;
+            let costume = Costume::of(a);
+            let airborne = if matches!(
+                costume,
+                Costume::Santa | Costume::Hider(game::Costume::Angel)
+            ) {
+                world.map_or(b.y > 0., |w| {
+                    b.y > game::physics::ground(b.pos, b.y, w) + 0.015
                 })
-                .or_insert_with(|| Gait::at(a.body.pos, now_ms));
+            } else {
+                b.vy != 0.
+            };
+            let g = self.walks.entry(a.id).or_insert_with(|| Gait {
+                yaw: b.yaw,
+                air: u8::from(airborne) as f32,
+                ..Gait::at(b.pos, now_ms)
+            });
+            let dt = now_ms - g.at_ms;
+            if costume != Costume::Santa || dt > MAX_GAP_MS || b.pos.distance(g.pos) > TELEPORT {
+                g.turn = 0.;
+                g.bank = 0.;
+            } else if dt > 0. {
+                // Smooth before limiting so 50 ms simulation steps don't pulse.
+                let delta = b.yaw - g.yaw;
+                let rate = delta.sin().atan2(delta.cos()) * 1000. / dt as f32;
+                let k = 1. - (-dt / 85.).exp() as f32;
+                g.turn += (rate - g.turn) * k;
+                // +X is the rider's left, so positive yaw needs negative roll.
+                let target = -(g.turn / 2.6).clamp(-1., 1.) * 15_f32.to_radians();
+                g.bank += (target - g.bank) * k;
+            }
+            g.yaw = b.yaw;
+            g.step(costume.stride(a.id), b.pos, airborne, now_ms);
+            // Slow the wing cycle continuously through a glide.
+            if costume == Costume::Hider(game::Costume::Angel) && b.vy < 0. {
+                g.clock -= dt.clamp(0., MAX_GAP_MS) as f32 * 0.0004;
+            }
         }
     }
 
@@ -337,5 +385,44 @@ mod tests {
             gaits.pose(PlayerId(3)).speed < 2.0,
             "re-anchored, not a sprint"
         );
+    }
+
+    #[test]
+    fn banking_wraps_reverses_and_levels() {
+        art::installed();
+        let mut a = avatar(1, 0.);
+        a.role = Role::Seeker;
+        let mut g = Gaits::default();
+        for i in 0..=60 {
+            let steps = if i <= 20 { i } else { (40 - i).max(0) };
+            let yaw = 3.1 + steps as f32 * 0.13;
+            a.body.yaw = yaw.sin().atan2(yaw.cos());
+            g.update(&[a], i as f64 * 50.);
+            let bank = g.bank(a.id).to_degrees();
+            assert!(bank.abs() <= 15.01);
+            match i {
+                1 | 20 => assert!(bank < 0.),
+                40 => assert!(bank > 14.),
+                60 => assert!(bank.abs() < 0.1),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn angel_spreads_at_zero_vertical_speed_and_folds_on_landing() {
+        art::installed();
+        let mut a = avatar(1, 0.);
+        a.costume = game::Costume::Angel;
+        let mut g = Gaits::default();
+        let world = game::World::open();
+        for i in 0..=20 {
+            a.body.y = if i <= 10 { i.min(4) as f32 } else { 0. };
+            g.update_world(&[a], i as f64 * 50., &world);
+            if i == 10 {
+                assert!(g.pose(a.id).air > 0.99);
+            }
+        }
+        assert!(g.pose(a.id).air < 0.01);
     }
 }

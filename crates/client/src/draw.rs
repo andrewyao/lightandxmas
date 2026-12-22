@@ -198,7 +198,7 @@ pub fn scene(
     for a in avatars {
         let feet = feet(a.body);
         if hidden != Some(a.id) {
-            let d = costume::dress(a, feet, gaits.pose(a.id));
+            let d = costume::dress_banked(a, feet, gaits.pose(a.id), gaits.bank(a.id));
             instances.extend(d.instances);
             figures.extend(d.figures);
             veils.extend(d.veils);
@@ -499,10 +499,12 @@ mod tests {
 
         let deer = s.figures.iter().filter(|f| f.character == Character::Stag);
         assert_eq!(deer.count(), 2, "two reindeer");
-        let santa = s.figures.iter().find(|f| f.character != Character::Stag);
-        let santa = santa.expect("Santa rides");
-        assert!(santa.feet.y > 0.0, "standing in the sleigh");
-        assert_eq!(santa.yaw, 0.5);
+        assert!(
+            s.instances
+                .iter()
+                .any(|i| i.color == [0.93, 0.33, 0.23] && i.model.w_axis.y > 1.),
+            "Santa's nose above the sleigh"
+        );
         assert!(
             s.instances
                 .iter()

@@ -110,12 +110,16 @@ pub struct Dressed {
 /// `a` in its costume at `feet`, moving as `pose` has it. A frozen hider
 /// stands still in a block of ice.
 pub fn dress(a: &AvatarView, feet: Vec3, pose: Pose) -> Dressed {
+    dress_banked(a, feet, pose, 0.)
+}
+
+pub(crate) fn dress_banked(a: &AvatarView, feet: Vec3, pose: Pose, bank: f32) -> Dressed {
     let costume = Costume::of(a);
     let frozen = a.status == Status::Frozen;
     let pose = if frozen { Pose::default() } else { pose };
     let mut d = Dressed::default();
     match costume {
-        Costume::Santa => santa(a.id, feet, a.body.yaw, pose, &mut d),
+        Costume::Santa => santa(a.id, feet, a.body.yaw, pose, bank, &mut d),
         Costume::Hider(game::Costume::Elf) => elf(a.id, feet, a.body.yaw, pose, &mut d),
         Costume::Hider(c) => {
             let place = Mat4::from_translation(feet) * Mat4::from_rotation_y(a.body.yaw);
@@ -898,29 +902,51 @@ fn angel(pose: Pose) -> Vec<Instance> {
         part(
             Shape::Torus,
             Vec3::Y * 0.92,
-            Vec3::new(0.2, 0.15, 0.2),
+            Vec3::new(0.23, 0.15, 0.23) * (1. + 0.055 * (TAU * pose.clock).sin()),
             GOLD,
         )
         .with_material(Material::Glow),
     );
-    // Wings: spread wide and beating in the air, folded back on the
-    // ground.
-    let beat = pose.air * (TAU * 2.5 * pose.clock).sin();
-    let flap = 0.2 + 0.5 * beat;
-    for k in [-1.0f32, 1.0] {
-        let root = Vec3::new(0.06 * k, 0.62, -0.1);
-        let spread = Vec3::new(k * flap.cos(), flap.sin(), -0.45);
-        let folded = Vec3::new(0.35 * k, 0.25, -1.0);
-        let way = folded.lerp(spread, pose.air.max(0.15 * m)).normalize();
-        let turn = Quat::from_rotation_arc(Vec3::X * k, way);
-        for (out_by, size, drop) in [
-            (0.18, Vec3::new(0.34, 0.17, 0.04), 0.0),
-            (0.13, Vec3::new(0.24, 0.14, 0.035), 0.08),
-        ] {
-            let at = root + way * out_by - Vec3::Y * drop;
-            out.push(
-                turned(Shape::Sphere, at, size, turn, FEATHER).with_material(Material::Fabric),
+    // Each primary trails the shoulder stroke a little more than the last.
+    let air = pose.air;
+    for side in [-1.0f32, 1.0] {
+        let root = Vec3::new(0.065 * side, 0.62, -0.1);
+        for index in 0..6 {
+            let t = index as f32 / 5.;
+            let phase = TAU * 2.2 * pose.clock - t * 0.65;
+            let rest = 0.10 * (TAU * 0.85 * pose.clock - t * 0.4).sin();
+            let angle = 0.55 - 0.95 * t + rest * (1. - air) + air * 0.58 * phase.sin();
+            let spread = 0.4 + 0.12 * m + 0.95 * air;
+            let dir = Vec3::new(
+                side * spread.sin() * angle.cos(),
+                angle.sin(),
+                -spread.cos() * angle.cos(),
             );
+            let length = 0.49 - 0.19 * t;
+            let rot = Quat::from_rotation_arc(Vec3::X * side, dir);
+            let color = if index == 0 {
+                [1., 0.86, 0.58]
+            } else if index % 2 == 0 {
+                FEATHER
+            } else {
+                [0.88, 0.92, 1.]
+            };
+            out.push(robe(turned(
+                Shape::Sphere,
+                root + dir * length * 0.5,
+                Vec3::new(length, 0.115, 0.052),
+                rot,
+                color,
+            )));
+            if index == 0 {
+                let glow = (TAU * pose.clock * 1.1).sin().max(0.) * air;
+                if glow > 0.01 {
+                    out.push(
+                        ball(root + dir * (length + 0.025), 0.045 * glow, GOLD)
+                            .with_material(Material::Glow),
+                    );
+                }
+            }
         }
     }
     let hover = 0.02 * (1.0 - pose.air) * (TAU * pose.clock * 0.5).sin().abs();
@@ -1048,7 +1074,7 @@ fn elf(id: PlayerId, feet: Vec3, yaw: f32, pose: Pose, d: &mut Dressed) {
 
 /// Santa standing in his sleigh with a sack of presents, two reindeer
 /// ahead on reins, the lead one's nose aglow.
-fn santa(id: PlayerId, feet: Vec3, yaw: f32, pose: Pose, d: &mut Dressed) {
+fn santa(id: PlayerId, feet: Vec3, yaw: f32, pose: Pose, bank: f32, d: &mut Dressed) {
     let place = Mat4::from_translation(feet) * Mat4::from_rotation_y(yaw);
     d.instances.extend(placed(place, sleigh()));
     let at = |p: Vec3| place.transform_point3(p);
@@ -1109,6 +1135,38 @@ fn santa(id: PlayerId, feet: Vec3, yaw: f32, pose: Pose, d: &mut Dressed) {
         d.instances
             .push(ball(brim + offset, 0.061 * SANTA_HEAD, WHITE).with_material(Material::Fabric));
     }
+    // The skinned rig supplies animated anchors. Draw the exposed body
+    // with the costume so every piece can roll about the runner centre.
+    d.instances
+        .push(ball(head, 0.19 * SANTA_HEAD, WHITE).with_material(Material::Fabric));
+    let hips = joint_at(&santa, Joint::Hips);
+    for (side, joint) in [(1., Joint::LeftFoot), (-1., Joint::RightFoot)] {
+        let ankle = joint_at(&santa, joint);
+        d.instances.push(
+            limb(
+                hips + Vec3::Y.cross(ahead) * (side * 0.065),
+                ankle,
+                0.12,
+                RED,
+            )
+            .with_material(Material::Fabric),
+        );
+        d.instances.push(Instance::new(
+            Shape::Sphere,
+            ankle + ahead * 0.03,
+            Vec3::new(0.13, 0.14, 0.21),
+            yaw,
+            DARK,
+        ));
+    }
+    let lift = 0.33 * bank.sin().abs() * (1. - pose.air);
+    let roll = Mat4::from_translation(feet + Vec3::Y * lift)
+        * Mat4::from_axis_angle(ahead, bank)
+        * Mat4::from_translation(-feet);
+    for i in &mut d.instances {
+        i.model = roll * i.model;
+    }
+    let at = |p| roll.transform_point3(place.transform_point3(p));
     let deer_pose = Pose {
         speed: pose.speed / REINDEER_SCALE,
         air: 0.0,
@@ -1119,7 +1177,20 @@ fn santa(id: PlayerId, feet: Vec3, yaw: f32, pose: Pose, d: &mut Dressed) {
         .into_iter()
         .enumerate()
     {
-        let glove = joint_at(&santa, hand);
+        let glove = roll.transform_point3(joint_at(&santa, hand));
+        for j in 0..5 {
+            let t = (pose.clock * 1.6 + j as f32 * 0.2 + side * 0.07).rem_euclid(1.);
+            let size = 0.04 * pose.air * (PI * t).sin();
+            if size > 0.002 {
+                let p = at(Vec3::new(
+                    side * (0.3 + 0.08 * t),
+                    0.03 + 0.08 * (t * TAU).sin(),
+                    -0.7 - t * 0.85,
+                ));
+                d.instances
+                    .push(ball(p, size, [1., 0.78, 0.34]).with_material(Material::Glow));
+            }
+        }
         let guide = at(Vec3::new(0.29 * side, 0.64, 0.5));
         d.instances.push(ball(glove, 0.09, DARK));
         d.instances
@@ -1160,7 +1231,6 @@ fn santa(id: PlayerId, feet: Vec3, yaw: f32, pose: Pose, d: &mut Dressed) {
         }
         d.figures.push(deer);
     }
-    d.figures.push(santa);
 }
 
 /// How big Santa's head is next to a person's: a jolly face under his hat.
@@ -1424,5 +1494,66 @@ mod tests {
         assert!(!cold.veils.is_empty());
         let blue = |d: &Dressed| d.instances.iter().filter(|i| i.color[2] > 0.8).count();
         assert!(blue(&cold) > blue(&warm));
+    }
+
+    #[test]
+    fn left_bank_drops_left_deer_and_leans_santa_left() {
+        art::installed();
+        let a = avatar(Role::Seeker, game::Costume::Angel);
+        let d = dress_banked(
+            &a,
+            Vec3::Y,
+            Pose {
+                air: 1.,
+                ..Pose::default()
+            },
+            -0.25,
+        );
+        assert!(d.figures[0].feet.y < d.figures[1].feet.y);
+        let nose = d
+            .instances
+            .iter()
+            .find(|i| i.color == [0.93, 0.33, 0.23])
+            .unwrap();
+        assert!(nose.model.w_axis.x > 0.2);
+    }
+
+    #[test]
+    fn angel_wings_beat_until_frozen() {
+        let mut a = avatar(Role::Hider, game::Costume::Angel);
+        let feathers = |a: &AvatarView, clock| {
+            dress(
+                a,
+                Vec3::ZERO,
+                Pose {
+                    air: 1.,
+                    clock,
+                    ..Pose::default()
+                },
+            )
+            .instances
+            .into_iter()
+            .filter(|i| i.color == FEATHER)
+            .map(|i| i.model)
+            .collect::<Vec<_>>()
+        };
+        assert_ne!(feathers(&a, 0.1), feathers(&a, 0.3));
+        a.status = Status::Frozen;
+        let frozen = |clock| {
+            dress(
+                &a,
+                Vec3::ZERO,
+                Pose {
+                    air: 1.,
+                    clock,
+                    ..Pose::default()
+                },
+            )
+            .instances
+            .into_iter()
+            .map(|i| i.model)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(frozen(0.1), frozen(0.3));
     }
 }

@@ -8,12 +8,12 @@
 //! An angel walks like any hider, holding Space to fly up and C or Shift
 //! to swoop down; let go of both and it glides.
 //!
-//! On a touch screen (`touch`), Santa climbs or dives on one stick and turns
-//! on another. A hider walks on a round stick: it runs the way the stick
-//! points, turning toward that side, or backs up when pulled straight back.
-//! An angel climbs or dives on a stick on the left, as Santa does, and
-//! walks on the round stick on the right. Every stick pushes by how far
-//! the thumb is from its middle.
+//! On a touch screen the whole screen is the one control (`touch`). Sliding
+//! up or down climbs or dives Santa at a steady speed, sliding sideways
+//! turns him, and lifting off holds him level. A hider runs the way the
+//! finger slides, turning toward that side, or backs up when it slides
+//! straight back, and a tap jumps. An angel walks the same, but a tap on the
+//! top half of the screen flies up and one on the bottom half swoops down.
 //!
 //! `mv.x` is forward and `mv.y` strafe-right, as `game::Input` reads them.
 
@@ -21,7 +21,7 @@ use std::f32::consts::{PI, TAU};
 
 use game::Vec2;
 
-use crate::touch::Rocker;
+use crate::touch::{self, Half, Ring, Surface, Tap, Touch};
 
 pub const TICK_MS: f64 = 50.0;
 /// Ticks owed past this are dropped. A tab that slept should not replay
@@ -31,10 +31,12 @@ const MAX_CATCH_UP: u32 = 4;
 const TURN_PER_PX: f32 = 0.004;
 /// Radians per second A/D or Left/Right turn.
 const KEY_TURN_RATE: f32 = 2.6;
-/// Radians per second Santa's turn stick turns at full push: gentler
+/// Radians per second Santa turns at a full slide: gentler
 /// than the keys, so a thumb nudges the sleigh rather than swinging it.
-const PAD_TURN_RATE: f32 = 1.7;
-/// The walk stick pulled within this many radians of straight back backs
+const SLIDE_TURN_RATE: f32 = 1.7;
+/// How long an angel flies up or down for one tap.
+const FLAP_MS: f64 = 400.0;
+/// A slide pulled within this many radians of straight back backs
 /// up rather than turning round.
 const BACK_CONE: f32 = PI / 6.0;
 /// Longer frame gaps (a backgrounded tab) turn no further than this.
@@ -86,12 +88,12 @@ pub struct Controls {
     /// Flying an angel: see the module docs.
     wings: bool,
     dive_held: bool,
-    /// The climb stick's push, 1 up, while a thumb is on it.
-    lift: Option<f32>,
-    /// Santa's turn stick's push, 1 turning right.
-    steer: Option<f32>,
-    /// The walk stick's push, `.x` ahead and `.y` right, from `Stick::tilt`.
-    walk: Option<Vec2>,
+    surface: Surface,
+    /// Santa was last steered by touch, so he holds level with no finger
+    /// down, where the keys would let him glide.
+    level: bool,
+    /// An angel's tap: 1 up or -1 down, until when.
+    flap: Option<(f32, f64)>,
 }
 
 impl Controls {
@@ -116,29 +118,45 @@ impl Controls {
     }
 
     pub fn key(&mut self, dir: Dir, down: bool) {
+        self.level = false;
         self.held[dir as usize] = down;
     }
 
-    /// A thumb on a touch pad pushes it `tilt`, from `Rocker::tilt`, or
-    /// lifted off (`None`).
-    pub fn stick(&mut self, rocker: Rocker, tilt: Option<f32>) {
-        match rocker {
-            Rocker::Vertical => self.lift = tilt,
-            Rocker::Horizontal => self.steer = tilt,
+    /// Takes in a finger's news on the game's screen.
+    pub fn touch(&mut self, t: Touch) {
+        let tap = self.surface.touch(t);
+        self.level = self.santa;
+        if self.santa {
+            return;
+        }
+        match tap {
+            Some(Tap::Quick(half)) if self.wings => {
+                self.flap = Some((flap(half), t.now_ms + FLAP_MS));
+            }
+            Some(Tap::Press(half)) if self.wings => {
+                self.flap = Some((flap(half), f64::INFINITY));
+            }
+            Some(Tap::Lift) if self.wings => {
+                // At least as long as a tap would have been.
+                self.flap = self.flap.map(|(way, _)| (way, t.now_ms + FLAP_MS));
+            }
+            Some(Tap::Quick(_)) => self.jump_queued = true,
+            Some(Tap::Press(_)) => self.jump(true),
+            Some(Tap::Lift) => self.jump(false),
+            None => {}
         }
     }
 
-    /// A thumb on the walk stick pushes it `tilt`, from `Stick::tilt`, or
-    /// lifted off (`None`).
-    pub fn walk_stick(&mut self, tilt: Option<Vec2>) {
-        self.walk = tilt;
+    /// The steering finger, to draw.
+    pub fn ring(&self) -> Option<Ring> {
+        self.surface.ring()
     }
 
-    /// How hard the walk stick runs and turns right, from -1 to 1:
+    /// How hard a sliding finger runs and turns right, from -1 to 1:
     /// ahead by how far it is pushed, back when pulled straight back, and
     /// turning by how far round from ahead it points.
     fn walking(&self) -> Option<(f32, f32)> {
-        let w = self.walk.filter(|_| !self.santa)?;
+        let w = touch::walk(self.surface.slide().filter(|_| !self.santa)?);
         let push = w.length();
         if push == 0.0 {
             return Some((0.0, 0.0));
@@ -150,13 +168,13 @@ impl Controls {
         Some((push, (angle / (PI / 2.0)).clamp(-1.0, 1.0)))
     }
 
-    /// Lets go of every key and pad, for when the window loses focus
+    /// Lets go of every key and finger, for when the window loses focus
     /// mid-press.
     pub fn release_keys(&mut self) {
         self.held = [false; 4];
-        self.walk = None;
-        self.lift = None;
-        self.steer = None;
+        self.surface = Surface::default();
+        self.level = false;
+        self.flap = None;
         self.jump_held = false;
         self.jump_queued = false;
         self.dive_held = false;
@@ -181,10 +199,10 @@ impl Controls {
     }
 
     /// How Santa's sleigh or an angel climbs this tick, as
-    /// `game::Input::climb`. Santa: S or Down dives, a thumb on the climb
-    /// stick holds its push, and otherwise the sleigh glides. An angel: the
-    /// dive key drops, the climb stick holds its push, and otherwise it
-    /// glides, or climbs on jump.
+    /// `game::Input::climb`. Santa: S or Down dives, a sliding finger climbs,
+    /// dives, or holds level, and otherwise the sleigh glides. An angel: the
+    /// dive key drops, a tap flies up or down, and otherwise it glides, or
+    /// climbs on jump.
     pub fn climb(&self) -> Option<f32> {
         if self.script.is_some() {
             None
@@ -192,18 +210,21 @@ impl Controls {
             if self.dive_held {
                 Some(-1.0)
             } else {
-                self.lift
+                let now = self.spun_ms.unwrap_or(0.0);
+                self.flap.filter(|&(_, until)| now < until).map(|f| f.0)
             }
         } else if !self.santa {
             None
         } else if self.held[Dir::Back as usize] {
             Some(-1.0)
+        } else if let Some(slide) = self.surface.slide() {
+            Some(touch::climb(slide))
         } else {
-            self.lift
+            self.level.then_some(0.0)
         }
     }
 
-    /// Turns by the held A/D or Left/Right keys, or the right pad, for the
+    /// Turns by the held A/D or Left/Right keys, or a sliding finger, for the
     /// time since the last call. Call it every frame so the view swings
     /// smoothly.
     pub fn spin(&mut self, now_ms: f64) {
@@ -214,9 +235,9 @@ impl Controls {
         if self.script.is_some() {
             return;
         }
-        let right = match (self.walking(), self.steer) {
+        let right = match (self.walking(), self.surface.slide()) {
             (Some((_, turn)), _) => turn,
-            (None, Some(steer)) => steer * (PAD_TURN_RATE / KEY_TURN_RATE),
+            (None, Some(slide)) => touch::turn(slide) * (SLIDE_TURN_RATE / KEY_TURN_RATE),
             (None, None) => self.axis(Dir::Right, Dir::Left),
         };
         if right != 0.0 {
@@ -276,6 +297,13 @@ impl Controls {
     }
 }
 
+fn flap(half: Half) -> f32 {
+    match half {
+        Half::Top => 1.0,
+        Half::Bottom => -1.0,
+    }
+}
+
 /// A fixed-step clock. Call `due` as often as you like; across calls it
 /// returns one tick per 50 ms elapsed.
 #[derive(Clone, Debug, Default)]
@@ -302,11 +330,26 @@ impl Ticker {
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::FRAC_1_SQRT_2;
+    use std::f64::consts::FRAC_1_SQRT_2;
 
     use game::geom::{facing, right};
 
     use super::*;
+    use crate::touch::tests::touch;
+    use crate::touch::{Finger, REACH};
+
+    /// Finger 1 lands mid-screen and slides `up` and `right` of the way to
+    /// the rim.
+    fn slide(c: &mut Controls, up: f64, right: f64) {
+        c.touch(touch(1, Finger::Down, 200.0, 400.0, 0.0));
+        let (x, y) = (200.0 + right * REACH, 400.0 - up * REACH);
+        c.touch(touch(1, Finger::Move, x, y, 0.0));
+    }
+
+    fn tap(c: &mut Controls, y: f64, now_ms: f64) {
+        c.touch(touch(1, Finger::Down, 200.0, y, now_ms));
+        c.touch(touch(1, Finger::Up, 200.0, y, now_ms + 50.0));
+    }
 
     fn held(dirs: &[Dir]) -> Vec2 {
         let mut c = Controls::default();
@@ -357,43 +400,80 @@ mod tests {
     }
 
     #[test]
-    fn the_climb_stick_holds_santa_level_and_never_walks_a_hider() {
+    fn sliding_climbs_and_dives_santa_at_one_speed_and_lifting_off_holds_level() {
+        for (up, climb) in [
+            (0.4, 1.0),
+            (1.0, 1.0),
+            (0.0, 0.0),
+            (-0.4, -1.0),
+            (-1.0, -1.0),
+        ] {
+            let mut c = Controls::default();
+            c.set_santa(true);
+            slide(&mut c, up, 0.5);
+            assert_eq!(c.climb(), Some(climb), "slid {up}");
+            assert_eq!(c.intent().0, Vec2::new(1.0, 0.0), "at a steady speed");
+            assert!(!c.take_jump());
+            c.touch(touch(1, Finger::Up, 200.0, 400.0, 900.0));
+            assert_eq!(c.climb(), Some(0.0), "level");
+        }
         let mut c = Controls::default();
-        c.stick(Rocker::Vertical, Some(0.4));
-        assert_eq!(c.intent().0, Vec2::ZERO, "a walker does not walk on it");
-        assert_eq!(c.climb(), None, "nor climb");
         c.set_santa(true);
-        assert_eq!(c.intent().0, Vec2::new(1.0, 0.0), "Santa still flies on");
-        assert_eq!(c.climb(), Some(0.4), "a gentle climb");
-        assert!(!c.take_jump(), "not a full one");
-        c.stick(Rocker::Vertical, Some(0.0));
-        assert_eq!(c.climb(), Some(0.0), "the middle holds level");
-        c.stick(Rocker::Vertical, None);
-        assert_eq!(c.climb(), None, "lifted off, the sleigh glides");
-        c.stick(Rocker::Vertical, Some(-0.5));
+        tap(&mut c, 100.0, 0.0);
+        assert!(!c.take_jump(), "a tap does nothing");
+        assert_eq!(c.climb(), Some(0.0));
         c.release_keys();
-        assert_eq!(c.climb(), None, "focus lost lets go of the pad");
+        assert_eq!(c.climb(), None, "focus lost, the sleigh glides");
     }
 
     #[test]
-    fn an_angel_climbs_and_dives_on_the_climb_stick() {
+    fn an_angel_flies_up_on_a_tap_on_the_top_half_and_down_on_the_bottom() {
         let mut c = Controls::default();
         c.set_wings(true);
-        c.stick(Rocker::Vertical, Some(0.6));
-        assert_eq!(c.climb(), Some(0.6), "rises");
-        assert_eq!(c.intent().0, Vec2::ZERO, "without walking");
-        c.stick(Rocker::Vertical, Some(-1.0));
-        assert_eq!(c.climb(), Some(-1.0), "dives");
-        c.stick(Rocker::Vertical, None);
-        assert_eq!(c.climb(), None, "let go, it glides");
+        for (y, way) in [(100.0, 1.0), (700.0, -1.0)] {
+            c.spin(1000.0);
+            tap(&mut c, y, 1000.0);
+            assert_eq!(c.climb(), Some(way));
+            assert!(!c.take_jump(), "with no jump to climb by");
+            assert_eq!(c.intent().0, Vec2::ZERO, "without walking");
+            c.spin(1050.0 + FLAP_MS);
+            assert_eq!(c.climb(), None, "then glides");
+        }
+        slide(&mut c, 1.0, 0.0);
+        assert_eq!(c.climb(), None, "a slide only walks");
+        assert_eq!(c.intent().0, Vec2::new(1.0, 0.0));
+        c.touch(touch(2, Finger::Down, 300.0, 100.0, 3000.0));
+        c.spin(9000.0);
+        assert_eq!(c.climb(), Some(1.0), "a second finger held keeps rising");
+        assert_eq!(c.intent().0, Vec2::new(1.0, 0.0), "still walking");
+        c.touch(touch(2, Finger::Up, 300.0, 100.0, 9000.0));
+        c.spin(9000.0 + FLAP_MS);
+        assert_eq!(c.climb(), None);
     }
 
-    /// Where a hider faces and how hard it runs after half a second on the
-    /// walk stick pushed `tilt`.
-    fn walked(tilt: Vec2) -> (f32, f32) {
+    #[test]
+    fn a_hider_jumps_on_a_tap_anywhere_even_while_running() {
+        for y in [100.0, 700.0] {
+            let mut c = Controls::default();
+            tap(&mut c, y, 0.0);
+            assert!(c.take_jump());
+            assert!(!c.take_jump(), "once");
+            assert_eq!(c.climb(), None);
+            slide(&mut c, 1.0, 0.0);
+            assert!(!c.take_jump(), "a slide does not jump");
+            c.touch(touch(2, Finger::Down, 300.0, y, 10.0));
+            c.touch(touch(2, Finger::Up, 300.0, y, 20.0));
+            assert!(c.take_jump(), "a second finger does");
+            assert_eq!(c.intent().0, Vec2::new(1.0, 0.0), "still running");
+        }
+    }
+
+    /// Where a hider faces and how hard it runs after half a second of a
+    /// finger slid `up` and `right`.
+    fn walked(up: f64, right: f64) -> (f32, f32) {
         let mut c = Controls::default();
         c.spin(0.0);
-        c.walk_stick(Some(tilt));
+        slide(&mut c, up, right);
         for i in 1..=10 {
             c.spin(f64::from(i) * 50.0);
         }
@@ -403,82 +483,57 @@ mod tests {
     }
 
     #[test]
-    fn the_walk_stick_runs_the_way_it_points_turning_toward_that_side() {
-        assert_eq!(walked(Vec2::new(1.0, 0.0)), (1.0, 0.0), "straight ahead");
-        assert_eq!(walked(Vec2::new(0.4, 0.0)), (0.4, 0.0), "a slow walk");
-        let (run, yaw) = walked(Vec2::new(0.0, 1.0));
+    fn a_slide_runs_the_way_it_points_turning_toward_that_side() {
+        assert_eq!(walked(1.0, 0.0), (1.0, 0.0), "straight ahead");
+        let (slow, _) = walked(0.4, 0.0);
+        assert!(0.2 < slow && slow < 0.5, "a slow walk: {slow}");
+        let (run, yaw) = walked(0.0, 1.0);
         assert!((run - 1.0).abs() < 1e-6, "runs while turning");
         assert!(
             (yaw + KEY_TURN_RATE * 0.5).abs() < 1e-4,
             "turns right at full rate: {yaw}"
         );
-        let (_, half) = walked(Vec2::new(FRAC_1_SQRT_2, -FRAC_1_SQRT_2));
+        let (_, half) = walked(FRAC_1_SQRT_2, -FRAC_1_SQRT_2);
         assert!(
             (half - KEY_TURN_RATE * 0.25).abs() < 1e-3,
             "half left: {half}"
         );
-        assert_eq!(walked(Vec2::new(-1.0, 0.0)), (-1.0, 0.0), "backs up");
-        let (back, yaw) = walked(Vec2::new(-0.9, 0.3));
+        assert_eq!(walked(-1.0, 0.0), (-1.0, 0.0), "backs up");
+        let (back, yaw) = walked(-0.9, 0.3);
         assert!(
             back < 0.0 && yaw == 0.0,
             "near straight back still backs up"
         );
-        assert_eq!(walked(Vec2::ZERO), (0.0, 0.0), "the middle stands");
     }
 
     #[test]
-    fn santa_ignores_the_walk_stick_and_letting_go_stops_a_hider() {
+    fn letting_go_stops_a_hider() {
         let mut c = Controls::default();
-        c.walk_stick(Some(Vec2::new(-1.0, 0.0)));
-        c.set_santa(true);
-        assert_eq!(c.intent().0, Vec2::new(1.0, 0.0));
-        c.set_santa(false);
-        c.release_keys();
+        slide(&mut c, 1.0, 0.0);
+        c.touch(touch(1, Finger::Up, 200.0, 300.0, 500.0));
         assert_eq!(c.intent().0, Vec2::ZERO);
+        slide(&mut c, 1.0, 0.0);
+        c.release_keys();
+        assert_eq!(c.intent().0, Vec2::ZERO, "so does losing focus");
     }
 
     #[test]
-    fn the_right_pad_turns_in_proportion_and_its_middle_goes_straight() {
-        let turned = |tilt: f32| {
+    fn santa_turns_with_a_sideways_slide_gentler_than_on_the_keys() {
+        let turned = |right: f64| {
             let mut c = Controls::default();
+            c.set_santa(true);
             c.spin(0.0);
-            c.stick(Rocker::Horizontal, Some(tilt));
+            slide(&mut c, 0.0, right);
             for i in 1..=10 {
                 c.spin(f64::from(i) * 50.0);
             }
             c.intent().1
         };
-        assert!(
-            (turned(-1.0) - PAD_TURN_RATE * 0.5).abs() < 1e-4,
-            "hard left"
-        );
-        assert!(
-            (turned(-0.3) - PAD_TURN_RATE * 0.15).abs() < 1e-4,
-            "gentle left"
-        );
-        assert!((turned(0.5) + PAD_TURN_RATE * 0.25).abs() < 1e-4, "right");
-        assert_eq!(turned(0.0), 0.0, "straight on");
-    }
-
-    #[test]
-    fn santas_turn_pad_at_full_push_turns_gentler_than_the_keys() {
-        let mut pad = Controls::default();
-        pad.set_santa(true);
-        pad.spin(0.0);
-        pad.stick(Rocker::Horizontal, Some(-1.0));
-        let mut keys = Controls::default();
-        keys.set_santa(true);
-        keys.spin(0.0);
-        keys.key(Dir::Left, true);
-        for i in 1..=10 {
-            pad.spin(f64::from(i) * 50.0);
-            keys.spin(f64::from(i) * 50.0);
-        }
-        let (by_pad, by_keys) = (pad.intent().1, keys.intent().1);
-        assert!(
-            0.0 < by_pad && by_pad < by_keys * 0.8,
-            "pad {by_pad} keys {by_keys}"
-        );
+        assert!((turned(-1.0) - SLIDE_TURN_RATE * 0.5).abs() < 1e-4, "left");
+        assert!((turned(1.0) + SLIDE_TURN_RATE * 0.5).abs() < 1e-4, "right");
+        let gentle = turned(-0.5);
+        assert!(0.0 < gentle && gentle < turned(-1.0) * 0.7, "{gentle}");
+        assert!(turned(-1.0) < KEY_TURN_RATE * 0.5 * 0.8);
     }
 
     #[test]
