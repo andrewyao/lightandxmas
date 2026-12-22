@@ -42,7 +42,7 @@ impl Map {
                 }
             }
             xs.sort_unstable();
-            for pair in xs.chunks_exact(2) {
+            for pair in xs.as_chunks::<2>().0 {
                 self.0[(y * N + pair[0]) as usize..(y * N + pair[1]) as usize].fill(colour);
             }
         }

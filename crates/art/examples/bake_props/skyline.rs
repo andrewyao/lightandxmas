@@ -118,7 +118,7 @@ fn roof(out: &mut Model, layer: u8, ps: &[Vec2], top: impl Fn(Vec2) -> f32) -> R
             }
         }
         spans.sort_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1])));
-        for span in spans.chunks_exact(2) {
+        for span in spans.as_chunks::<2>().0 {
             let [[a, b], [c, d]] = [span[0], span[1]];
             quad(
                 out,

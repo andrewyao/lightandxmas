@@ -1152,8 +1152,7 @@ pub(crate) fn boxes(outline: &[Vec2], step: f32, snap: f32) -> Vec<Aabb2> {
             .collect();
         xs.sort_by(f32::total_cmp);
         let mut next = Vec::new();
-        for pair in xs.chunks_exact(2) {
-            let (x0, x1) = (pair[0], pair[1]);
+        for &[x0, x1] in xs.as_chunks::<2>().0 {
             if x1 - x0 < snap {
                 continue;
             }
