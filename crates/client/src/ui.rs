@@ -120,38 +120,69 @@ pub const GOALS_SECS: f32 = 4.0;
 /// How long into the round the keyboard hint stays up.
 pub const HINT_SECS: f32 = 10.0;
 
+/// One thing to do in a round, and what it scores, if anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Goal {
+    pub points: Option<u32>,
+    pub text: &'static str,
+}
+
 /// One side's card in the lobby's countdown: what it is out to do, and
 /// the keys that do it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Guide {
     pub title: &'static str,
-    pub goals: Vec<String>,
+    pub goals: Vec<Goal>,
     pub keys: Vec<(&'static str, &'static str)>,
     pub touch: &'static str,
 }
 
 /// How to play, while the round counts down: the card for the part you
-/// asked for. Left to the draw, nobody knows their side yet, so none.
-pub fn guide(plays: Option<game::Part>) -> Option<Guide> {
-    Some(part_guide(plays?))
+/// asked for. Left to the draw, nobody knows their side yet, so the card
+/// gives the keys every part shares.
+pub fn guide(plays: Option<game::Part>) -> Guide {
+    plays.map_or_else(drawn_guide, part_guide)
+}
+
+fn drawn_guide() -> Guide {
+    Guide {
+        title: "Your part is a surprise",
+        goals: vec![Goal {
+            points: None,
+            text: "You'll be Santa or a character. Your goals show when the round starts.",
+        }],
+        keys: vec![
+            ("Move", "W S  or  ↑ ↓"),
+            ("Turn", "A D  or  ← →"),
+            ("Jump, or climb if you fly", "Space"),
+        ],
+        touch: "Slide anywhere to move and turn.",
+    }
+}
+
+/// How many characters Santa has yet to freeze.
+pub fn free_label(n: usize) -> String {
+    let noun = if n == 1 { "character" } else { "characters" };
+    format!("{n} {noun} free")
 }
 
 /// Where a goal line shows the house icon: the minimap's own
 /// (`minimap::HOUSE_ICON`), in place of this mark.
 pub const HOUSE_MARK: char = '🏠';
 
-/// Under the countdown when your part is left to the draw.
-pub const DRAWN_NOTE: &str = "Your part is drawn as the round starts";
-
 fn part_guide(part: game::Part) -> Guide {
     let game::Part::Hider(costume) = part else {
         return Guide {
             title: "Santa 🎅",
             goals: vec![
-                "Your sleigh moves forward automatically.".into(),
-                format!(
-                    "+{CATCH_POINTS} pts · Face a player and get close at their height to freeze them automatically."
-                ),
+                Goal {
+                    points: Some(CATCH_POINTS),
+                    text: "Fly right up to a player, at their height, to freeze them.",
+                },
+                Goal {
+                    points: None,
+                    text: "Your sleigh flies forward by itself. You just steer.",
+                },
             ],
             keys: vec![
                 ("Steer", "A D  or  ← →"),
@@ -171,11 +202,14 @@ fn part_guide(part: game::Part) -> Guide {
     Guide {
         title: character(costume),
         goals: vec![
-            "Stay away from Santa.".into(),
-            format!(
-                "+{GIFT_POINTS} pts · Stand still by a glowing gift, then take it to a glowing door 🏠."
-            ),
-            format!("+{RESCUE_POINTS} pts · Reach a frozen friend on the tree to thaw them."),
+            Goal {
+                points: Some(GIFT_POINTS),
+                text: "Stand still by a glowing gift to pick it up, then take it to a glowing door 🏠.",
+            },
+            Goal {
+                points: Some(RESCUE_POINTS),
+                text: "Touch a frozen friend at the tree to thaw them.",
+            },
         ],
         keys,
         touch: if angel {
@@ -204,9 +238,6 @@ pub fn goals_up(view: &ViewState<'_>) -> bool {
     };
     elapsed < GOALS_SECS
 }
-
-/// Keys for everyone, under the cards.
-pub const GUIDE_FOOTER: &str = "M for music · the host pauses with P";
 
 /// Whether the keyboard hint still shows: the first `HINT_SECS` of the
 /// round, counted from the start of the hide.
@@ -922,12 +953,13 @@ mod tests {
     #[test]
     fn the_guide_gives_each_side_its_goals_with_their_points_and_its_keys() {
         let santa = part_guide(game::Part::Santa);
-        assert!(santa.goals[1].starts_with("+2 pts"));
+        let scores = |g: &Guide| g.goals.iter().map(|g| g.points).collect::<Vec<_>>();
+        assert_eq!(scores(&santa), [Some(2), None]);
         assert!(santa.keys.contains(&("Dive", "S or ↓")));
         for costume in game::Costume::WARDROBE {
             let g = part_guide(game::Part::Hider(costume));
             assert_eq!(g.title, character(costume));
-            assert!(g.goals[1].starts_with("+3 pts") && g.goals[2].starts_with("+2 pts"));
+            assert_eq!(scores(&g), [Some(3), Some(2)]);
             let angel = costume == game::Costume::Angel;
             assert_eq!(g.keys.contains(&("Dive", "C or Shift")), angel);
             assert_eq!(g.keys.contains(&("Jump", "Space")), !angel);
@@ -938,13 +970,26 @@ mod tests {
 
     #[test]
     fn the_guide_shows_only_the_card_for_the_part_you_asked_for() {
-        let title = |plays| guide(plays).map(|g| g.title);
-        assert_eq!(title(Some(game::Part::Santa)), Some("Santa 🎅"));
+        let title = |plays| guide(plays).title;
+        assert_eq!(title(Some(game::Part::Santa)), "Santa 🎅");
         assert_eq!(
             title(Some(game::Part::Hider(game::Costume::Elf))),
-            Some(character(game::Costume::Elf))
+            character(game::Costume::Elf)
         );
-        assert_eq!(title(None), None, "never both sides' cards at once");
+    }
+
+    #[test]
+    fn a_part_left_to_the_draw_still_gets_the_keys() {
+        let g = guide(None);
+        let keys: Vec<_> = g.keys.iter().map(|(_, k)| *k).collect();
+        assert_eq!(keys, ["W S  or  ↑ ↓", "A D  or  ← →", "Space"]);
+    }
+
+    #[test]
+    fn the_free_count_names_the_characters() {
+        assert_eq!(free_label(0), "0 characters free");
+        assert_eq!(free_label(1), "1 character free");
+        assert_eq!(free_label(4), "4 characters free");
     }
 
     #[test]

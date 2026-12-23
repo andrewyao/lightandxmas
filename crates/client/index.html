@@ -43,7 +43,8 @@
       .hud { z-index: 1; }
       .app { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
       .touch-only { display: none; }
-      @media (any-pointer: coarse) {
+      /* By the main pointer, so a laptop with a touchscreen keeps its keys. */
+      @media (pointer: coarse) {
         .mouse-only { display: none; }
         .touch-only { display: block; }
         span.touch-only { display: inline; }
@@ -177,6 +178,7 @@
         .lobby .stepper { margin-block: 5px; }
         .lobby .start { margin-top: 10px; padding-block: 11px; }
         .app:not(.home) .lobby { max-height: calc(100% - 96px); }
+        .app:not(.home) .lobby:where(.starting) { max-height: calc(100% - 16px); }
       }
       .room {
         background: linear-gradient(160deg, #2a6a5a59, #0b221f6b 55%, #5a1a2a59);
@@ -195,9 +197,9 @@
       @keyframes snow { to { background-position: 30px 140px, -20px 110px, 40px 190px; } }
       @media (prefers-reduced-motion: reduce) { .room::before { animation: none; } }
       .room .controls { border: 0; padding: 0; }
-      /* Once Start is pressed the settings go, leaving the countdown and
-         your goals under the Start button. */
-      .lobby.starting .controls, .lobby.starting .character, .lobby.starting .start { display: none; }
+      /* Once Start is pressed the settings go, and the heading and invite with
+         them, leaving the countdown and your goals. */
+      .lobby.starting :is(h1, .controls, .character, .start, .invite) { display: none; }
       .lobby.starting .countdown:not(:empty) { text-align: center; }
       .room .block { padding: 12px 0; border-top: 1px solid #ffe6b021; }
       .room .block:first-child { border-top: 0; padding-top: 4px; }
@@ -243,31 +245,31 @@
       .status .credit { display: block; color: inherit; text-decoration: none; }
       .results h1 { font-size: 28px; }
       .guide { display: grid; grid-template-columns: 1fr; gap: 10px; margin: 8px 0 4px; text-align: left; }
-      .guide .side { background: rgba(14, 18, 24, 0.55); border: 1px solid #f1c75b55; border-radius: 10px; padding: 8px 12px; }
-      .guide h2 { font-size: 16px; margin: 0 0 4px; }
-      .guide ul { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+      .guide .side { background: #101f24e6; border: 1px solid #f1c75b55; border-radius: 10px; padding: 14px 16px; }
+      .lobby .guide h2 { font-size: 26px; letter-spacing: 0; text-transform: none; color: #f1c75b; margin: 0 0 10px; }
+      .guide ul { list-style: none; margin: 0; padding: 0; font-size: 20px; }
       .guide li { margin: 2px 0; }
-      .guide .keys { margin-top: 6px; padding-top: 4px; border-top: 1px solid #ffe6b021; opacity: 0.85; font-size: 12px; }
-      .guide .note { grid-column: 1 / -1; margin: 0; text-align: center; }
+      .guide .side :is(.keys, .shortcuts, kbd) { font-size: 17px; }
       .brief { position: absolute; top: 100px; right: 12px; z-index: 1; pointer-events: none; width: min(380px, calc(50% - 20px)); box-sizing: border-box; text-align: left; }
       .brief .side { background: rgba(14, 18, 24, 0.82); border: 1px solid #f1c75b; border-radius: 10px; padding: 8px 12px; box-shadow: 0 0 18px #f1c75b55; }
-      .brief h2 { font-size: 16px; margin: 0 0 4px; color: #f1c75b; }
-      .brief ul { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+      .brief h2 { font-size: 20px; margin: 0 0 4px; color: #f1c75b; opacity: 1; text-transform: none; }
+      .brief ul { list-style: none; margin: 0; padding: 0; font-size: 17px; }
       .brief li { margin: 2px 0; }
       .house-icon { width: 1.1em; height: 1.1em; vertical-align: -0.2em; }
-      .brief .keys { margin-top: 6px; padding-top: 4px; border-top: 1px solid #ffe6b021; opacity: 0.85; font-size: 12px; }
-      .side .keys { opacity: 1; font-size: 13px; line-height: 1.35; }
+      .side .goals li { margin: 8px 0; line-height: 1.35; }
+      .side .points { display: block; color: #ffda85; font-size: 1.25em; line-height: 1.2; }
+      .side .keys { margin-top: 10px; padding-top: 8px; border-top: 1px solid #ffe6b021; font-size: 15px; line-height: 1.35; }
       .side .keys li { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 4px 0; }
-      .side kbd, .hint kbd { display: inline-block; font: 650 12px system-ui; background: #fff1ce; color: #192f2a; border-radius: 5px; padding: 2px 6px; box-shadow: 0 2px #c69a46; }
-      .side .shortcuts { margin: 9px 0 3px; color: #ffe7b0; font-size: 12px; }
+      .side kbd, .hint kbd { display: inline-block; font: 650 14px system-ui; text-shadow: none; background: #fff1ce; color: #192f2a; border-radius: 5px; padding: 2px 6px; box-shadow: 0 2px #c69a46; }
+      .side .shortcuts { margin: 9px 0 3px; color: #ffe7b0; font-size: 14px; }
       .brief .side { background: #101f24f2; line-height: 1.35; }
       .brief:not(.blinded) { max-height: calc(100% - 150px); overflow-y: auto; pointer-events: auto; }
-      .blind.with-guide { justify-content: flex-start; padding-top: 65px; }
+      .blind.with-guide { justify-content: flex-start; padding-top: 86px; }
       .brief.blinded { z-index: 2; top: 166px; max-height: calc(100% - 176px); overflow-y: auto; pointer-events: auto; right: 50%; transform: translateX(50%); width: min(420px, 90%); }
       @media (max-height: 520px) {
-        .blind.with-guide { padding-top: 50px; font-size: 20px; }
+        .blind.with-guide { padding-top: 82px; font-size: 20px; }
         .blind.with-guide .note { display: none; }
-        .brief.blinded { top: 90px; max-height: calc(100% - 100px); }
+        .brief.blinded { top: 122px; max-height: calc(100% - 130px); }
       }
       .topbar .goals-toggle { background: linear-gradient(#ffdc84, #edb44c); color: #112d25; border-color: #ffdb90; font-weight: 750; box-shadow: 0 0 12px #f1c75baa; }
       .topbar .goals-toggle.open { background: rgba(14, 18, 24, 0.78); color: #ffe7b0; box-shadow: none; }
@@ -275,7 +277,7 @@
       @keyframes goals-glow { 50% { box-shadow: 0 0 22px 4px #ffd36e; transform: scale(1.08); } }
       @media (any-pointer: coarse) {
         .brief { top: 96px; right: 8px; width: min(300px, calc(100% - 132px)); }
-        .brief .side { padding: 6px 10px; } .brief h2 { font-size: 13px; } .brief ul { font-size: 11.5px; }
+        .brief .side { padding: 6px 10px; } .brief h2 { font-size: 15px; } .brief ul { font-size: 14px; } .brief .keys { font-size: 13px; } .side .goals li { margin: 5px 0; }
       }
       /* A phone on its side: the map rides up beside the clock. */
       @media (any-pointer: coarse) and (max-height: 520px) {

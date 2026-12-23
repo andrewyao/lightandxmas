@@ -914,7 +914,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 lobby
                     .countdown
                     .is_some()
-                    .then(|| view! { <GuideCards plays=lobby.plays/> })
+                    .then(|| view! { <GuideCards plays=lobby.plays host=lobby.is_host/> })
             }}
             <p class="refused" data-testid="refused">{move || ui.refused.get()}</p>
             <div class="invite" data-testid="invite">
@@ -1135,7 +1135,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 .map(|n| {
                                     view! {
                                         <span data-testid="hiders-left">
-                                            {format!("{n} still free")}
+                                            {ui::free_label(n)}
                                         </span>
                                     }
                                 })}
@@ -1196,16 +1196,12 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
 }
 
 /// How to play, under the countdown: the goals and keys for the part you
-/// asked for, or a note that they come with the draw.
+/// asked for, or the shared keys while it is left to the draw.
 #[component]
-fn GuideCards(plays: Option<game::Part>) -> impl IntoView {
+fn GuideCards(plays: Option<game::Part>, host: bool) -> impl IntoView {
     view! {
         <div class="guide" data-testid="guide">
-            {match ui::guide(plays) {
-                Some(g) => view! { <GuideCard g/> }.into_any(),
-                None => view! { <p class="note">{ui::DRAWN_NOTE}</p> }.into_any(),
-            }}
-            <p class="note mouse-only">{ui::GUIDE_FOOTER}</p>
+            <GuideCard g=ui::guide(plays) host/>
         </div>
     }
 }
@@ -1216,20 +1212,26 @@ fn GuideCard(g: ui::Guide, #[prop(optional)] host: bool) -> impl IntoView {
     view! {
         <div class="side">
             <h2>{g.title}</h2>
-            <ul>
+            <ul class="goals">
                 {g
                     .goals
                     .into_iter()
-                    .map(|l| match l.split_once(ui::HOUSE_MARK) {
-                        Some((before, after)) => view! {
-                            <li>
-                                {before.to_owned()}
+                    .map(|goal| {
+                        let text = match goal.text.split_once(ui::HOUSE_MARK) {
+                            Some((before, after)) => view! {
+                                {before}
                                 <span inner_html=minimap::HOUSE_ICON></span>
-                                {after.to_owned()}
+                                {after}
+                            }
+                            .into_any(),
+                            None => goal.text.into_any(),
+                        };
+                        view! {
+                            <li>
+                                {goal.points.map(|n| view! { <b class="points">{format!("+{n} pts")}</b> })}
+                                <span>{text}</span>
                             </li>
                         }
-                        .into_any(),
-                        None => view! { <li>{l}</li> }.into_any(),
                     })
                     .collect_view()}
             </ul>
