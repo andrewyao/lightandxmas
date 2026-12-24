@@ -761,7 +761,20 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
         draft.set(Some(c));
         sv.with_value(|sh| sh.borrow().configure(c));
     });
-    let countdown = move || ui.lobby.get().and_then(|l| l.countdown);
+    // Start was pressed and the room has not answered yet. A lost socket
+    // needs no case here, as it takes the whole panel down.
+    let pressed = RwSignal::new(false);
+    Effect::new(move |_| {
+        let counting = ui.lobby.with(|l| l.as_ref().is_some_and(|l| l.countdown.is_some()));
+        if counting || ui.refused.with(Option::is_some) {
+            pressed.set(false);
+        }
+    });
+    let countdown = move || {
+        let counting = ui.lobby.get().and_then(|l| l.countdown);
+        counting.or_else(|| pressed.get().then(|| "Starting…".to_owned()))
+    };
+    let starting = Memo::new(move |_| countdown().is_some());
     let share = web_sys::window()
         .and_then(|w| w.location().href().ok())
         .unwrap_or_default();
@@ -834,9 +847,11 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 <button
                     class="start"
                     data-testid="start"
-                    disabled=move || countdown().is_some()
+                    disabled=starting
                     on:click=move |_| {
                         crate::usage::track("game_started");
+                        ui.refused.set(None);
+                        pressed.set(true);
                         sv.with_value(|sh| sh.borrow().start());
                     }
                 >
@@ -864,14 +879,14 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     view! {
         <section
             class="card lobby room"
-            class:starting=move || countdown().is_some()
+            class:starting=starting
             data-testid="lobby"
         >
             <h1>
                 {move || if is_host() { "Host a game in " } else { "Playing in " }}
                 {rooms::title(&room)}
             </h1>
-            <fieldset class="controls" disabled=move || countdown().is_some()>
+            <fieldset class="controls" disabled=starting>
                 <section class="block">{players}</section>
                 <Show when=move || is_host() && !ui.benched.get()>
                     {host_controls}
@@ -901,19 +916,21 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                     start().into_any()
                 } else {
                     view! {
-                        <Show when=move || countdown().is_none()>
+                        <Show when=move || !starting.get()>
                             <p class="availability">"Waiting for the host to start…"</p>
                         </Show>
                     }
                     .into_any()
                 }
             }}
+            <Show when=move || starting.get()>
+                <div class="spinner" data-testid="spinner" aria-hidden="true"></div>
+            </Show>
             <p class="countdown" data-testid="countdown">{countdown}</p>
             {move || {
                 let lobby = ui.lobby.get()?;
-                lobby
-                    .countdown
-                    .is_some()
+                starting
+                    .get()
                     .then(|| view! { <GuideCards plays=lobby.plays host=lobby.is_host/> })
             }}
             <p class="refused" data-testid="refused">{move || ui.refused.get()}</p>
