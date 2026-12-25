@@ -270,11 +270,11 @@ fn AudioSwitches(
 ) -> impl IntoView {
     view! {
         <div class="audio-switches">
-            <button class="quiet" data-testid="sound" aria-pressed=move || sound.get().to_string()
+            <button type="button" class="quiet" data-testid="sound" aria-pressed=move || sound.get().to_string()
                 on:click=move |_| flip_sound.run(())>
                 {move || if sound.get() { "🔊 Sound on" } else { "🔇 Sound off" }}
             </button>
-            <button class="quiet" data-testid="music" aria-pressed=move || music.get().to_string()
+            <button type="button" class="quiet" data-testid="music" aria-pressed=move || music.get().to_string()
                 on:click=move |_| flip_music.run(())>
                 <span class="note-icon" class:struck=move || !music.get()>"♪"</span>
                 {move || if music.get() { " Music on" } else { " Music off" }}
