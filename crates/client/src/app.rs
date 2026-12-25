@@ -500,7 +500,7 @@ fn Home(
         <main class="app home">
             <StringLights/>
             <section class="card lobby browser" data-testid="home">
-                <h1 class="title">"Light and Christmas"</h1>
+                <h1 class="title">"Light & Christmas"</h1>
                 <Pitch/>
                 <p class="refused" role="status" data-testid="home-refused">{move || notice.get()}</p>
                 {actions}
@@ -1021,7 +1021,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
     let menu = RwSignal::new(false);
     view! {
         <header class="topbar">
-            <span class="brand">"Light and Christmas"</span>
+            <span class="brand">"Light & Christmas"</span>
             <Show when=move || ui.hud.with(|h| h.as_ref().is_some_and(|h| h.guide.is_some()))>
                 <button
                     class="icon goals-toggle"
