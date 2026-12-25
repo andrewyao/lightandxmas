@@ -320,8 +320,13 @@
         }
         .app:not(.home) .lobby { max-height: none; }
         .card.lobby.browser { padding-inline: max(16px, calc((100% - 560px) / 2)); display: flex; flex-direction: column; justify-content: safe center; }
-        .home .card.lobby { background: transparent; }
+        /* Below the string lights, which hang 62px down. */
+        .home .card.lobby { background: transparent; padding-top: 78px; }
         .room::before { display: none; }
+      }
+      @media (any-pointer: coarse) and (max-height: 520px) {
+        .string-lights { top: -14px; }
+        .home .card.lobby { padding-block: 58px 12px; }
       }
       .results { max-height: calc(100% - 32px); overflow-y: auto; box-sizing: border-box; }
       .standings { border-collapse: collapse; margin: 10px auto; font-variant-numeric: tabular-nums; }
