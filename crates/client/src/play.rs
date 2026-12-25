@@ -200,10 +200,8 @@ impl Play {
                 self.align = true;
                 None
             }
-            Ok(Got::Unavailable) => {
-                crate::collab::leave_notice(
-                    "That spot is no longer available. Choose another room or create one.",
-                );
+            Ok(Got::Unavailable { creating }) => {
+                crate::collab::leave_notice(client::rooms::refused(creating));
                 crate::collab::go_home();
                 return true;
             }

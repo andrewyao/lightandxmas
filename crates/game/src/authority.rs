@@ -213,23 +213,35 @@ impl Room {
 
     /// Create an empty room, request a seat, or resume via Hello. A resume of a
     /// known player reclaims it under the hello's name, and if that player
-    /// still had a socket the step closes it.
+    /// still had a socket the step closes it. Whoever comes to an empty room
+    /// by its link hosts it, like its creator, but `Create` never lands in a
+    /// room someone else has taken. A resume of a seat since given up asks
+    /// for a new one.
     pub fn join(&mut self, conn: ConnId, hello: &[u8]) -> Result<Step, WireError> {
         let mut step = Step::default();
         let open = !self.is_empty()
             && self.humans.len() < usize::from(capacity(self.config.players))
             && !matches!(self.phase(), Phase::Hiding { .. } | Phase::Seeking { .. });
         let (name, resumed) = match wire::decode(hello)? {
-            ClientMsg::Create(name) if self.is_empty() => {
+            ClientMsg::Create(name)
+            | ClientMsg::Join(name)
+            | ClientMsg::Hello {
+                name,
+                resume: Some(_),
+            } if self.is_empty() => {
                 self.numbered = true;
                 self.next_id = self.initial_id;
                 (name, None)
             }
-            ClientMsg::Join(name) if open => (name, None),
             ClientMsg::Hello {
                 name,
                 resume: Some(id),
             } if self.humans.contains_key(&id) => (name, Some(id)),
+            ClientMsg::Join(name)
+            | ClientMsg::Hello {
+                name,
+                resume: Some(_),
+            } if open => (name, None),
             // Existing unnumbered clients use Hello for both creation and spectating.
             ClientMsg::Hello { name, resume: None } if !self.numbered => (name, None),
             ClientMsg::Create(_) | ClientMsg::Join(_) | ClientMsg::Hello { .. } => {
@@ -693,7 +705,9 @@ impl Room {
 
     /// Takes players out of the room and their avatars out of any round. A
     /// departing host hands the room to the earliest connected human, or
-    /// failing that the earliest one still within grace.
+    /// failing that the earliest one still within grace. The last to go
+    /// takes the game along: a shell may hand an emptied room its next
+    /// player before it stops the room.
     fn remove_humans(&mut self, gone: &[PlayerId], step: &mut Step) {
         for id in gone {
             self.humans.remove(id);
@@ -709,8 +723,9 @@ impl Room {
                 .or_else(|| self.humans.keys().next().copied());
             self.host = next;
         }
-        if self.host.is_none() {
-            self.paused = false;
+        if self.is_empty() {
+            *self = Room::new(self.rng.next_u64());
+            return;
         }
         self.settle(step);
         self.push_roster(step);
