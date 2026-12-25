@@ -745,6 +745,8 @@ fn EaseSlider(
 
 #[component]
 fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
+    // Memoized, so the note's countdown does not rebuild the button under it.
+    let is_benched = Memo::new(move |_| ui.bench.with(Option::is_some));
     let server = Signal::derive(move || ui.lobby.get().map(|l| l.config).unwrap_or_default());
     // The host's latest edit, shown until the room echoes it back. Without it,
     // a second edit made before the first echo starts from the stale config
@@ -789,7 +791,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         ui::players_label(joined, config.get().players)
                     }}
                 </span>
-                <Show when=move || is_host() && !ui.benched.get()>
+                <Show when=move || is_host() && !is_benched.get()>
                     <PlayersStepper config send/>
                 </Show>
             </div>
@@ -863,14 +865,14 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     let benched = move || {
         view! {
             <p class="note" data-testid="benched">
-                "A round is running. You'll play in the next one."
+                {move || ui.bench.get().map(|b| b.note)}
             </p>
             <div class="row">
                 <button
                     data-testid="watch"
                     on:click=move |_| sv.with_value(|sh| sh.borrow_mut().watch())
                 >
-                    "Watch the round"
+                    {move || ui.bench.get().map(|b| b.watch)}
                 </button>
             </div>
         }
@@ -888,7 +890,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
             </h1>
             <fieldset class="controls" disabled=starting>
                 <section class="block">{players}</section>
-                <Show when=move || is_host() && !ui.benched.get()>
+                <Show when=move || is_host() && !is_benched.get()>
                     {host_controls}
                 </Show>
             </fieldset>
@@ -910,7 +912,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 </select>
             </label>
             {move || {
-                if ui.benched.get() {
+                if is_benched.get() {
                     benched().into_any()
                 } else if is_host() {
                     start().into_any()
@@ -953,7 +955,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 <RoomAudio sv ui/>
                 <button class="quiet"
                     data-testid="leave-room"
-                    title="Leave this room for the room list"
+                    title="Leave this room and go back to Home"
                     on:click=move |_| play::leave_room(&sv.get_value())
                 >
                     "Leave room"
