@@ -325,6 +325,10 @@
         .room::before { display: none; }
       }
       @media (any-pointer: coarse) and (max-height: 520px) {
+        /* A host waiting out a round finds Start without scrolling. */
+        .lobby.room:has(.benched .start) { display: flex; flex-direction: column; }
+        .lobby.room:has(.benched .start) h1 { order: -2; }
+        .lobby.room .benched:has(.start) { order: -1; }
         .string-lights { top: -14px; }
         .home .card.lobby { padding-block: 58px 12px; }
       }

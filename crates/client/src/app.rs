@@ -761,7 +761,10 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     let is_host = move || ui.lobby.get().is_some_and(|l| l.is_host);
     let send = Callback::new(move |c: LobbyConfig| {
         draft.set(Some(c));
-        sv.with_value(|sh| sh.borrow().configure(c));
+        // The room takes no settings mid-round, so Start sends these.
+        if !is_benched.get_untracked() {
+            sv.with_value(|sh| sh.borrow().configure(c));
+        }
     });
     // Start was pressed and the room has not answered yet. A lost socket
     // needs no case here, as it takes the whole panel down.
@@ -791,7 +794,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         ui::players_label(joined, config.get().players)
                     }}
                 </span>
-                <Show when=move || is_host() && !is_benched.get()>
+                <Show when=is_host>
                     <PlayersStepper config send/>
                 </Show>
             </div>
@@ -854,7 +857,8 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         crate::usage::track("game_started");
                         ui.refused.set(None);
                         pressed.set(true);
-                        sv.with_value(|sh| sh.borrow().start());
+                        let edits = draft.get_untracked().filter(|_| is_benched.get_untracked());
+                        sv.with_value(|sh| sh.borrow().start(edits));
                     }
                 >
                     "Start"
@@ -864,16 +868,19 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     };
     let benched = move || {
         view! {
-            <p class="note" data-testid="benched">
-                {move || ui.bench.get().map(|b| b.note)}
-            </p>
-            <div class="row">
-                <button
-                    data-testid="watch"
-                    on:click=move |_| sv.with_value(|sh| sh.borrow_mut().watch())
-                >
-                    {move || ui.bench.get().map(|b| b.watch)}
-                </button>
+            <div class="benched">
+                <p class="note" data-testid="benched">
+                    {move || ui.bench.get().map(|b| b.note)}
+                </p>
+                <Show when=is_host>{start}</Show>
+                <div class="row">
+                    <button
+                        data-testid="watch"
+                        on:click=move |_| sv.with_value(|sh| sh.borrow_mut().watch())
+                    >
+                        {move || ui.bench.get().map(|b| b.watch)}
+                    </button>
+                </div>
             </div>
         }
     };
@@ -890,7 +897,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
             </h1>
             <fieldset class="controls" disabled=starting>
                 <section class="block">{players}</section>
-                <Show when=move || is_host() && !is_benched.get()>
+                <Show when=is_host>
                     {host_controls}
                 </Show>
             </fieldset>
