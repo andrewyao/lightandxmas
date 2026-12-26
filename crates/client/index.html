@@ -115,6 +115,7 @@
       .pitch { margin: 10px 0 0; max-width: 46ch; color: #d6eae2; font-size: 15px; line-height: 1.45; }
       .browser { width: min(560px, 94%); text-align: center; }
       .browser .pitch { margin: 14px auto 22px; }
+      .browser .refused { margin-bottom: 18px; }
       .lobby h1.title { font-size: clamp(40px, 9vw, 68px); line-height: 1.02; color: #f1c75b; text-shadow: 0 3px 18px #edb44c55; }
       .actions { display: flex; flex-wrap: wrap; gap: 12px; }
       .actions .start, .actions .join { flex: 1 1 150px; }
@@ -305,6 +306,7 @@
         .room .block { padding: 8px 0; }
         .lobby h1.title { font-size: clamp(30px, 10vh, 44px); }
         .browser .pitch { margin: 6px auto 12px; font-size: 13px; line-height: 1.35; }
+        .browser .refused { margin-bottom: 10px; }
         .browser .actions .start:only-child { font-size: 20px; padding-block: 12px; }
         .browser .room-footer { margin-top: 10px; }
         .countdown:not(:empty) { margin: 8px 0 2px; font-size: 18px; }
@@ -318,8 +320,13 @@
         }
         .app:not(.home) .lobby { max-height: none; }
         .card.lobby.browser { padding-inline: max(16px, calc((100% - 560px) / 2)); display: flex; flex-direction: column; justify-content: safe center; }
-        .home .card.lobby { background: transparent; }
+        /* Below the string lights, which hang 62px down. */
+        .home .card.lobby { background: transparent; padding-top: 78px; }
         .room::before { display: none; }
+      }
+      @media (any-pointer: coarse) and (max-height: 520px) {
+        .string-lights { top: -14px; }
+        .home .card.lobby { padding-block: 58px 12px; }
       }
       .results { max-height: calc(100% - 32px); overflow-y: auto; box-sizing: border-box; }
       .standings { border-collapse: collapse; margin: 10px auto; font-variant-numeric: tabular-nums; }

@@ -44,6 +44,16 @@ pub fn unavailable(s: &Summary) -> Option<&'static str> {
     }
 }
 
+/// The home page's line after a room turned the player away. It names no
+/// next step, as the buttons under it are only the ones that work now.
+pub fn refused(creating: bool) -> &'static str {
+    if creating {
+        "Someone else just took that room. Please try again."
+    } else {
+        "That room is full or already playing."
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

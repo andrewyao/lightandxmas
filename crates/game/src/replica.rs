@@ -177,7 +177,7 @@ impl Replica {
         wire::frame(&ClientMsg::Create(name.into()))
     }
 
-    /// Request a human seat in an existing room.
+    /// Request a human seat, or host the room if nobody is in it.
     pub fn join(name: &str) -> Frame {
         wire::frame(&ClientMsg::Join(name.into()))
     }

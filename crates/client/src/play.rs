@@ -67,8 +67,8 @@ pub struct Ui {
     pub standings: RwSignal<Vec<ui::Row>>,
     /// The latest message, which replaces any before it.
     pub toast: RwSignal<Option<Toast>>,
-    /// You left the running round and wait in the lobby for the next one.
-    pub benched: RwSignal<bool>,
+    /// You left the round and wait in the lobby for the next one.
+    pub bench: RwSignal<Option<ui::Bench>>,
     pub sound: RwSignal<bool>,
     pub music: RwSignal<bool>,
     pub minimap: RwSignal<Option<Minimap>>,
@@ -93,7 +93,7 @@ impl Ui {
             hud: RwSignal::new(None),
             standings: RwSignal::new(Vec::new()),
             toast: RwSignal::new(None),
-            benched: RwSignal::new(false),
+            bench: RwSignal::new(None),
             sound: RwSignal::new(true),
             music: RwSignal::new(true),
             minimap: RwSignal::new(None),
@@ -200,10 +200,8 @@ impl Play {
                 self.align = true;
                 None
             }
-            Ok(Got::Unavailable) => {
-                crate::collab::leave_notice(
-                    "That spot is no longer available. Choose another room or create one.",
-                );
+            Ok(Got::Unavailable { creating }) => {
+                crate::collab::leave_notice(client::rooms::refused(creating));
                 crate::collab::go_home();
                 return true;
             }
@@ -521,9 +519,10 @@ pub fn sync(sh: &Shared) {
         p.benched = false;
     }
     let benched = p.benched;
-    let (screen, lobby, hud, standings, camera, map, cover) = match p.session.replica() {
+    let (screen, lobby, bench, hud, standings, camera, map, cover) = match p.session.replica() {
         None => (
             Screen::Connecting,
+            None,
             None,
             None,
             Vec::new(),
@@ -552,6 +551,7 @@ pub fn sync(sh: &Shared) {
             (
                 Screen::of(Some(&view)).benched(benched),
                 Some(lobby),
+                benched.then(|| ui::bench(&view)),
                 Some(ui::hud(&view, camera)),
                 standings,
                 camera,
@@ -572,7 +572,7 @@ pub fn sync(sh: &Shared) {
     set(ui.gpu, gpu);
     set(ui.sound, sound);
     set(ui.music, music);
-    set(ui.benched, benched);
+    set(ui.bench, bench);
     if between_rounds {
         set(ui.goals, None);
     }

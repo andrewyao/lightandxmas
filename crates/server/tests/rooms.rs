@@ -109,3 +109,21 @@ async fn the_last_player_to_leave_ends_the_room_at_once() {
     common::eventually(|| server.rooms().live_count() == 0).await;
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn an_old_link_opens_a_new_room_once_everyone_has_left() {
+    let server = common::start().await;
+    let addr = server.addr();
+    let mut a = Client::enter(addr, "room-1", &Replica::create("ann")).await;
+    let first = a.rep.you();
+    a.send(&Replica::leave()).await;
+    a.closed().await;
+    let b = Client::enter(addr, "room-1", &Replica::join("ben")).await;
+    let v = b.rep.view(0.0);
+    assert_eq!(v.host, Some(b.rep.you()));
+    assert_ne!(b.rep.you(), first);
+    assert_eq!(v.roster.len(), 1);
+    let c = Client::enter(addr, "never-used", &Replica::join("cy")).await;
+    assert_eq!(c.rep.view(0.0).host, Some(c.rep.you()));
+    server.shutdown().await.unwrap();
+}

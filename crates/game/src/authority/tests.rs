@@ -1781,7 +1781,6 @@ fn numbered_room_reserves_human_seats_and_rejects_stale_requests() {
     };
     let create = Replica::create("Anna");
     let join = Replica::join("Ben");
-    rejected(room.join(ConnId(2), join.as_bytes()).unwrap(), 2);
     room.join(ConnId(1), create.as_bytes()).unwrap();
     rejected(room.join(ConnId(2), create.as_bytes()).unwrap(), 2);
     room.frame(ConnId(1), Replica::configure(config(2)).as_bytes())
@@ -1804,6 +1803,83 @@ fn numbered_room_reserves_human_seats_and_rejects_stale_requests() {
     }
     assert_eq!(room.summary().stage, rooms::Stage::Playing);
     rejected(room.join(ConnId(6), join.as_bytes()).unwrap(), 6);
+    assert_eq!(room.summary().players, 1);
+}
+
+#[test]
+fn a_link_to_an_emptied_room_opens_a_fresh_one_with_its_opener_as_host() {
+    use crate::Replica;
+    let changed = LobbyConfig {
+        difficulty: Difficulty::Hard,
+        map: crate::MapChoice::Streets(crate::Landmark::Sydney),
+        ..config(2)
+    };
+    // The last player presses Leave, or drops and runs out of grace, from a
+    // paused round.
+    for dropped in [false, true] {
+        let mut room = Room::new(42);
+        room.join(ConnId(1), Replica::create("Ann").as_bytes())
+            .unwrap();
+        let ann = room.host().unwrap();
+        for f in [Replica::configure(changed), Replica::start()] {
+            room.frame(ConnId(1), f.as_bytes()).unwrap();
+        }
+        for _ in 0..secs(COUNTDOWN_SECS) {
+            room.tick();
+        }
+        assert_eq!(room.summary().stage, rooms::Stage::Playing);
+        room.frame(ConnId(1), Replica::pause(true).as_bytes())
+            .unwrap();
+        if dropped {
+            room.leave(ConnId(1));
+            for _ in 0..GRACE_TICKS {
+                assert!(!room.is_empty(), "the seat is held");
+                room.tick();
+            }
+        } else {
+            room.frame(ConnId(1), Replica::leave().as_bytes()).unwrap();
+        }
+        assert!(room.is_empty());
+
+        room.join(ConnId(2), Replica::join("Ben").as_bytes())
+            .unwrap();
+        let roster = room.roster();
+        assert_eq!(roster.len(), 1);
+        assert_eq!(roster[0].name, "Ben");
+        assert_eq!(room.host(), Some(roster[0].id));
+        assert_ne!(room.host(), Some(ann), "Ann's tab holds no claim on Ben");
+        assert_eq!(room.config(), LobbyConfig::default());
+        assert_eq!(room.phase(), Phase::Lobby);
+        assert!(!room.paused());
+
+        // Ann's old tab still asks for her old seat: she joins as a guest.
+        room.join(ConnId(3), Replica::hello("Ann", Some(ann)).as_bytes())
+            .unwrap();
+        assert_eq!(room.summary().players, 2);
+        assert_eq!(room.host(), Some(roster[0].id));
+    }
+}
+
+#[test]
+fn a_tab_whose_seat_has_gone_hosts_an_empty_room_and_is_refused_a_running_round() {
+    use crate::Replica;
+    let stale = Replica::hello("Ann", Some(PlayerId(7)));
+    let mut room = Room::new(42);
+    room.join(ConnId(1), stale.as_bytes()).unwrap();
+    assert_eq!(room.host(), Some(room.roster()[0].id));
+    let step = room
+        .join(ConnId(2), Replica::create("Ben").as_bytes())
+        .unwrap();
+    assert!(
+        rooms::is_unavailable(step.send[0].1.as_bytes()),
+        "Start Game never lands in a room someone opened first"
+    );
+    room.frame(ConnId(1), Replica::start().as_bytes()).unwrap();
+    for _ in 0..secs(COUNTDOWN_SECS) {
+        room.tick();
+    }
+    let step = room.join(ConnId(3), stale.as_bytes()).unwrap();
+    assert!(rooms::is_unavailable(step.send[0].1.as_bytes()));
     assert_eq!(room.summary().players, 1);
 }
 

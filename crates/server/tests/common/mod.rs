@@ -62,13 +62,16 @@ impl Client {
         name: &str,
         resume: Option<PlayerId>,
     ) -> Client {
+        Client::enter(addr, room, &Replica::hello(name, resume)).await
+    }
+
+    /// Connects with `hello` as the first frame.
+    pub async fn enter(addr: SocketAddr, room: &str, hello: &Frame) -> Client {
         let mut ws = connect_async(format!("ws://{addr}/ws/{room}"))
             .await
             .unwrap()
             .0;
-        ws.send(binary(&Replica::hello(name, resume)))
-            .await
-            .unwrap();
+        ws.send(binary(hello)).await.unwrap();
         let welcome = loop {
             match ws.next().await {
                 Some(Ok(Message::Binary(b))) => break b,

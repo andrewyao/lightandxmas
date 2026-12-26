@@ -32,7 +32,11 @@ pub enum Got {
     Welcome,
     /// The server runs its limit of rooms and would not start this one.
     Full,
-    Unavailable,
+    /// The room would not take this player. `creating` if they had asked for
+    /// a new room, which someone else took first.
+    Unavailable {
+        creating: bool,
+    },
     Event(Option<Event>),
 }
 
@@ -100,7 +104,9 @@ impl Session {
             None if game::rooms::is_unavailable(bytes) => {
                 self.leaving = true;
                 Resume::new(APP, &self.room).forget();
-                Ok(Got::Unavailable)
+                Ok(Got::Unavailable {
+                    creating: self.create,
+                })
             }
             None if game::rooms::is_full(bytes) => {
                 self.leaving = true;
