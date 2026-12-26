@@ -74,25 +74,18 @@ angle, and a spray of needle cards along each. The fir is about 2,300
 triangles and its far twin about 480. The bark and needle textures are
 painted by the bake too.
 
-The same file contains a curved Opera House shell and Sydney's ground and
-skyline. Both are drawn from `cities/sydney.bin` in the lightglts repo (map data
-[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
-ODbL). Roads, parks and paths share nine texture tiles with transparent
-water so the harbour can ripple underneath. The skyline uses mapped
-building outlines and tower sections from 24 m up. Heights come from
-tagged heights or storey counts. The baker draws window patterns, trim
-and roof details procedurally. The game supplies the low buildings,
-bridge, trees and players separately.
-
-To refresh the map, run `just bake sydney` in lightglts, then `just props`
-here. To rebuild the art alone with the current map from the repository
-root, run
-
-```sh
-cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far @sydney @shell crates/art/assets/props.bin
-```
+To bake it again from the repository root, run `just props`.
 
 lightrender's `src/model.rs` describes the byte layout.
+
+## sydney.bin (not here)
+
+Sydney's ground and skyline, and the Opera House shell, come from the
+`cityart` crate in the lightglts repo, drawn from map data
+[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
+under the ODbL. The web build writes them to `assets/sydney.bin`
+(`examples/web_assets.rs`). The game supplies the low buildings, bridge,
+trees and players separately.
 
 ## music/
 

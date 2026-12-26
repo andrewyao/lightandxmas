@@ -24,6 +24,11 @@ pub use lightcity::{
     PLAY_RANGE, Road, STREETS_VERSION, Sight, Streets, Use, baked,
 };
 
+use lightcity::boxes;
+pub use lightcity::sights;
+use lightcity::sights::{Finish, Form, Structure, arch_bridge, opera_house};
+use lightcity::sydney::{CLEARING, bridge_pylon, building_boxes, in_skyline};
+
 use super::house::{BULBS, STAR, presents, tree};
 use super::nav::NavGrid;
 use super::{
@@ -36,7 +41,7 @@ use crate::physics::blocks;
 /// World units to the map's metre: the streets are a model an eighth
 /// size, so a kilometre of city plays in a square as big as the living
 /// room.
-pub const STREETS_SCALE: f32 = 0.125;
+pub const STREETS_SCALE: f32 = lightcity::sydney::SCALE;
 
 /// World units to the map's metre upward outside Sydney: buildings stand
 /// 40% as tall as their footprints make them, so an avatar comes up to the roofs of an
@@ -62,7 +67,7 @@ pub const STREETS_SKY: f32 = 1.0;
 const OVER_ROOFS: f32 = 4.0;
 /// No building stands nearer the tree than this: the tree, its pads, and
 /// the presents round it fill the plaza.
-const TREE_CLEAR: f32 = 12.5;
+const TREE_CLEAR: f32 = CLEARING;
 /// The lowest building a house's door fits in.
 const HOUSE_LEAST: f32 = 0.9;
 /// Glowing gifts lying about the streets at once.
@@ -160,7 +165,7 @@ fn street(class: Class) -> (f32, Paint, f32) {
 pub(super) fn build(b: &mut Builder, s: &Streets, stations: usize, setting: Setting) {
     let harbour = setting == Setting::Harbour;
     let original = s;
-    let s = &scaled(s, STREETS_SCALE, rise_scale(setting));
+    let s = &s.scaled(STREETS_SCALE, rise_scale(setting));
     b.bounds = Aabb2::centered(Vec2::ZERO, Vec2::new(s.play, s.play));
     if harbour {
         // The client draws the baked ground. Mark the limit with small
@@ -231,8 +236,8 @@ pub(super) fn build(b: &mut Builder, s: &Streets, stations: usize, setting: Sett
     }
     for icon in &s.icons {
         match icon.sight {
-            Sight::OperaHouse => opera_house(b, icon.a, icon.b),
-            Sight::ArchBridge => arch_bridge(b, icon.a, icon.b),
+            Sight::OperaHouse => sight(b, &opera_house(icon.a, icon.b, STREETS_SCALE)),
+            Sight::ArchBridge => sight(b, &arch_bridge(icon.a, icon.b, STREETS_SCALE)),
         }
     }
     b.structural();
@@ -527,201 +532,29 @@ fn awnings(b: &mut Builder, roof: &Roof) {
     }
 }
 
-const SAILS: Paint = paint([244, 242, 232], Material::Tile);
-const PODIUM: Paint = paint([196, 168, 132], Material::Stone);
-const GIRDER: Paint = paint([112, 120, 128], Material::Metal);
-const DECK: Paint = paint([82, 84, 90], Material::Concrete);
-const GRANITE: Paint = paint([204, 188, 160], Material::Stone);
-
-/// An opera house of shells like sails, on a podium along `a` to `b`, the
-/// shells' mouths toward the tree: two halls side by side and a
-/// restaurant's small pair at the front.
-fn opera_house(b: &mut Builder, a: Vec2, z: Vec2) {
-    // The front is the end nearer the tree.
-    let (front, back) = if a.length() < z.length() {
-        (a, z)
-    } else {
-        (z, a)
+fn finish(f: Finish) -> Paint {
+    let material = match f {
+        Finish::Sails => Material::Tile,
+        Finish::Podium | Finish::Granite => Material::Stone,
+        Finish::Bronze | Finish::Girder => Material::Metal,
+        Finish::Deck => Material::Concrete,
     };
-    let len = front.distance(back);
-    let along = (back - front) * (1.0 / len);
-    let across = Vec2::new(along.y, -along.x);
-    let wide = len * 0.62;
-    let yaw = yaw_toward(along);
-    let rise = metres(8.0);
-    let mid = front.lerp(back, 0.5);
-    if b.bounds.contains(mid) {
-        b.solid(
-            Footprint::Segment {
-                a: front + along * (wide / 2.0),
-                b: back - along * (wide / 2.0),
-                radius: wide / 2.0,
-            },
-            rise,
-        );
-    }
-    b.turned(
-        Shape::Box,
-        Vec3::new(mid.x, rise / 2.0, mid.y),
-        Vec3::new(wide, rise, len),
-        yaw,
-        PODIUM,
-    );
-    // Bronze strip, projecting terrace and a broad flight of
-    // sandstone steps down to the forecourt.
-    for (y, h, scale, finish) in [
-        (
-            rise * 0.66,
-            0.36,
-            1.006,
-            paint([69, 58, 52], Material::Metal),
-        ),
-        (rise, 0.14, 1.025, PODIUM),
-    ] {
-        b.turned(
-            Shape::Box,
-            Vec3::new(mid.x, y, mid.y),
-            Vec3::new(wide * scale, h, len * scale),
-            yaw,
-            finish,
-        );
-    }
-    // Mullions along the podium's waterfront galleries.
-    for i in 0..36 {
-        for side in [-0.5, 0.5] {
-            let c = front + along * (len * (i as f32 + 0.5) / 36.0) + across * (wide * side);
-            b.turned(
-                Shape::Box,
-                Vec3::new(c.x, rise * 0.66, c.y),
-                Vec3::new(0.18, 0.39, 0.065),
-                yaw,
-                PODIUM,
-            );
-        }
-    }
-    for i in 0..8 {
-        let c = front - along * (i as f32 * 0.26);
-        let h = rise * (1.0 - i as f32 / 8.0);
-        b.turned(
-            Shape::Box,
-            Vec3::new(c.x, h / 2.0, c.y),
-            Vec3::new(wide * 0.69, h, 0.29),
-            yaw,
-            PODIUM,
-        );
-    }
-    // A pair of halls, staggered, each culminating in two opposing
-    // vaults. The small restaurant sits beside the forecourt.
-    for (off, start, k) in [(-0.19, 0.14, 0.95), (0.2, 0.12, 0.85), (-0.32, 0.0, 0.31)] {
-        for (t, tall, long, reverse) in [
-            (0.15, 28.0, 0.25, true),
-            (0.34, 50.0, 0.34, true),
-            (0.57, 58.0, 0.38, false),
-            (0.77, 31.0, 0.24, false),
-        ] {
-            let c = front + along * (len * (start + k * t)) + across * (wide * off);
-            let h = metres(tall) * k;
-            b.turned(
-                Shape::Shell,
-                Vec3::new(c.x, rise + h / 2.0, c.y),
-                Vec3::new(wide * 0.41 * k, h, len * long * k),
-                yaw + if reverse { std::f32::consts::PI } else { 0.0 },
-                SAILS,
-            );
-        }
-    }
+    paint(f.color(), material)
 }
 
-/// A steel arch bridge whose arch springs from `a` and `b`: two ribs of
-/// top and bottom chords, a deck hung under them and carried on past the
-/// granite pylons at each end, and lights along the top.
-fn arch_bridge(b: &mut Builder, a: Vec2, z: Vec2) {
-    let span = a.distance(z);
-    let along = (z - a) * (1.0 / span);
-    // Sized as the Harbour Bridge is to its 503 m arch.
-    let metres = |m: f32| metres(m) * span / metres(503.0);
-    let across = Vec2::new(along.y, -along.x);
-    let yaw = yaw_toward(along);
-    let deck_y = metres(49.0);
-    let deck_w = metres(49.0);
-    let mid = a.lerp(z, 0.5);
-    let height = metres(134.0);
-    b.turned(
-        Shape::BridgeArch,
-        Vec3::new(mid.x, height / 2.0, mid.y),
-        Vec3::new(deck_w, height, span),
-        yaw,
-        GIRDER,
-    );
-    // The deck, on over the approaches, in strips no longer than `STRIP`.
-    let run = span * 0.3;
-    let (start, end) = (a - along * run, z + along * run);
-    let length = span + 2.0 * run;
-    let strips = (length / STRIP).ceil().max(1.0);
-    for k in 0..strips as usize {
-        let c = start.lerp(end, (k as f32 + 0.5) / strips);
-        b.turned(
-            Shape::Box,
-            Vec3::new(c.x, deck_y, c.y),
-            Vec3::new(deck_w, metres(6.0), length / strips),
-            yaw,
-            DECK,
-        );
+/// Draws `s`, and blocks where it stands in play.
+fn sight(b: &mut Builder, s: &Structure) {
+    for p in &s.parts {
+        let shape = match p.form {
+            Form::Box => Shape::Box,
+            Form::Shell => Shape::Shell,
+            Form::Arch => Shape::BridgeArch,
+        };
+        b.turned(shape, p.center, p.size, p.yaw, finish(p.finish));
     }
-    // Parapets catch the light along each side of the deck.
-    for side in [-0.48, 0.48] {
-        let c = mid + across * (deck_w * side);
-        b.turned(
-            Shape::Box,
-            Vec3::new(c.x, deck_y + metres(3.7), c.y),
-            Vec3::new(metres(1.0), metres(1.5), length),
-            yaw,
-            GRANITE,
-        );
-    }
-    // Piers under the approaches.
-    for end in [a, z] {
-        let out = if end == a { -along } else { along };
-        for k in 1..4 {
-            let c = end + out * (run * k as f32 / 4.0 + metres(30.0));
-            b.turned(
-                Shape::Box,
-                Vec3::new(c.x, deck_y / 2.0, c.y),
-                Vec3::new(deck_w * 0.8, deck_y, metres(6.0)),
-                yaw,
-                GRANITE,
-            );
-        }
-    }
-    // A pair of pylons at each end, either side of the deck.
-    for end in [a, z] {
-        let out = if end == a { -along } else { along };
-        for side in [-1.0f32, 1.0] {
-            let c = end + out * metres(12.0) + across * (side * deck_w * 0.42);
-            let tall = metres(89.0);
-            if b.bounds.contains(c) {
-                b.solid(
-                    Footprint::Circle {
-                        center: c,
-                        radius: metres(14.0),
-                    },
-                    tall,
-                );
-            }
-            b.turned(
-                Shape::Box,
-                Vec3::new(c.x, tall / 2.0, c.y),
-                Vec3::new(metres(26.0), tall, metres(26.0)),
-                yaw,
-                GRANITE,
-            );
-            b.turned(
-                Shape::Box,
-                Vec3::new(c.x, tall + metres(4.0), c.y),
-                Vec3::new(metres(20.0), metres(8.0), metres(20.0)),
-                yaw,
-                GRANITE,
-            );
+    for k in &s.blocks {
+        if b.bounds.contains(k.center) {
+            b.solid(k.shape, k.height);
         }
     }
 }
@@ -1035,85 +868,6 @@ fn rise_scale(setting: Setting) -> f32 {
     }
 }
 
-/// `s` with every place times `k` and every height times `up`.
-fn scaled(s: &Streets, k: f32, up: f32) -> Streets {
-    let line = |ps: &[Vec2]| ps.iter().map(|&p| p * k).collect();
-    Streets {
-        name: s.name.clone(),
-        play: s.play * k,
-        icons: s
-            .icons
-            .iter()
-            .map(|i| Icon {
-                sight: i.sight,
-                a: i.a * k,
-                b: i.b * k,
-            })
-            .collect(),
-        buildings: s
-            .buildings
-            .iter()
-            .map(|b| Building {
-                outline: line(&b.outline),
-                height: b.height * up,
-                kind: b.kind,
-            })
-            .collect(),
-        roads: s
-            .roads
-            .iter()
-            .map(|r| Road {
-                line: line(&r.line),
-                class: r.class,
-            })
-            .collect(),
-        areas: s
-            .areas
-            .iter()
-            .map(|a| Area {
-                outline: line(&a.outline),
-                kind: a.kind,
-            })
-            .collect(),
-        trees: line(&s.trees),
-    }
-}
-
-fn building_boxes(outline: &[Vec2]) -> Vec<Aabb2> {
-    let parts = boxes(outline, 0.5, 0.0625);
-    if parts
-        .iter()
-        .any(|&r| Footprint::Aabb(r).distance(Vec2::ZERO) < TREE_CLEAR)
-    {
-        return Vec::new();
-    }
-    parts
-}
-
-// Both abutments are also tagged as buildings. The bridge already
-// supplies their granite towers and collision shapes.
-fn bridge_pylon(b: &Building) -> bool {
-    b.height == 89.0 && b.outline.iter().any(|p| p.y < -600.0 && p.x.abs() < 300.0)
-}
-
-fn in_skyline(b: &Building) -> bool {
-    b.height >= 24.0
-}
-
-/// Whether `b` is in the baked Sydney model, in original map metres.
-/// Applies exactly the same plaza clearance as the collision geometry.
-pub fn in_sydney_model(b: &Building) -> bool {
-    !bridge_pylon(b)
-        && in_skyline(b)
-        && !building_boxes(
-            &b.outline
-                .iter()
-                .map(|&p| p * STREETS_SCALE)
-                .collect::<Vec<_>>(),
-        )
-        .is_empty()
-}
-
 // Only this exact snapshot has a matching ground texture. A custom
 // map with the same name still needs its own geometry.
 pub(super) fn setting(s: &Streets) -> Setting {
@@ -1122,59 +876,6 @@ pub(super) fn setting(s: &Streets) -> Setting {
     } else {
         Setting::Outdoors
     }
-}
-
-/// `outline` cut into axis-aligned boxes: rows `step` deep, each row's
-/// spans taken across its middle, and a row merged into the box above
-/// when its span matches to within `snap`. A rectangle along the axes
-/// comes out as one box.
-pub(crate) fn boxes(outline: &[Vec2], step: f32, snap: f32) -> Vec<Aabb2> {
-    let (lo, hi) = outline.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
-        (lo.min(p.y), hi.max(p.y))
-    });
-    if outline.len() < 3 || !(hi - lo).is_finite() || step <= 0.0 {
-        return Vec::new();
-    }
-    let rows = ((hi - lo) / step).ceil().clamp(1.0, 4096.0) as usize;
-    let depth = (hi - lo) / rows as f32;
-    let round = |v: f32| (v / snap).round() * snap;
-    let mut done: Vec<Aabb2> = Vec::new();
-    // Boxes still open at the row above, by span.
-    let mut open: Vec<Aabb2> = Vec::new();
-    for row in 0..rows {
-        let (y0, y1) = (lo + row as f32 * depth, lo + (row + 1) as f32 * depth);
-        let y = (y0 + y1) / 2.0;
-        let mut xs: Vec<f32> = outline
-            .iter()
-            .zip(outline.iter().cycle().skip(1))
-            .filter(|(a, b)| (a.y <= y) != (b.y <= y))
-            .map(|(a, b)| round(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x)))
-            .collect();
-        xs.sort_by(f32::total_cmp);
-        let mut next = Vec::new();
-        for &[x0, x1] in xs.as_chunks::<2>().0 {
-            if x1 - x0 < snap {
-                continue;
-            }
-            match open.iter().position(|b| {
-                (b.min.x - x0).abs() < snap * 0.5 && (b.max.x - x1).abs() < snap * 0.5
-            }) {
-                Some(i) => {
-                    let mut b = open.swap_remove(i);
-                    b.max.y = y1;
-                    next.push(b);
-                }
-                None => next.push(Aabb2 {
-                    min: Vec2::new(x0, y0),
-                    max: Vec2::new(x1, y1),
-                }),
-            }
-        }
-        done.append(&mut open);
-        open = next;
-    }
-    done.append(&mut open);
-    done
 }
 
 #[cfg(test)]
@@ -1210,54 +911,6 @@ mod tests {
                 b: Vec2::new(40.0, -80.0),
             }],
         }
-    }
-
-    #[test]
-    fn a_rectangle_along_the_axes_is_one_box() {
-        let b = boxes(&square().buildings[0].outline, 1.0, 0.25);
-        assert_eq!(
-            b,
-            vec![Aabb2 {
-                min: Vec2::new(30.0, 30.0),
-                max: Vec2::new(50.0, 60.0)
-            }]
-        );
-    }
-
-    #[test]
-    fn an_l_is_two_boxes_and_a_slanted_one_covers_its_area() {
-        let l = [
-            Vec2::new(0.0, 0.0),
-            Vec2::new(20.0, 0.0),
-            Vec2::new(20.0, 10.0),
-            Vec2::new(10.0, 10.0),
-            Vec2::new(10.0, 30.0),
-            Vec2::new(0.0, 30.0),
-        ];
-        assert_eq!(boxes(&l, 1.0, 0.25).len(), 2);
-
-        // A diamond 20 across: area 200.
-        let diamond = [
-            Vec2::new(0.0, -10.0),
-            Vec2::new(10.0, 0.0),
-            Vec2::new(0.0, 10.0),
-            Vec2::new(-10.0, 0.0),
-        ];
-        let b = boxes(&diamond, 1.0, 0.25);
-        let area: f32 = b
-            .iter()
-            .map(|b| (b.max.x - b.min.x) * (b.max.y - b.min.y))
-            .sum();
-        assert!((area - 200.0).abs() < 8.0, "{area}");
-        assert!(b.len() <= 20, "{}", b.len());
-    }
-
-    #[test]
-    fn junk_outlines_cut_to_nothing() {
-        assert!(boxes(&[], 1.0, 0.25).is_empty());
-        assert!(boxes(&[Vec2::ZERO, Vec2::new(1.0, 1.0)], 1.0, 0.25).is_empty());
-        let flat = [Vec2::ZERO, Vec2::new(5.0, 0.0), Vec2::new(9.0, 0.0)];
-        assert!(boxes(&flat, 1.0, 0.25).is_empty());
     }
 
     #[test]
@@ -1423,7 +1076,7 @@ mod tests {
         };
         for l in Landmark::ALL {
             let map = Streets::decode(baked(l)).expect("baked maps decode");
-            let s = scaled(&map, STREETS_SCALE, rise_scale(setting(&map)));
+            let s = map.scaled(STREETS_SCALE, rise_scale(setting(&map)));
             // Each building in play by how much ground it covers: what an
             // avatar walking the streets has round it.
             let mut ground: Vec<(f32, f32)> = s

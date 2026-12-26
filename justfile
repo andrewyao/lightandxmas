@@ -13,9 +13,9 @@ wasm:
 web:
     cd crates/client && trunk build
 
-# Redraw the ground from lightcity's Sydney map, after a new one is fetched in lightglts, and rebuild the scenery.
+# Grow the Christmas tree again. Sydney is baked in lightglts.
 props:
-    cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far @sydney @shell crates/art/assets/props.bin
+    cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far crates/art/assets/props.bin
 
 serve:
     cd crates/client && trunk build --release && cd ../.. && cargo run -p server
@@ -23,7 +23,7 @@ serve:
 # Build against ../lightrender and ../lightglts instead of the pinned revs (not committed).
 link:
     mkdir -p .cargo
-    printf '[patch."https://github.com/andrewyao/lightrender"]\nlightrender = { path = "../lightrender/crates/lightrender" }\nlightmath = { path = "../lightrender/crates/lightmath" }\nlightaudio = { path = "../lightrender/crates/lightaudio" }\n[patch."https://github.com/andrewyao/lightglts"]\nlightcity = { path = "../lightglts/crates/lightcity" }\n' > .cargo/config.toml
+    printf '[patch."https://github.com/andrewyao/lightrender"]\nlightrender = { path = "../lightrender/crates/lightrender" }\nlightmath = { path = "../lightrender/crates/lightmath" }\nlightaudio = { path = "../lightrender/crates/lightaudio" }\n[patch."https://github.com/andrewyao/lightglts"]\nlightcity = { path = "../lightglts/crates/lightcity" }\ncityart = { path = "../lightglts/crates/cityart" }\n' > .cargo/config.toml
 
 # Back to the pinned revs.
 unlink:

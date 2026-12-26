@@ -2,7 +2,8 @@
 //! which their licence keeps out of the repository, or else the committed
 //! public-domain `assets/figures.bin`. Native builds embed the assets; the
 //! web client fetches them from `LIGHTXMAS_URL_*`, each tagged with a hash of
-//! its bytes so a browser never pairs a new wasm with a stale cached file.
+//! its bytes so a browser never pairs a new wasm with a stale cached file. `cityart` holds `sydney.bin`,
+//! which `examples/web_assets.rs` writes into the web build.
 
 use std::path::Path;
 
@@ -31,11 +32,16 @@ fn main() {
         let path = dir.join(file);
         println!("cargo::rerun-if-changed={}", path.display());
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        println!(
-            "cargo::rustc-env=LIGHTXMAS_URL_{key}=assets/{file}?v={:016x}",
-            fnv1a(&bytes)
-        );
+        url(key, file, &bytes);
     }
+    url("SYDNEY", "sydney.bin", cityart::SYDNEY);
+}
+
+fn url(key: &str, file: &str, bytes: &[u8]) {
+    println!(
+        "cargo::rustc-env=LIGHTXMAS_URL_{key}=assets/{file}?v={:016x}",
+        fnv1a(bytes)
+    );
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
