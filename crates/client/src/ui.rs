@@ -34,6 +34,12 @@ impl Screen {
             s => s,
         }
     }
+
+    /// Whether the round's messages show. In the lobby they would cover its
+    /// buttons and tell of a round you are not watching.
+    pub fn shows_toasts(self) -> bool {
+        self != Screen::Lobby
+    }
 }
 
 /// What the lobby tells a player who left the round, while the round goes on
@@ -742,6 +748,14 @@ mod tests {
         assert_eq!(Screen::Results.benched(true), Screen::Lobby);
         assert_eq!(Screen::Game.benched(false), Screen::Game);
         assert_eq!(Screen::Connecting.benched(true), Screen::Connecting);
+    }
+
+    #[test]
+    fn a_rounds_messages_stay_out_of_the_lobby() {
+        assert!(!Screen::Game.benched(true).shows_toasts());
+        assert!(!Screen::Lobby.shows_toasts());
+        assert!(Screen::Game.shows_toasts());
+        assert!(Screen::Results.shows_toasts());
     }
 
     #[test]

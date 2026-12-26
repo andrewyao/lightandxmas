@@ -580,7 +580,7 @@ pub fn sync(sh: &Shared) {
     set(ui.standings, standings);
     set(ui.minimap, map);
     set(ui.cover, cover);
-    set(ui.toast, toast);
+    set(ui.toast, toast.filter(|_| screen.shows_toasts()));
     set(ui.gpu, gpu);
     set(ui.sound, sound);
     set(ui.music, music);
