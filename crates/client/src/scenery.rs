@@ -4,6 +4,7 @@
 //! with a glowing rim.
 
 use game::Prop;
+use game::streets::sights::{self, ArchPiece};
 use glam::{Mat4, Quat, Vec3};
 use lightrender::{Instance, Material, Placed, PointLight, Shape};
 
@@ -101,70 +102,40 @@ pub fn prop(p: &Prop, out: &mut Vec<Instance>, models: &mut Vec<Placed>) {
 /// Straight steel beams between the joints of two parabolic ribs.
 /// All beams share the bridge's local frame, including the diagonals.
 fn arch(p: &Prop, out: &mut Vec<Instance>) {
-    const PANELS: usize = 28;
     let foot = Vec3::new(p.center.x, p.center.y - p.size.y / 2.0, p.center.z);
     let turn = Quat::from_rotation_y(p.yaw);
     let steel = p.color.map(|v| f32::from(v) / 255.0);
-    let unit = p.size.y / 134.0;
-    let point = |i: usize, side: f32, top: bool| {
-        let t = 2.0 * i as f32 / PANELS as f32 - 1.0;
-        let crest = 1.0 - t * t;
-        let h = if top {
-            57.0 + 77.0 * crest
-        } else {
-            118.0 * crest
-        };
-        Vec3::new(side * p.size.x * 0.38, h * unit, t * p.size.z * 0.5)
-    };
-    let beam = |a: Vec3, b: Vec3, width: f32| {
-        let d = b - a;
-        let size = Vec3::new(width * unit, width * unit, d.length() + unit * 0.4);
-        let rotation = turn * Quat::from_rotation_arc(Vec3::Z, d.normalize_or(Vec3::Z));
-        Instance {
-            model: Mat4::from_scale_rotation_translation(
-                size,
-                rotation,
-                foot + turn * ((a + b) * 0.5),
-            ),
-            ..shape(
-                Shape::Box,
-                Vec3::ZERO,
-                Vec3::ONE,
+    let v = |v: game::Vec3| Vec3::new(v.x, v.y, v.z);
+    for piece in sights::arch(p.size) {
+        out.push(match piece {
+            ArchPiece::Beam { a, b, width } => {
+                let (a, b) = (v(a), v(b));
+                let d = b - a;
+                // Run a little long, so the joints close.
+                let size = Vec3::new(width, width, d.length() + p.size.y / 134.0 * 0.4);
+                let rotation = turn * Quat::from_rotation_arc(Vec3::Z, d.normalize_or(Vec3::Z));
+                let at = foot + turn * ((a + b) * 0.5);
+                Instance {
+                    model: Mat4::from_scale_rotation_translation(size, rotation, at),
+                    ..shape(
+                        Shape::Box,
+                        Vec3::ZERO,
+                        Vec3::ONE,
+                        0.0,
+                        steel,
+                        Material::Metal,
+                    )
+                }
+            }
+            ArchPiece::Lamp { at, across } => shape(
+                Shape::Sphere,
+                foot + turn * v(at),
+                Vec3::splat(across),
                 0.0,
-                steel,
-                Material::Metal,
-            )
-        }
-    };
-    for i in 0..PANELS {
-        out.push(beam(point(i, -1.0, true), point(i, 1.0, true), 1.6));
-        for side in [-1.0, 1.0] {
-            let a = point(i, side, false);
-            let b = point(i, side, true);
-            let c = point(i + 1, side, false);
-            let d = point(i + 1, side, true);
-            out.push(beam(a, c, 3.8));
-            out.push(beam(b, d, 3.8));
-            out.push(beam(a, b, 1.6));
-            out.push(if i % 2 == 0 {
-                beam(a, d, 2.0)
-            } else {
-                beam(b, c, 2.0)
-            });
-            if a.y > 49.0 * unit {
-                out.push(beam(a, Vec3::new(a.x, 49.0 * unit, a.z), 1.0));
-            }
-            if i % 2 == 0 {
-                out.push(shape(
-                    Shape::Sphere,
-                    foot + turn * b + Vec3::Y * 2.0 * unit,
-                    Vec3::splat(2.6 * unit),
-                    0.0,
-                    [1.0, 0.73, 0.36],
-                    Material::Glow,
-                ));
-            }
-        }
+                [1.0, 0.73, 0.36],
+                Material::Glow,
+            ),
+        });
     }
 }
 

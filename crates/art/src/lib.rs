@@ -4,7 +4,8 @@
 //! shows before they arrive, and `install`s them before it makes a `Gpu`.
 //!
 //! `assets/props.bin` is grown by `examples/bake_props`: the Christmas
-//! tree and its far twin, Sydney foreshore and Opera House shell (see `assets/README.md`).
+//! tree and its far twin (see `assets/README.md`). Sydney and the Opera
+//! House shell come from lightglts's `cityart`.
 
 use glam::Vec3;
 use lightrender::assets::{self, Assets, Installed};
@@ -12,12 +13,13 @@ use lightrender::figure::BadAsset;
 use lightrender::{ModelId, ModelInfo};
 
 /// One of each asset: the figures (the elves if they were baked here, else
-/// the public-domain people), the animals, and the props.
+/// the public-domain people), the animals, the props, and Sydney.
 #[derive(Clone, Copy, Debug)]
 pub struct Files<T> {
     pub figures: T,
     pub beasts: T,
     pub props: T,
+    pub sydney: T,
 }
 
 /// Where the web client fetches each asset, relative to the page.
@@ -25,6 +27,7 @@ pub const URLS: Files<&str> = Files {
     figures: env!("LIGHTXMAS_URL_FIGURES"),
     beasts: env!("LIGHTXMAS_URL_BEASTS"),
     props: env!("LIGHTXMAS_URL_PROPS"),
+    sydney: env!("LIGHTXMAS_URL_SYDNEY"),
 };
 
 /// The recorded carols, one for each stretch of a round.
@@ -48,7 +51,7 @@ pub const MUSIC: Music<&str> = Music {
 
 /// The web client's downloads, in `ready`'s order.
 #[cfg(target_arch = "wasm32")]
-const ORDER: [&str; 3] = [URLS.figures, URLS.beasts, URLS.props];
+const ORDER: [&str; 4] = [URLS.figures, URLS.beasts, URLS.props, URLS.sydney];
 
 /// Starts the web client's downloads, as the page opens.
 #[cfg(target_arch = "wasm32")]
@@ -59,11 +62,12 @@ pub fn fetch() {
 /// The fetched assets, installed: what a web `Gpu` waits on.
 #[cfg(target_arch = "wasm32")]
 pub async fn ready() -> Result<Installed, lightrender::web::LoadError> {
-    lightrender::web::ready(ORDER, |[figures, beasts, props]| {
+    lightrender::web::ready(ORDER, |[figures, beasts, props, sydney]| {
         install(Files {
             figures,
             beasts,
             props,
+            sydney,
         })
     })
     .await
@@ -81,12 +85,13 @@ pub const WATERFRONT: u8 = 2;
 
 /// Parses the assets into lightrender, once.
 pub fn install(files: Files<&[u8]>) -> Result<Installed, BadAsset> {
+    let surfaces = [cityart::WATERFRONT, include_str!("surfaces.wgsl")].concat();
     assets::install(Assets {
         figures: files.figures,
         beasts: files.beasts,
-        models: &[files.props],
+        models: &[files.props, files.sydney],
         info: &Model::ALL.map(Model::info),
-        surfaces: Some(include_str!("surfaces.wgsl")),
+        surfaces: Some(&surfaces),
     })
 }
 
@@ -95,6 +100,7 @@ pub const EMBEDDED: Files<&[u8]> = Files {
     figures: include_bytes!(env!("LIGHTXMAS_FIGURES")),
     beasts: include_bytes!("../assets/beasts.bin"),
     props: include_bytes!("../assets/props.bin"),
+    sydney: cityart::SYDNEY,
 };
 
 /// The embedded assets, installed on the first call. Native code calls
@@ -104,7 +110,7 @@ pub fn installed() -> Installed {
     install(EMBEDDED).expect("the embedded assets parse: `the_embedded_props_parse` checks them")
 }
 
-/// A scenery model, in `assets/props.bin` order.
+/// A scenery model: `assets/props.bin`'s in order, then `cityart`'s.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Model {
     /// The Christmas tree, 10 m tall, its boughs a cone from a fifth of the way up.
@@ -120,13 +126,13 @@ pub enum Model {
 impl Model {
     pub const ALL: [Model; 4] = [Model::Fir, Model::FirFar, Model::Sydney, Model::Shell];
 
-    /// Its name in `assets/props.bin`.
+    /// Its name in the file that holds it.
     pub const fn name(self) -> &'static str {
         match self {
             Model::Fir => "fir-0",
             Model::FirFar => "fir-0-far",
-            Model::Sydney => "sydney",
-            Model::Shell => "shell",
+            Model::Sydney => cityart::MODELS[0],
+            Model::Shell => cityart::MODELS[1],
         }
     }
 
