@@ -34,6 +34,12 @@ impl Screen {
             s => s,
         }
     }
+
+    /// Whether the round's messages show. In the lobby they would cover its
+    /// buttons and tell of a round you are not watching.
+    pub fn shows_toasts(self) -> bool {
+        self != Screen::Lobby
+    }
 }
 
 /// What the lobby tells a player who left the round, while the round goes on
@@ -46,6 +52,22 @@ pub struct Bench {
 }
 
 pub fn bench(view: &ViewState<'_>) -> Bench {
+    let seconds = view.seconds_left.ceil() as u32;
+    // A host who waits, as when the last one left mid-round, need not.
+    if view.host == Some(view.you) {
+        return match view.phase {
+            Phase::Results { .. } => Bench {
+                note: format!(
+                    "The round is over. The next one starts in {seconds} s. Press Start to begin now with these settings."
+                ),
+                watch: "See the results",
+            },
+            _ => Bench {
+                note: "A round is running. Start ends it for everyone and begins a new one with these settings.".into(),
+                watch: "Watch the round",
+            },
+        };
+    }
     // The room seats its connected humans by id, up to its capacity. More
     // can be here: the host may lower the count while someone is away.
     let ahead = view
@@ -57,8 +79,7 @@ pub fn bench(view: &ViewState<'_>) -> Bench {
     match view.phase {
         Phase::Results { .. } => Bench {
             note: format!(
-                "The round is over. The next one starts in {} s, and {}.",
-                view.seconds_left.ceil() as u32,
+                "The round is over. The next one starts in {seconds} s, and {}.",
                 if seated {
                     "you'll play in it"
                 } else {
@@ -730,6 +751,14 @@ mod tests {
     }
 
     #[test]
+    fn a_rounds_messages_stay_out_of_the_lobby() {
+        assert!(!Screen::Game.benched(true).shows_toasts());
+        assert!(!Screen::Lobby.shows_toasts());
+        assert!(Screen::Game.shows_toasts());
+        assert!(Screen::Results.shows_toasts());
+    }
+
+    #[test]
     fn a_player_who_left_the_round_reads_whether_it_is_over_and_if_they_play_next() {
         let roster: Vec<Member> = (0..3)
             .map(|id| member(id, Control::Human, Link::Online))
@@ -767,6 +796,25 @@ mod tests {
         ];
         v.roster = &one_away;
         assert_eq!(read(&v), running("You'll play in the next one"));
+    }
+
+    #[test]
+    fn a_waiting_player_who_becomes_host_reads_what_start_does() {
+        let roster = [member(2, Control::Human, Link::Online)];
+        let mut v = view(&roster, SEEKING, None, Vec::new());
+        v.you = PlayerId(2);
+        assert!(!bench(&v).note.contains("Start"), "a guest has no Start");
+
+        v.host = Some(v.you);
+        assert_eq!(
+            bench(&v).note,
+            "A round is running. Start ends it for everyone and begins a new one with these settings."
+        );
+        v.phase = Phase::Results { until: Tick(9) };
+        assert_eq!(
+            bench(&v).note,
+            "The round is over. The next one starts in 3 s. Press Start to begin now with these settings."
+        );
     }
 
     #[test]

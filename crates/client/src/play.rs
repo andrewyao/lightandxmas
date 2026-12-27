@@ -425,7 +425,19 @@ impl Play {
         self.session.send(&game::Replica::pick(plays));
     }
 
-    pub fn start(&self) {
+    /// Starts the round. A host waiting out another one ends that first, as
+    /// the room takes `edits` and Start only in the lobby.
+    pub fn start(&self, edits: Option<LobbyConfig>) {
+        let waiting = self
+            .session
+            .replica()
+            .is_some_and(|r| r.view(now_ms()).phase != Phase::Lobby);
+        if waiting {
+            self.to_lobby();
+        }
+        if let Some(config) = edits {
+            self.configure(config);
+        }
         self.session.send(&game::Replica::start());
     }
 
@@ -568,7 +580,7 @@ pub fn sync(sh: &Shared) {
     set(ui.standings, standings);
     set(ui.minimap, map);
     set(ui.cover, cover);
-    set(ui.toast, toast);
+    set(ui.toast, toast.filter(|_| screen.shows_toasts()));
     set(ui.gpu, gpu);
     set(ui.sound, sound);
     set(ui.music, music);

@@ -1184,6 +1184,30 @@ fn only_the_host_takes_a_running_round_back_to_the_lobby() {
 }
 
 #[test]
+fn a_waiting_guest_who_becomes_host_restarts_at_once_with_new_settings() {
+    let (mut net, _, [waiting, _]) = three();
+    let conn = u64::from(waiting.0);
+    net.send(conn, &ClientMsg::SitOut);
+    while net.room.host() != Some(waiting) {
+        let host = net.room.host().expect("someone is left");
+        net.send(u64::from(host.0), &ClientMsg::Leave);
+    }
+    net.take(conn);
+
+    let config = LobbyConfig {
+        players: 6,
+        ..net.room.config()
+    };
+    net.send(conn, &ClientMsg::ToLobby);
+    net.send(conn, &ClientMsg::Configure(config));
+    net.start(conn);
+    assert!(refusals(&net.take(conn)).is_empty());
+    assert!(matches!(net.room.phase(), Phase::Hiding { .. }));
+    assert_eq!(net.room.avatars().len(), 6);
+    assert!(net.room.avatars().iter().any(|a| a.id == waiting));
+}
+
+#[test]
 fn going_to_the_lobby_from_the_results_stops_the_next_round() {
     let (mut net, _, _) = two_humans();
     round(&mut net).clock = Clock::Results {
