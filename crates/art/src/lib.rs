@@ -4,7 +4,7 @@
 //! shows before they arrive, and `install`s them before it makes a `Gpu`.
 //!
 //! `assets/props.bin` is grown by `examples/bake_props`: the Christmas
-//! tree and its far twin (see `assets/README.md`). Sydney and the Opera
+//! tree, its far twin and the star (see `assets/README.md`). Sydney and the Opera
 //! House shell come from lightglts's `cityart`.
 
 use glam::Vec3;
@@ -117,6 +117,7 @@ pub enum Model {
     Fir,
     /// The fir's twin for the distance and the wider shadow maps.
     FirFar,
+    Star,
     /// The harbour foreshore, with cutouts for the water below.
     Sydney,
     /// A single curved, glazed Opera House roof.
@@ -124,13 +125,20 @@ pub enum Model {
 }
 
 impl Model {
-    pub const ALL: [Model; 4] = [Model::Fir, Model::FirFar, Model::Sydney, Model::Shell];
+    pub const ALL: [Model; 5] = [
+        Model::Fir,
+        Model::FirFar,
+        Model::Star,
+        Model::Sydney,
+        Model::Shell,
+    ];
 
     /// Its name in the file that holds it.
     pub const fn name(self) -> &'static str {
         match self {
             Model::Fir => "fir-0",
             Model::FirFar => "fir-0-far",
+            Model::Star => "star",
             Model::Sydney => cityart::MODELS[0],
             Model::Shell => cityart::MODELS[1],
         }
@@ -140,7 +148,7 @@ impl Model {
         ModelInfo {
             far: match self {
                 Model::Fir => Some(Model::FirFar.into()),
-                Model::FirFar | Model::Sydney | Model::Shell => None,
+                Model::FirFar | Model::Star | Model::Sydney | Model::Shell => None,
             },
             ..ModelInfo::plain(self.name())
         }

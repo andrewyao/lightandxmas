@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Light &amp; Christmas · Room comparison</title>
+<style>
+body{background:#101a1e;color:#f6efe1;font:16px system-ui;max-width:960px;margin:5vh auto;padding:0 16px}
+h1{font-size:clamp(24px,4vw,36px);margin-bottom:12px}
+select{background:#23353b;color:inherit;font:inherit;padding:8px;border:1px solid #61777b;border-radius:6px;max-width:100%}
+figure{position:relative;margin:16px 0;--split:50%}
+img{display:block;width:100%}
+#left{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+figure:after{content:"";position:absolute;inset:0 auto 0 var(--split);width:2px;background:#ffe9ad;pointer-events:none}
+input{width:100%;margin:0;accent-color:#ffd279;cursor:ew-resize}
+footer{display:flex;justify-content:space-between;color:#bed2d3;font-size:14px;margin-top:8px}
+</style>
+<h1>Christmas Eve in the living room</h1>
+<select aria-label="Comparison">
+<option value="base matched">Art changes under identical lighting</option>
+<option value="matched final">Lighting and color grade</option>
+<option value="base final">All changes</option>
+<option value="base geo">Tree and garland</option>
+<option value="lit final">Floor and bulb refinements</option>
+</select>
+<figure>
+<img id="right" src="matched.png" alt="After">
+<img id="left" src="base.png" alt="Before">
+</figure>
+<input aria-label="Before and after split" type="range" value="50">
+<footer><span>Before</span><span>After</span></footer>
+<script>
+const slider=document.querySelector('input'), frame=document.querySelector('figure')
+document.querySelector('select').onchange=e=>{
+ const [a,b]=e.target.value.split(' ')
+ document.querySelector('#left').src=a+'.png'
+ document.querySelector('#right').src=b+'.png'
+}
+slider.oninput=()=>frame.style.setProperty('--split',slider.value+'%')
+</script>
+</html>

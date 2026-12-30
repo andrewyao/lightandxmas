@@ -19,9 +19,12 @@ mod faith;
 use super::{Aabb2, Builder, Footprint, Material, Paint, Shape, Vec2, Vec3, paint};
 
 const WALL: Paint = paint([214, 196, 168], Material::Plaster);
-const PLANK: [Paint; 2] = [
+const PLANK: [Paint; 5] = [
     paint([128, 84, 52], Material::Wood),
-    paint([112, 72, 44], Material::Wood),
+    paint([117, 76, 49], Material::Wood),
+    paint([125, 79, 50], Material::Wood),
+    paint([121, 81, 54], Material::Wood),
+    paint([132, 86, 56], Material::Wood),
 ];
 const TRIM: Paint = paint([244, 238, 226], Material::Wood);
 const BRICK: Paint = paint([150, 62, 48], Material::Brick);
@@ -273,11 +276,12 @@ fn floor(b: &mut Builder, h: f32) {
         let y = -h + i as f32 * wide;
         let r = rect(-h, y, h, (y + wide).min(h));
         let c = r.center();
-        let p = PLANK[(i % 2) as usize];
+        // Stagger tones without advancing the seed used to place furniture.
+        let p = PLANK[(i as usize * 3 + i as usize / 4) % PLANK.len()];
         b.deco(
             Shape::Box,
             Vec3::new(c.x, 0.01, c.y),
-            Vec3::new(r.max.x - r.min.x, 0.02, r.max.y - r.min.y - 0.05),
+            Vec3::new(r.max.x - r.min.x, 0.02, r.max.y - r.min.y - 0.018),
             p,
         );
     }
@@ -315,18 +319,25 @@ fn garland(b: &mut Builder, h: f32) {
                 let sag = (std::f32::consts::PI * j as f32 / 4.0).sin() * 2.0;
                 let along = Vec2::new(t, -h + 0.8);
                 let p = turned(along, side);
+                // Overlap clumps along the wall without protruding into the room.
+                let length = 4.6 + 0.22 * ((i + j + side) % 3) as f32;
+                let size = if side % 2 == 0 {
+                    Vec3::new(length, 2.25, 2.0)
+                } else {
+                    Vec3::new(2.0, 2.25, length)
+                };
                 b.deco(
                     Shape::Blob,
                     Vec3::new(p.x, top - sag, p.y),
-                    Vec3::new(3.0, 1.8, 1.8),
+                    size,
                     NEEDLES[(j % 2) as usize],
                 );
                 if j == 2 {
                     let bulb = BULBS[((i + side) as usize) % BULBS.len()];
                     b.deco(
                         Shape::Sphere,
-                        Vec3::new(p.x, top - sag - 1.0, p.y),
-                        ball(0.6),
+                        Vec3::new(p.x, top - sag - 1.26, p.y),
+                        ball(0.78),
                         bulb,
                     );
                 }
@@ -360,12 +371,36 @@ pub(super) fn tree(b: &mut Builder) {
         },
         TREE_TOP,
     );
-    b.deco(
-        Shape::Rounded,
-        Vec3::new(0.0, 0.8, 0.0),
-        Vec3::new(3.2, 1.6, 3.2),
-        SKIRT,
-    );
+    // Turned wooden drum with stepped brass ferrules, inside the solid core.
+    let brass = paint([225, 166, 68], Material::Metal);
+    let cherry = paint([138, 32, 34], Material::Wood);
+    for (bottom, top, diameter, finish) in [
+        (0.06, 0.23, 4.2, brass),
+        (0.23, 0.36, 4.0, DARK_WOOD),
+        (0.36, 0.45, 3.95, brass),
+        (0.45, 1.46, 3.76, cherry),
+        (1.46, 1.56, 3.95, brass),
+        (1.56, 1.72, 4.0, DARK_WOOD),
+        (1.72, 1.84, 4.12, brass),
+        (1.84, 2.0, 1.85, DARK_WOOD),
+        (2.0, 2.14, 1.65, brass),
+    ] {
+        b.deco(
+            Shape::Cylinder,
+            Vec3::new(0.0, (bottom + top) * 0.5, 0.0),
+            Vec3::new(diameter, top - bottom, diameter),
+            finish,
+        );
+    }
+    for i in 0..16 {
+        let (x, z) = (TAU * i as f32 / 16.0).sin_cos();
+        b.deco(
+            Shape::Sphere,
+            Vec3::new(1.87 * x, 0.96, 1.87 * z),
+            ball(0.23),
+            brass,
+        );
+    }
     b.deco(
         Shape::Fir,
         Vec3::new(0.0, FIR_TOP / 2.0, 0.0),
@@ -374,17 +409,23 @@ pub(super) fn tree(b: &mut Builder) {
     );
     // Lights and baubles in a spiral from the lowest boughs to the top,
     // each just inside the cone the boughs' tips make.
-    let n = 40;
+    let n = 68;
     for i in 0..n {
         let t = (i as f32 + 0.5) / n as f32;
         let y = HANG_LOW + (HANG_HIGH - HANG_LOW) * t;
         let a = i as f32 * 2.399_963;
-        let r = cone_at(y) * 0.82;
+        let r = cone_at(y) * 0.85;
         let p = Vec2::new(a.cos(), a.sin()) * r;
         if i % 2 == 0 {
             let bulb = BULBS[(i / 2) % BULBS.len()];
             b.deco(Shape::Sphere, Vec3::new(p.x, y, p.y), ball(0.55), bulb);
         } else {
+            b.deco(
+                Shape::Cylinder,
+                Vec3::new(p.x, y + 0.12, p.y),
+                Vec3::new(0.28, 0.2, 0.28),
+                brass,
+            );
             let bauble = BAUBLES[(i / 2) % BAUBLES.len()];
             b.deco(
                 Shape::Sphere,
@@ -400,20 +441,28 @@ pub(super) fn tree(b: &mut Builder) {
     for column in 0..HANG_COLUMNS {
         b.pad(hang_column(column), 0.0, top + 0.5);
     }
-    for size in [Vec3::new(1.0, 2.6, 1.0), Vec3::new(2.6, 1.0, 1.0)] {
-        b.deco(
-            Shape::Rounded,
-            Vec3::new(0.0, FIR_TOP + 0.8, 0.0),
-            size,
-            STAR,
-        );
-    }
     b.deco(
         Shape::Sphere,
-        Vec3::new(0.0, FIR_TOP + 0.8, 0.0),
+        Vec3::new(0.0, FIR_TOP + 1.05, 0.0),
         ball(1.4),
         STAR,
     );
+}
+
+impl super::Prop {
+    /// Keep the topper a glowing bulb for clients without the folded mesh.
+    pub fn is_tree_topper(&self) -> bool {
+        self.shape == Shape::Sphere
+            && self.material == STAR.material
+            && self.color == STAR.color
+            && self.center.x == 0.0
+            && self.center.z == 0.0
+            && self.center.y > FIR_TOP
+    }
+
+    pub fn is_night_window(&self) -> bool {
+        self.shape == Shape::Box && self.material == NIGHT.material && self.color == NIGHT.color
+    }
 }
 
 /// How far the fir's boughs reach out at height `y`: a cone from

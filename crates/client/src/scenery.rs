@@ -51,7 +51,24 @@ pub fn lights(world: &game::World) -> Vec<PointLight> {
             color: [1.0, 0.55, 0.22],
             intensity: 3.0,
         });
-    std::iter::once(tree).chain(fire).collect()
+    // The window changes walls with the seed. Move the light inside the frame.
+    let window = world
+        .props
+        .iter()
+        .find(|p| p.is_night_window())
+        .map(|p| PointLight {
+            pos: Vec3::new(p.center.x * 0.94, p.center.y, p.center.z * 0.94),
+            radius: 43.0,
+            color: [0.38, 0.63, 1.0],
+            intensity: 3.5,
+        });
+    let back = PointLight {
+        pos: Vec3::new(-6.0, 19.0, -9.0),
+        radius: 29.0,
+        color: [0.42, 0.68, 1.0],
+        intensity: 1.65,
+    };
+    [tree, back].into_iter().chain(fire).chain(window).collect()
 }
 
 /// Appends what `p` looks like to `out`, or to `models` if it is a model.
@@ -60,10 +77,20 @@ pub fn prop(p: &Prop, out: &mut Vec<Instance>, models: &mut Vec<Placed>) {
         game::Shape::Box => Shape::Box,
         game::Shape::Cylinder => Shape::Cylinder,
         game::Shape::Cone => Shape::Cone,
-        game::Shape::Sphere => Shape::Sphere,
         game::Shape::Rounded => Shape::Rounded,
         game::Shape::Blob => Shape::Blob,
         game::Shape::Prism => Shape::Prism,
+        game::Shape::Sphere if p.is_tree_topper() => {
+            let height = p.size.y * 2.8;
+            models.push(Placed::new(
+                art::Model::Star,
+                Vec3::Y * (p.center.y - height * 0.45),
+                p.yaw,
+                Vec3::splat(height),
+            ));
+            return;
+        }
+        game::Shape::Sphere => Shape::Sphere,
         game::Shape::Shell => {
             let foot = Vec3::new(p.center.x, p.center.y - p.size.y / 2.0, p.center.z);
             models.push(Placed::new(
@@ -214,6 +241,34 @@ mod tests {
 
     fn centre(i: &Instance) -> Vec3 {
         i.model.transform_point3(Vec3::ZERO)
+    }
+
+    #[test]
+    fn the_lobby_has_one_topper_and_a_window_light_inside_the_wall() {
+        art::installed();
+        for seed in [1, 11, 42] {
+            let room = game::World::generate(seed);
+            let lights = lights(&room);
+            assert_eq!(lights.len(), lightrender::MAX_LIGHTS);
+            let pane = room.props.iter().find(|p| p.is_night_window()).unwrap();
+            let pos = Vec3::new(pane.center.x, pane.center.y, pane.center.z);
+            assert!(
+                lights
+                    .iter()
+                    .any(|l| l.pos.distance(pos) < 5.0 && l.pos.length() < pos.length())
+            );
+            let (mut parts, mut models) = (Vec::new(), Vec::new());
+            for p in &room.props {
+                prop(p, &mut parts, &mut models);
+            }
+            assert_eq!(
+                models
+                    .iter()
+                    .filter(|m| m.model == art::Model::Star.into())
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]

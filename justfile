@@ -15,7 +15,7 @@ web:
 
 # Grow the Christmas tree again. Sydney is baked in lightglts.
 props:
-    cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far crates/art/assets/props.bin
+    cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far @star crates/art/assets/props.bin
 
 serve:
     cd crates/client && trunk build --release && cd ../.. && cargo run -p server

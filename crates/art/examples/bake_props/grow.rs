@@ -10,7 +10,12 @@ type Make = fn(&mut Layers) -> Result<Model>;
 
 /// Every generated model but the trees, by the name `@NAME` gives it on
 /// the command line.
-const GENERATED: [(&str, Make); 3] = [("grass", grass), ("stump", stump), ("log", log)];
+const GENERATED: [(&str, Make); 4] = [
+    ("star", star),
+    ("grass", grass),
+    ("stump", stump),
+    ("log", log),
+];
 
 /// Makes the model `@NAME` names: one of `GENERATED`, or a tree as
 /// `SPECIES-VARIANT`, such as `birch-0`, with `-far` for its far twin.
@@ -236,6 +241,63 @@ fn log(layers: &mut Layers) -> Result<Model> {
     cap(&mut out, first.0, first.1, -Vec3::X, SIDES, wood.end)?;
     cap(&mut out, last.0, last.1, Vec3::X, SIDES, wood.end)?;
     Ok(out)
+}
+
+/// Folded gold foil on both sides of a luminous five-point core.
+/// Separate vertices keep the creases sharp even in grazing light.
+fn star(layers: &mut Layers) -> Result<Model> {
+    let layer = layers.painted("gold", || super::Rgba {
+        width: super::LAYER,
+        height: super::LAYER,
+        pixels: [255, 191, 74, 255].repeat((super::LAYER * super::LAYER) as usize),
+    })?;
+    let mut mesh = Model {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+    let mut face = |a: Vec3, b: Vec3, c: Vec3, material, shade| -> Result<()> {
+        let normal = snorm((b - a).cross(c - a).normalize());
+        for point in [a, b, c] {
+            mesh.indices.push(u16::try_from(mesh.vertices.len())?);
+            mesh.vertices.push(Vertex {
+                position: point.to_array(),
+                normal,
+                uv: [0.5; 2],
+                layer,
+                shade,
+                material,
+            });
+        }
+        Ok(())
+    };
+    let center = Vec3::Y * 0.45;
+    let edge = |i: usize| {
+        let a = (i % 10) as f32 * std::f32::consts::PI / 5.0;
+        let r = if i.is_multiple_of(2) { 0.55 } else { 0.255 };
+        center + Vec3::new(-a.sin(), a.cos(), 0.0) * r
+    };
+    let lip = Vec3::Z * 0.04;
+    for i in 0..10 {
+        let (a, b) = (edge(i), edge(i + 1));
+        face(a - lip, b - lip, b + lip, Material::Glow, 255)?;
+        face(a - lip, b + lip, a + lip, Material::Glow, 255)?;
+        for side in [-1.0, 1.0] {
+            let (a, b) = if side > 0.0 { (a, b) } else { (b, a) };
+            let peak = center + Vec3::Z * (side * 0.21);
+            let (a, b) = (a + lip * side, b + lip * side);
+            let (u, v) = (a.lerp(peak, 0.13), b.lerp(peak, 0.13));
+            face(a, b, v, Material::Glow, 255)?;
+            face(a, v, u, Material::Glow, 255)?;
+            face(
+                u,
+                v,
+                peak,
+                Material::Metal,
+                if i % 2 == 0 { 255 } else { 185 },
+            )?;
+        }
+    }
+    Ok(mesh)
 }
 
 #[cfg(test)]

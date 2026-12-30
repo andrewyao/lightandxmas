@@ -90,21 +90,23 @@ fn night() -> Environment {
 /// slightly blue shadows.
 fn room() -> Environment {
     Environment {
-        // Ambient light mixes sky and ground; a warm, dimmer ceiling
-        // keeps the room lamplit without going muddy.
-        sky: [0.62, 0.5, 0.4],
-        ground: [0.5, 0.36, 0.26],
+        // Ambient light mixes sky and ground; cool skylight over warm floor bounce.
+        sky: [0.52, 0.56, 0.69],
+        ground: [0.56, 0.4, 0.32],
         // Near overhead, so 40 u walls do not shade the whole floor.
-        sun: Vec3::new(0.15, 1.0, 0.2),
+        sun: Vec3::new(0.25, 1.0, -0.14),
         sun_color: [1.0, 0.84, 0.62],
         haze: [0.9, 0.7, 0.5, 0.08],
         ground_material: Material::Wood,
         fog: [150.0, 320.0],
         grade: Grade {
-            gain: [1.08, 0.98, 0.86],
-            saturation: 1.08,
+            gain: [1.0, 0.98, 0.96],
+            saturation: 1.02,
             contrast: 1.05,
-            shadows: [0.9, 0.9, 1.04],
+            shadows: [0.89, 0.96, 1.1],
+            rim: [0.54, 0.78, 1.0, 0.42],
+            vignette: 0.18,
+            bloom: 0.025,
             ..Grade::NONE
         },
         // The room is built 10 u to the metre, so bricks, grain, and
@@ -380,6 +382,9 @@ pub fn backdrop(
     cam.yaw = (now_ms / 20000.0 % std::f64::consts::TAU) as f32;
     cam.pitch = 0.32 + 0.1 * (reach - 1.0).min(1.0);
     cam.distance = 42.0 * reach;
+    if world.setting == Setting::Indoors {
+        cam.distance = 49.0;
+    }
     let mut scene = scene(world, &[santa], None, gaits);
     scene.wedges.clear();
     // Seen from farther off, the fog starts farther off too.

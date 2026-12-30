@@ -72,7 +72,7 @@ The Christmas tree and its far twin, grown by the baker itself
 no downloads: a tapered trunk, 110 boughs turned round it by the golden
 angle, and a spray of needle cards along each. The fir is about 2,300
 triangles and its far twin about 480. The bark and needle textures are
-painted by the bake too.
+painted by the bake too. The baker also folds a five-point gold star with a luminous rim from 80 triangles.
 
 To bake it again from the repository root, run `just props`.
 

@@ -12,7 +12,9 @@ use crate::ui::Camera;
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Cue {
     Jump,
+    Spring,
     Land,
+    SoftLand,
     /// Someone else is caught.
     Capture {
         near: f32,
@@ -42,6 +44,17 @@ use Wave::{Noise, Sine, Square, Triangle};
 const JUMP: &[Tone] = &[
     tone(Square, 220.0, 440.0, 0.0, 0.12, 0.10).lowpass(1800.0),
     tone(Sine, 440.0, 880.0, 0.0, 0.10, 0.08),
+];
+/// A short latch click, rising coil resonance and the brass plate ringing out.
+const SPRING: &[Tone] = &[
+    tone(Noise, 0.0, 0.0, 0.0, 0.034, 0.13).lowpass(3100.0),
+    tone(Triangle, 145.0, 620.0, 0.008, 0.18, 0.13).lowpass(1450.0),
+    tone(Sine, 1865.0, 1840.0, 0.025, 0.26, 0.06),
+    tone(Sine, 2710.0, 2680.0, 0.033, 0.19, 0.035),
+];
+const SOFT_LAND: &[Tone] = &[
+    tone(Noise, 0.0, 0.0, 0.0, 0.14, 0.16).lowpass(620.0),
+    tone(Sine, 87.0, 52.0, 0.0, 0.115, 0.105),
 ];
 const LAND: &[Tone] = &[
     tone(Noise, 0.0, 0.0, 0.0, 0.08, 0.25).lowpass(400.0),
@@ -156,6 +169,8 @@ impl Cue {
         match self {
             Cue::Jump => JUMP,
             Cue::Land => LAND,
+            Cue::Spring => SPRING,
+            Cue::SoftLand => SOFT_LAND,
             Cue::Capture { .. } => CAPTURE,
             Cue::Caught => CAUGHT,
             Cue::Thaw { .. } => THAW,
@@ -182,6 +197,8 @@ impl Cue {
         match self {
             Cue::Jump => "jump",
             Cue::Land => "land",
+            Cue::Spring => "spring",
+            Cue::SoftLand => "soft-land",
             Cue::Capture { .. } => "capture",
             Cue::Caught => "caught",
             Cue::Thaw { .. } => "thaw",
@@ -262,6 +279,26 @@ struct Sample {
     carrying: bool,
 }
 
+/// Check only on impact. Cushions and the circular skirt are axis aligned.
+fn on_fabric(world: &game::World, body: Body) -> bool {
+    world.setting == game::Setting::Indoors
+        && world.props.iter().any(|p| {
+            if p.material != game::Material::Fabric
+                || (p.center.y + p.size.y * 0.5 - body.y).abs() > 0.08
+            {
+                return false;
+            }
+            let delta = body.pos - Vec2::new(p.center.x, p.center.z);
+            match p.shape {
+                game::Shape::Cylinder => delta.length() <= p.size.x * 0.5,
+                game::Shape::Rounded | game::Shape::Box => {
+                    delta.x.abs() <= p.size.x * 0.5 && delta.y.abs() <= p.size.z * 0.5
+                }
+                _ => false,
+            }
+        })
+}
+
 /// What changed in your own avatar from one draw to the next.
 #[derive(Clone, Debug, Default)]
 pub struct Ears {
@@ -294,10 +331,22 @@ impl Ears {
         };
         let mut cues = Vec::new();
         if last.body.vy <= LAUNCH_VY && now.body.vy > LAUNCH_VY {
-            cues.push(Cue::Jump);
-        }
-        if last.body.vy < THUD_VY && now.body.vy > THUD_VY / 2.0 {
-            cues.push(Cue::Land);
+            let spring = me.role == Role::Hider
+                && !game::rules::stride(me.costume, view.tuning, now.carrying).flies()
+                && view.world.is_some_and(|w| {
+                    w.pads.iter().any(|p| {
+                        (last.body.y - p.y).abs() < 0.25
+                            && (p.center.distance(last.body.pos) < p.radius
+                                || p.center.distance(now.body.pos) < p.radius)
+                    })
+                });
+            cues.push(if spring { Cue::Spring } else { Cue::Jump });
+        } else if last.body.vy < THUD_VY && now.body.vy > THUD_VY / 2.0 {
+            cues.push(if view.world.is_some_and(|w| on_fabric(w, now.body)) {
+                Cue::SoftLand
+            } else {
+                Cue::Land
+            });
         }
         if !last.carrying && now.carrying {
             cues.push(Cue::PickedUp);
@@ -438,6 +487,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_pad_rings_once_and_the_skirt_softens_the_landing() {
+        let world = game::World::generate(11);
+        let pad = world.pads[0];
+        let mut ears = Ears::default();
+        let mut sample = |pos, y, vy| {
+            let mut me = avatar(1, Role::Hider, 0.0);
+            me.costume = game::Costume::Gingerbread;
+            me.body = Body {
+                pos,
+                y,
+                vy,
+                ..Body::default()
+            };
+            ears.hear(&ViewState {
+                world: Some(&world),
+                ..view(SEEKING, Some(me), Vec::new())
+            })
+        };
+        assert!(sample(pad.center, pad.y, 0.0).is_empty());
+        assert_eq!(
+            sample(pad.center, pad.y + 0.6, pad.boost - 1.2),
+            [Cue::Spring]
+        );
+        assert!(sample(pad.center, pad.y + 1.2, pad.boost - 2.4).is_empty());
+        let skirt = Vec2::new(4.0, 0.0);
+        assert!(sample(skirt, 0.4, -8.0).is_empty());
+        assert_eq!(sample(skirt, 0.0, 0.0), [Cue::SoftLand]);
+    }
+
+    #[test]
     fn stepping_off_a_curb_does_not_thud() {
         let curb = 0.25f32;
         let dt = 0.05;
@@ -574,6 +653,8 @@ pub(crate) mod tests {
         let all = [
             Cue::Jump,
             Cue::Land,
+            Cue::Spring,
+            Cue::SoftLand,
             Cue::Capture { near: 1.0 },
             Cue::Caught,
             Cue::Thaw { near: 1.0 },
